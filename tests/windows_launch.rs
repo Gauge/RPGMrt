@@ -55,7 +55,7 @@ fn windows_cli_injects_then_launches_the_game_executable_from_the_copy() {
 }
 
 #[test]
-fn windows_uses_local_app_data_moves_roaming_data_and_respects_the_override() {
+fn windows_uses_local_app_data_leaves_roaming_data_and_respects_the_override() {
     let root = std::env::temp_dir().join(format!("rpgmrt-windows-appdir-{}", std::process::id()));
     let roaming = root.join("roaming");
     let local = root.join("local");
@@ -82,11 +82,12 @@ fn windows_uses_local_app_data_moves_roaming_data_and_respects_the_override() {
         String::from_utf8_lossy(&first.stderr)
     );
     assert!(local.join("RPGMrt/games/Fixture.english").is_dir());
+    // The roaming folder is left alone: there is no migration.
+    assert!(!local.join("RPGMrt/cache/sample.json").exists());
     assert_eq!(
-        fs::read(local.join("RPGMrt/cache/sample.json")).unwrap(),
+        fs::read(roaming.join("RPGMrt/cache/sample.json")).unwrap(),
         b"earlier cache"
     );
-    assert!(roaming.join("RPGMrt/RPGMrt-data-moved.txt").is_file());
     assert!(!roaming.join("RPGMrt/games").exists());
     let second = command.env("RPGMRT_HOME", &override_dir).output().unwrap();
     assert!(

@@ -1,0 +1,4 @@
+# Keep LF everywhere so tests that embed source text match on Windows checkouts.
+* text=auto eol=lf
+*.ico binary
+*.png binary

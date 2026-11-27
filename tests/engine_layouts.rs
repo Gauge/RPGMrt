@@ -72,7 +72,8 @@ fn nested_web_game_is_classified_and_scanned_from_its_own_folder() {
     let (out, text) = cli(&root, &["scan", outer.to_str().unwrap()]);
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains(&game.display().to_string()) && text.contains("Engine:  MV"),
+        text.contains(&rpgmrt::platform::shown_path(&game.canonicalize().unwrap()))
+            && text.contains("Engine:  MV"),
         "{text}"
     );
     let (out, text) = cli(&root, &["library", "--path", library.to_str().unwrap()]);
@@ -197,7 +198,7 @@ fn wrapper_depth_is_bounded_and_documentation_does_not_block_discovery() {
             assert!(
                 text.contains(&format!(
                     "Game:    {}",
-                    game.canonicalize().unwrap().display()
+                    rpgmrt::platform::shown_path(&game.canonicalize().unwrap())
                 )),
                 "{text}"
             );
