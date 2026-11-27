@@ -1,0 +1,159 @@
+//! RPG Maker MV/MZ storage, display rules and NW.js plugins.
+
+pub(crate) mod areas;
+pub(crate) mod boot_guard;
+mod comment_blocks;
+#[doc(hidden)]
+pub mod data;
+mod datafiles;
+mod escape_boundaries;
+pub(crate) mod explorer;
+mod formatspec;
+mod layout;
+pub(crate) mod local_patches;
+pub(crate) mod lookahead;
+mod observer;
+pub(crate) mod play_events;
+pub(crate) mod play_order;
+mod plugins;
+mod plugins_meta;
+mod scan;
+pub(crate) mod scenes;
+mod text;
+pub(crate) mod text_codes;
+pub(crate) mod textfit;
+mod variables;
+
+#[doc(hidden)]
+#[doc(hidden)]
+pub use observer::{PLUGIN_JS, PLUGIN_NAME};
+pub(crate) use scan::is_html_title_file;
+
+use super::{AssetIndex, Engine, FileEdits, ScanCfg};
+use crate::cache::TranslationCache;
+use crate::detect::Game;
+use crate::extract::Extraction;
+use anyhow::Result;
+use serde_json::{Map, Value};
+use std::path::{Component::Normal, Path};
+
+pub(super) struct MvMz;
+pub(super) static ENGINE: MvMz = MvMz;
+
+/// Each folder under `game` that may hold the game's web files.
+pub(crate) fn web_roots(game: &Path) -> Vec<std::path::PathBuf> {
+    layout::WEB_ROOTS
+        .iter()
+        .map(|root| game.join(root))
+        .collect()
+}
+
+// NW.js keeps MV/MZ saves beside the loaded index.html, so in each web root.
+const SAVE_ROOTS: &[&str] = layout::WEB_ROOTS;
+
+impl Engine for MvMz {
+    fn detect(&self, path: &str) -> Result<Game> {
+        layout::detect(path)
+    }
+
+    fn text_codes(&self) -> &dyn super::TextCodes {
+        &text_codes::TEXT_CODES
+    }
+
+    fn is_translatable(&self, text: &str) -> bool {
+        text::is_translatable(text)
+    }
+
+    fn can_scan(&self, game: &Game) -> bool {
+        matches!(game.engine.as_str(), "MV" | "MZ")
+    }
+
+    fn check_scan(&self, game: &Game) -> Result<()> {
+        anyhow::ensure!(
+            self.can_scan(game),
+            "Unsupported engine: {} (MZ and MV are supported).",
+            game.engine
+        );
+        Ok(())
+    }
+
+    fn assets(&self, game: &Game) -> Box<dyn AssetIndex> {
+        Box::new(layout::assets(game))
+    }
+
+    fn scan_cfg(&self, game: &Game, cfg: &Map<String, Value>) -> Result<Box<dyn ScanCfg>> {
+        Ok(Box::new(scan::ScanCfg::load(game, cfg)?))
+    }
+
+    fn data_files(&self, game: &Game) -> Vec<String> {
+        layout::data_files(game)
+    }
+
+    fn glossary(&self, game: &Game) -> Vec<String> {
+        data::glossary(game)
+    }
+
+    fn apply_file(
+        &self,
+        game: &Game,
+        copy: &Path,
+        file: &str,
+        edits: FileEdits<'_>,
+        cache: &TranslationCache,
+        log: &mut dyn FnMut(&str),
+    ) -> Result<(usize, usize, usize)> {
+        data::apply_file(game, copy, file, edits, cache, log)
+    }
+
+    fn save_roots(&self) -> &[&str] {
+        SAVE_ROOTS
+    }
+
+    fn is_save_path(&self, rel: &Path) -> bool {
+        SAVE_ROOTS.iter().any(|root| {
+            let Ok(rest) = rel.strip_prefix(root) else {
+                return false;
+            };
+            let mut parts = rest.components();
+            match (parts.next(), parts.next()) {
+                (Some(Normal(name)), None) => {
+                    name.eq_ignore_ascii_case("save") || name.eq_ignore_ascii_case("savedata")
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn policy_file(&self) -> &str {
+        crate::sinks::POLICY_FILE
+    }
+
+    fn install_text_fit(
+        &self,
+        game: &Game,
+        copy: &Path,
+        cfg: &Map<String, Value>,
+        target: &str,
+        cache: Option<&TranslationCache>,
+        extraction: &Extraction<'_>,
+    ) -> Result<String> {
+        boot_guard::install_diagnostic_text(game, copy, target, cache)?;
+        textfit::install_for_game(game, copy, cfg, target, cache, extraction)
+    }
+
+    fn observer_runtime<'a>(&self, game: &'a Game) -> &'a str {
+        &game.js_base
+    }
+
+    fn install_observer(&self, copy: &Path, runtime_dir: &str) -> Result<()> {
+        observer::install_plugin(copy, runtime_dir)
+    }
+
+    fn disable_observer(&self, copy: &Path, runtime_dir: &str) -> Result<()> {
+        observer::disable_plugin(copy, runtime_dir)
+    }
+
+    fn disable_stale_observer(&self, copy: &Path, capture_file: &str, log: &mut dyn FnMut(&str)) {
+        observer::disable_stale_plugin(copy, capture_file, log);
+    }
+}

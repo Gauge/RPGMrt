@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "fixture-model",
+      "display_name": "Synthetic catalogue fixture",
+      "fixture": true,
+      "tier": "any-device",
+      "download": {
+        "file_name": "fixture.gguf",
+        "url": "https://example.invalid/models/resolve/0123456789012345678901234567890123456789/fixture.gguf",
+        "revision": "0123456789012345678901234567890123456789",
+        "bytes": 1024,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "licence": { "id": "CC0-1.0", "reason": "Synthetic fixture metadata is available for testing under CC0." },
+      "minimum_ram_bytes": 4294967296,
+      "minimum_vram_bytes": 0,
+      "recommended_vram_bytes": 2147483648,
+      "context_length": 4096,
+      "prompt_profile": "fixture-schema",
+      "benchmarks": [
+        { "source": "english", "target": "spanish", "format_pass_rate": 1.0, "chrf": null, "seconds_per_string": 0.1, "host": "Synthetic fixture" }
+      ]
+    }
+  ]
+}

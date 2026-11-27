@@ -1,0 +1,347 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "fixture-schema",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": { "temperature": 0.0, "top_p": 1.0, "top_k": 40, "min_p": 0.0, "repeat_penalty": 1.0 },
+      "batch_strings": 2,
+      "batch_chars": 1200,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "none",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array"
+    },
+    {
+      "id": "harness-qwen35-08b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/Qwen/Qwen3.5-0.8B#quickstart",
+        "system": "Translate {src} game text into {tgt}. Return only the translation and preserve all tags.",
+        "user": "{text}"
+      }
+    },
+    {
+      "id": "harness-qwen35-2b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/Qwen/Qwen3.5-2B#quickstart",
+        "system": "Translate {src} game text into {tgt}. Return only the translation and preserve all tags.",
+        "user": "{text}"
+      }
+    },
+    {
+      "id": "harness-qwen35-4b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/Qwen/Qwen3.5-4B#quickstart",
+        "system": "Translate {src} game text into {tgt}. Return only the translation and preserve all tags.",
+        "user": "{text}"
+      }
+    },
+    {
+      "id": "harness-qwen35-9b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/Qwen/Qwen3.5-9B#quickstart",
+        "system": "Translate {src} game text into {tgt}. Return only the translation and preserve all tags.",
+        "user": "{text}"
+      }
+    },
+    {
+      "id": "harness-gemma4-e2b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/google/gemma-4-E2B-it#quickstart",
+        "system": "Translate {src} game text into {tgt}. Return only the translation and preserve all tags.",
+        "user": "{text}"
+      }
+    },
+    {
+      "id": "harness-gemma4-12b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/google/gemma-4-12B-it#quickstart",
+        "system": "Translate {src} game text into {tgt}. Return only the translation and preserve all tags.",
+        "user": "{text}"
+      }
+    },
+    {
+      "id": "harness-hymt2-18b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.7,
+        "top_p": 0.6,
+        "top_k": 20,
+        "min_p": 0.0,
+        "repeat_penalty": 1.05
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "none",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/tencent/Hy-MT2-1.8B#hy-mt2-translation-task-instruction-examples-chinese-english-comparison",
+        "user": "Translate the following text into {tgt}. Note that you should only output the translated result without any additional explanation:\n\n{text}",
+        "constrained_user": "{notes}\n\nTranslate the following text into {tgt}. Note that you should only output the translated result without any additional explanation:\n\n{text}"
+      }
+    },
+    {
+      "id": "harness-hymt2-7b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.7,
+        "top_p": 0.6,
+        "top_k": 20,
+        "min_p": 0.0,
+        "repeat_penalty": 1.05
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "none",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/tencent/Hy-MT2-7B#hy-mt2-translation-task-instruction-examples-chinese-english-comparison",
+        "user": "Translate the following text into {tgt}. Note that you should only output the translated result without any additional explanation:\n\n{text}",
+        "constrained_user": "{notes}\n\nTranslate the following text into {tgt}. Note that you should only output the translated result without any additional explanation:\n\n{text}"
+      }
+    },
+    {
+      "id": "harness-index-2b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/IndexTeam/Index-Translate-2B#inference",
+        "user": "请将以下{src}文本翻译为{tgt}，直接输出翻译结果，不要进行任何解释。\n\n{text}",
+        "constrained_user": "请将以下{src}文本翻译成{tgt}，并且严格遵循所有约束要求。\n\n【源文】\n{text}\n\n【约束要求】\n1. 【硬性要求】{notes}\n\n只输出译文，不要有任何额外说明。",
+        "language_names": {
+          "japanese": "日语",
+          "chinese-simplified": "简体中文",
+          "chinese-traditional": "繁体中文",
+          "korean": "韩语",
+          "english": "英语",
+          "spanish": "西班牙语",
+          "portuguese": "葡萄牙语",
+          "french": "法语",
+          "german": "德语",
+          "russian": "俄语",
+          "vietnamese": "越南语",
+          "indonesian": "印度尼西亚语",
+          "thai": "泰语",
+          "turkish": "土耳其语",
+          "ukrainian": "乌克兰语"
+        }
+      }
+    },
+    {
+      "id": "harness-index-9b",
+      "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
+      "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 40,
+        "min_p": 0.0,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 10,
+      "batch_chars": 2500,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 1000,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 12,
+        "game_names": 12,
+        "accepted_translations": 8,
+        "adjacent_chars_per_string": 160
+      },
+      "output_constraint": "exact-array",
+      "native_prompt": {
+        "model_card": "https://huggingface.co/IndexTeam/Index-Translate-9B#inference",
+        "user": "请将以下{src}文本翻译为{tgt}，直接输出翻译结果，不要进行任何解释。\n\n{text}",
+        "constrained_user": "请将以下{src}文本翻译成{tgt}，并且严格遵循所有约束要求。\n\n【源文】\n{text}\n\n【约束要求】\n1. 【硬性要求】{notes}\n\n只输出译文，不要有任何额外说明。",
+        "language_names": {
+          "japanese": "日语",
+          "chinese-simplified": "简体中文",
+          "chinese-traditional": "繁体中文",
+          "korean": "韩语",
+          "english": "英语",
+          "spanish": "西班牙语",
+          "portuguese": "葡萄牙语",
+          "french": "法语",
+          "german": "德语",
+          "russian": "俄语",
+          "vietnamese": "越南语",
+          "indonesian": "印度尼西亚语",
+          "thai": "泰语",
+          "turkish": "土耳其语",
+          "ukrainian": "乌克兰语"
+        }
+      }
+    }
+  ]
+}

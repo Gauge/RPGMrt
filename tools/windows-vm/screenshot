@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Save the guest screen as PNG: screenshot FILE.png
+source "$(dirname "$0")/lib.sh"
+out=$(realpath -m -- "${1:?usage: screenshot FILE.png}")
+mkdir -p "$(dirname "$out")"
+qmp screendump "$out"
+echo "$out"

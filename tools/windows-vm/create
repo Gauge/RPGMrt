@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Build the Windows 11 test VM from nothing: download and verify the inputs,
+# install Windows unattended, run setup.ps1, then take the 'clean' snapshot.
+# Usage: create [--force]   (--force deletes an existing VM first)
+source "$(dirname "$0")/lib.sh"
+
+# One create at a time: a second one would wait on the first one's VM and
+# then boot and snapshot it.
+mkdir -p "$VM_ROOT"
+exec 8>"$VM_ROOT/.create.lock"
+flock -n 8 || die "another create is running"
+
+[[ ${1:-} == --force ]] && { "$TOOLS_DIR/stop" || true; rm -rf -- "$VM_DIR"; }
+[[ -e $DISK ]] && die "$VM_DIR already holds a VM (use --force to rebuild it)"
+for tool in qemu-system-x86_64 qemu-img swtpm swtpm_setup swtpm_localca socat genisoimage ssh-keygen curl sha256sum; do
+    command -v "$tool" >/dev/null || die "missing $tool"
+done
+[[ -r /dev/kvm && -w /dev/kvm ]] || die "no access to /dev/kvm"
+[[ -f $OVMF_CODE && -f $OVMF_VARS_TEMPLATE ]] || die "missing OVMF secure-boot firmware (edk2-ovmf)"
+
+fetch() { # url dest
+    local url=$1 dest=$2
+    [[ -s $dest ]] && return
+    note "downloading ${dest##*/}"
+    curl -fL --retry 3 -C - -o "$dest.part" "$url"
+    mv -- "$dest.part" "$dest"
+}
+mkdir -p "$VM_ROOT"
+fetch "$WIN_ISO_URL" "$WIN_ISO"
+fetch "$VIRTIO_URL" "$VIRTIO_ISO"
+fetch "$SSH_MSI_URL" "$SSH_MSI"
+
+# Record and check digests. The Windows ISO digest is pinned in
+# win11-eval.iso.sha256 next to the ISO on first download (Microsoft does
+# not publish one for the evaluation media).
+check_sum() { # file pinned-sum
+    local file=$1 want=${2:-} sum
+    if [[ -z $want && -f $file.sha256 ]]; then want=$(cut -d' ' -f1 "$file.sha256"); fi
+    sum=$(sha256sum "$file" | cut -d' ' -f1)
+    if [[ -n $want && $want != "$sum" ]]; then die "${file##*/}: SHA-256 $sum, expected $want"; fi
+    printf '%s  %s\n' "$sum" "${file##*/}" >"$file.sha256"
+    note "${file##*/} sha256 $sum"
+}
+check_sum "$WIN_ISO" "$WIN_ISO_SHA256"
+check_sum "$VIRTIO_ISO"
+check_sum "$SSH_MSI" "$SSH_MSI_SHA256"
+
+mkdir -p "$VM_DIR"
+ssh-keygen -q -t ed25519 -N '' -C rpgmrt-win11-vm -f "$SSH_KEY"
+cfg=$(mktemp -d "$VM_DIR/cfg.XXXX")
+cp "$TOOLS_DIR/autounattend.xml" "$TOOLS_DIR/setup.ps1" "$TOOLS_DIR/gui-run.ps1" "$cfg/"
+cp "$SSH_MSI" "$cfg/openssh.msi"
+cp "$SSH_KEY.pub" "$cfg/authorized_keys"
+genisoimage -quiet -J -r -V RPGMRTCFG -o "$VM_DIR/config.iso" "$cfg"
+rm -rf -- "$cfg"
+
+qemu-img create -q -f qcow2 -o cluster_size=64k "$DISK" "$VM_DISK_SIZE"
+cp "$OVMF_VARS_TEMPLATE" "$VARS"
+chmod u+w "$VARS"
+
+note "installing Windows (internet allowed during install; about 10 min)"
+start_qemu internet \
+    -drive file="$WIN_ISO",media=cdrom,if=none,id=cd0,readonly=on -device ide-cd,drive=cd0,bus=ide.0,bootindex=2 \
+    -drive file="$VIRTIO_ISO",media=cdrom,if=none,id=cd1,readonly=on -device ide-cd,drive=cd1,bus=ide.1 \
+    -drive file="$VM_DIR/config.iso",media=cdrom,if=none,id=cd2,readonly=on -device ide-cd,drive=cd2,bus=ide.2
+# Answer "Press any key to boot from CD or DVD".
+install_pid=$(cat "$PIDFILE")
+qmp spamkey ret 25 || true
+started=$SECONDS
+mkdir -p "$VM_DIR/install-shots"
+while kill -0 "$install_pid" 2>/dev/null; do
+    sleep 30
+    qmp screendump "$VM_DIR/install-shots/latest.png" 2>/dev/null || true
+    if ((SECONDS - started > 7200)); then
+        die "install did not finish in 2 h; see $VM_DIR/install-shots/latest.png (VNC 127.0.0.1:59$VNC_DISPLAY)"
+    fi
+done
+rm -f "$PIDFILE"
+note "setup.ps1 powered the VM off after $(((SECONDS - started) / 60)) min"
+
+# Prove setup finished: boot host-only, look for the marker over SSH.
+start_qemu hostonly
+wait_ssh 900
+vm_ssh 'Get-Content C:\rpgmrt-setup-done.txt; Get-Content C:\rpgmrt-tools\os.txt' ||
+    die "setup marker missing; see C:\\rpgmrt-setup.log in the guest"
+stop_vm
+
+qemu-img snapshot -c clean "$DISK"
+rm -rf -- "$CLEAN_DIR"; mkdir -p "$CLEAN_DIR"
+cp "$VARS" "$CLEAN_DIR/"; cp -a "$TPM_DIR" "$CLEAN_DIR/tpm"
+note "VM ready with snapshot 'clean': $(du -h "$DISK" | cut -f1) on disk"

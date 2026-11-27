@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Stage a smoke run in a running VM (start it from 'clean' first):
+#   smoke/stage [--mesa] [RELEASE_ZIP] [GAME_DIR...]
+# Copies the Windows release ZIP into Downloads with a browser-style web
+# mark, extracts it through Explorer's ZIP handler (which carries the mark),
+# and copies the sample games and the offline Self Host files.
+# The sample games are the GAME_DIR arguments or, without any, the folders
+# listed one per line in RPGMRT_SMOKE_GAMES. A relative folder is taken
+# inside RPGMRT_SAMPLES (the local sample library). The checklist uses one
+# MV and one MZ game.
+# The VM has no OpenGL 2 driver; current builds open on Direct3D 12 (WARP)
+# there. --mesa also puts Mesa's software OpenGL beside rpgmrt.exe, for
+# older builds that could only open on OpenGL.
+source "$(dirname "$0")/../lib.sh"
+repo=$(cd -P "$TOOLS_DIR/../.." && pwd)
+with_mesa=false
+if [[ ${1:-} == --mesa ]]; then with_mesa=true; shift; fi
+zip=
+if [[ ${1:-} == *.zip ]]; then zip=$1; shift; fi
+zip=${zip:-$(ls -t "$repo"/target/release-artifacts/rpgmrt-*-windows-x86_64.zip | head -1)}
+[[ -f $zip ]] || die "no release ZIP (run tools/release.sh)"
+games=()
+if (($#)); then
+    games=("$@")
+elif [[ -n ${RPGMRT_SMOKE_GAMES:-} ]]; then
+    mapfile -t games < <(printf '%s\n' "$RPGMRT_SMOKE_GAMES" | sed '/^$/d')
+fi
+((${#games[@]})) || die "give the sample game folders as arguments or in RPGMRT_SMOKE_GAMES"
+for i in "${!games[@]}"; do
+    if [[ ${games[i]} != /* ]]; then
+        [[ -n ${RPGMRT_SAMPLES:-} ]] || die "set RPGMRT_SAMPLES for the relative folder ${games[i]}"
+        games[i]=$RPGMRT_SAMPLES/${games[i]}
+    fi
+    [[ -d ${games[i]} ]] || die "no game folder: ${games[i]}"
+done
+stage=$VM_ROOT/stage
+mesa=$VM_ROOT/mesa
+
+fetch() { # url dest sha256
+    if [[ ! -f $2 ]]; then mkdir -p "$(dirname "$2")"; curl -fsSL -o "$2.part" "$1" && mv "$2.part" "$2"; fi
+    echo "$3  $2" | sha256sum -c --quiet || die "checksum mismatch: $2"
+}
+# Self Host files exactly as RPGMrt pins them (src/runtime/release.rs, catalogue/models.json).
+fetch https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/a0c709d9fac510f2c807aa3af52872340dc37a4a/Hy-MT2-1.8B-Q4_K_M.gguf \
+    "$stage/models/Hy-MT2-1.8B-Q4_K_M.gguf" dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699
+fetch https://github.com/ggml-org/llama.cpp/releases/download/b12627/llama-b12627-bin-win-cpu-x64.zip \
+    "$stage/runtime/llama-b12627-bin-win-cpu-x64.zip" 323bad725d5bb5317af225974372456f91b92201f0d860cf16b73fa858f23972
+fetch https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5/Microsoft.VC.14.44.17.14.CRT.Redist.X64.base.vsix \
+    "$stage/runtime/Microsoft.VC.14.44.17.14.CRT.Redist.X64.base.vsix" 4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5
+if $with_mesa; then
+    fetch https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z \
+        "$mesa/mesa3d-26.3.1-release-msvc.7z" 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
+    [[ -f $mesa/x/x64/opengl32.dll ]] || 7z x -y -o"$mesa/x" "$mesa/mesa3d-26.3.1-release-msvc.7z" 'x64/*' >/dev/null
+fi
+
+"$TOOLS_DIR/copy-in" "$zip" 'C:/Users/tester/Downloads'
+"$TOOLS_DIR/copy-in" "${games[@]}" 'C:/games'
+"$TOOLS_DIR/copy-in" "$stage/models" "$stage/runtime" 'C:/rpgmrt/stage'
+"$TOOLS_DIR/copy-in" "$TOOLS_DIR"/smoke/*.ps1 'C:/rpgmrt-tools'
+name=$(basename "$zip" .zip)
+vm_ssh "& C:\\rpgmrt-tools\\extract.ps1 -Zip 'C:\\Users\\tester\\Downloads\\$name.zip'"
+if $with_mesa; then
+    "$TOOLS_DIR/copy-in" "$mesa/x/x64/opengl32.dll" "$mesa/x/x64/libgallium_wgl.dll" "C:/Users/tester/Downloads/$name"
+    vm_ssh '[Environment]::SetEnvironmentVariable("GALLIUM_DRIVER", "softpipe", "User")'
+fi
+note "staged $name; start the GUI with: run --gui C:\\Users\\tester\\Downloads\\$name\\rpgmrt.exe"

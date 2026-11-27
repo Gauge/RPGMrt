@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RPGMrt
+Comment=Translate RPG Maker games
+Exec=rpgmrt
+Icon=rpgmrt
+Terminal=false
+Categories=Game;

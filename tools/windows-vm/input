@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Drive the guest keyboard and mouse: input click X Y | type TEXT | sendkey K...
+source "$(dirname "$0")/lib.sh"
+qmp "$@"

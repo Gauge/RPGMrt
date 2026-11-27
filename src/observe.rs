@@ -1,0 +1,3478 @@
+//! Live screen-text feed: the observer plugin posts every visible string to
+//! this collector while the game runs; the feed lands in
+//! `~/.rpg-translator/observe/<slug>/feed-<date>.jsonl` (one snapshot per
+//! line, plus `latest.json`).
+//!
+//! The HTTP server is deliberately tiny — std only, single-threaded accept
+//! loop, `text/plain` bodies so the game's file:// page never triggers a
+//! CORS preflight — because it must be boring: everything interesting
+//! happens in the JSONL file it appends.
+
+use crate::activity::{
+    self, ActivityKind, Disposition, GameRef, GameplayEvent, Location, Severity,
+};
+use crate::detect::Game;
+use crate::rpgmaker::text_key as string_key;
+use crate::workdir;
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Byte-substring search (std has no `find` on slices).
+fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+pub const DEFAULT_PORT: u16 = 8732;
+
+/// Feed payloads the collector understands. v2 added `src` (a string read off
+/// the command that produced it, with the event that ran it), `log` (battle-log
+/// lines) and `lines` (per-glyph draws re-joined into readable runs). v1 is
+/// still accepted so an old working copy keeps reporting while it is replayed.
+/// v3 adds post-fit geometry and occurrence counts from TextFit.
+pub const FEED_VERSION: i64 = 3;
+
+const STRINGS_VERSION: u64 = 1;
+const REPORT_VERSION: u64 = 1;
+const REPORT_PREFIX: &str = "# RPGMrt untranslated.txt v";
+
+pub(crate) fn decode_snapshot(body: &[u8]) -> Result<Value> {
+    let (mut record, version) =
+        crate::config::parse_json_record(body, "observer feed", FEED_VERSION as u64)?;
+    record.insert("v".into(), version.into());
+    Ok(Value::Object(record))
+}
+
+/// Decode one line of a session's strings.jsonl, including unstamped v1 lines.
+pub fn parse_string_record(line: &[u8]) -> Result<Value> {
+    let (record, _) =
+        crate::config::parse_json_record(line, "observer strings.jsonl", STRINGS_VERSION)?;
+    Ok(Value::Object(record))
+}
+
+/// Validate and remove the version header from an untranslated.txt report.
+pub fn parse_report(text: &str) -> Result<&str> {
+    let (header, body) = text.split_once('\n').unwrap_or((text, ""));
+    let Some(version) = header.strip_prefix(REPORT_PREFIX) else {
+        return Ok(text);
+    };
+    let version = version
+        .trim_end_matches('\r')
+        .parse::<u64>()
+        .context("invalid untranslated.txt version")?;
+    crate::config::check_version(Some(&version.into()), "untranslated.txt", REPORT_VERSION)?;
+    Ok(body)
+}
+
+/// File the plugin appends feed lines to, inside the working copy (the
+/// plugin writes it relative to the game root, which is its cwd).
+pub const FEED_FILE: &str = "rpgmrt-observe.jsonl";
+
+/// Where the plugin writes its own diagnostics ("flush ran, and this is what it
+/// saw") when it produces no feed. Fixed name rather than derived from the
+/// feed, so the collector can clear it per session no matter how the plugin is
+/// configured, and so a human troubleshooting a game always knows to look here.
+pub const DIAG_FILE: &str = "rpgmrt-observe-diag.txt";
+
+/// The plugin source, embedded at build time: one binary, no assets to
+/// install alongside it.
+/// Where feeds live: one folder per game, inside the shared data home.
+pub fn feed_dir(g: &Game) -> PathBuf {
+    feed_dir_for(&g.title)
+}
+
+/// The same directory, from the title alone: the GUI has a library row, not a
+/// detected game, when it decides where a session's feed belongs.
+pub fn feed_dir_for(title: &str) -> PathBuf {
+    let slug: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('_').to_string();
+    crate::config::app_dir()
+        .join("observe")
+        .join(if slug.is_empty() { "game".into() } else { slug })
+}
+
+pub(crate) const CAPTURE_ENV: &str = "RPGMRT_OBSERVE";
+const CAPTURE_FILE: &str = ".rpgmrt-observe-active";
+
+pub(crate) fn capture_active(copy: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(copy.join(CAPTURE_FILE)) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("Could not check whether the screen monitor is running"),
+    }
+}
+
+/// The enabled plugin and the token of the game allowed to write to its feed.
+pub(crate) struct Capture {
+    root: PathBuf,
+    source: PathBuf,
+    engine: &'static dyn crate::engine::Engine,
+    runtime_dir: String,
+    token: String,
+}
+
+impl Capture {
+    pub(crate) fn start(g: &Game, wd: &Path) -> Result<Self> {
+        check_copy(wd, &g.path)?;
+        let timestamp = chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .context("system clock is outside the observer token range")?;
+        let capture = Self {
+            root: wd.canonicalize()?,
+            source: g.path.clone(),
+            engine: g.engine(),
+            runtime_dir: g.engine().observer_runtime(g).to_owned(),
+            token: format!("{}-{timestamp}", std::process::id()),
+        };
+        for file in [FEED_FILE, DIAG_FILE] {
+            remove_if_present(&capture.root.join(file))?;
+        }
+        replace_file(&capture.root.join(CAPTURE_FILE), &capture.token)?;
+        capture
+            .engine
+            .install_observer(&capture.root, &capture.runtime_dir)?;
+        Ok(capture)
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub(crate) fn stop(&self) -> Result<()> {
+        let file = self.root.join(CAPTURE_FILE);
+        match std::fs::read_to_string(&file) {
+            Ok(token) if token == self.token => {
+                check_copy(&self.root, &self.source)?;
+                remove_if_present(&file)?;
+                self.engine.disable_observer(&self.root, &self.runtime_dir)
+            }
+            Ok(_) => Ok(()), // A newer session owns this copy.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if let Err(e) = self.stop() {
+            eprintln!(
+                "could not disable the monitor in {}: {e:#}",
+                self.root.display()
+            );
+        }
+    }
+}
+
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+pub(crate) fn check_copy(wd: &Path, source: &Path) -> Result<()> {
+    workdir::guard_copy(wd, source)?;
+    let root = wd.canonicalize()?;
+    if root.parent() != Some(workdir::copies_dir().canonicalize()?.as_path())
+        || workdir::source_of(wd).as_deref().map(Path::new) != Some(source)
+    {
+        anyhow::bail!("observer requires a working copy with a matching source marker");
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_file(path: &Path, text: &str) -> Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = f.write_all(text.as_bytes());
+    drop(f);
+    if let Err(e) = result.and_then(|_| std::fs::rename(&temp, path)) {
+        remove_if_present(&temp)?;
+        return Err(e).with_context(|| format!("writing {}", path.display()));
+    }
+    Ok(())
+}
+
+pub(crate) fn disable_stale_plugin(wd: &Path, log: &mut dyn FnMut(&str)) {
+    crate::engine::disable_stale_observer(wd, CAPTURE_FILE, log);
+}
+
+/// Parse one HTTP request. Returns (method, path, body) or a parse error
+/// string — malformed requests get 400, never a panic.
+pub fn parse_http(raw: &[u8]) -> std::result::Result<(String, String, Vec<u8>), String> {
+    let split = find_sub(raw, b"\r\n\r\n").ok_or_else(|| "incomplete headers".to_string())?;
+    let head = std::str::from_utf8(&raw[..split]).map_err(|e| e.to_string())?;
+    let mut lines = head.lines();
+    let request = lines.next().ok_or_else(|| "empty request".to_string())?;
+    let mut parts = request.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().map_err(|_| "bad content-length")?;
+            }
+        }
+    }
+    let body_start = split + 4;
+    let end = body_start
+        .checked_add(content_length)
+        .ok_or_else(|| "content-length overflow".to_string())?;
+    if raw.len() < end {
+        return Err("incomplete body".to_string());
+    }
+    Ok((method, path, raw[body_start..end].to_vec()))
+}
+
+fn response(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+         Access-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Shared collector state: counters for `/status`, files for history.
+pub struct Collector {
+    pub dir: PathBuf,
+    pub events: AtomicU64,
+    pub bytes: AtomicU64,
+    pub last_seen_ms: AtomicU64,
+    /// Everything seen this session, kept as it arrives so transitory text is
+    /// still there to read after it has scrolled away.
+    pub ledger: Mutex<Ledger>,
+    activity: Option<CoverageActivity>,
+    session: Option<CoverageSession>,
+}
+
+pub(crate) fn screen_rows(body: &Value) -> impl Iterator<Item = &Value> {
+    body["visible"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["route"] != "window-title" && !(row["route"] == "dom" && row["cls"] == "Title")
+        })
+}
+
+pub(crate) fn window_titles(body: &Value) -> impl Iterator<Item = &str> {
+    body["window_title"]["t"].as_str().into_iter().chain(
+        body["visible"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row["route"] == "window-title" || (row["route"] == "dom" && row["cls"] == "Title")
+            })
+            .filter_map(|row| row["t"].as_str()),
+    )
+}
+
+pub(crate) fn window_title_missed(
+    text: &str,
+    src: &str,
+    tgt: &str,
+    original: &str,
+    answer: Option<&str>,
+) -> bool {
+    let key = sighting_key(text);
+    let original = sighting_key(original);
+    if let Some(answer) = answer
+        .map(sighting_key)
+        .filter(|answer| *answer != original)
+    {
+        if key == answer {
+            return false;
+        }
+        if key == original {
+            return true;
+        }
+    }
+    runtime_source_language(text, src, tgt)
+}
+
+fn current_screen(body: &Value) -> Vec<Seen> {
+    let mut visible = Vec::<Seen>::new();
+    let mut dedup = HashSet::new();
+    for row in screen_rows(body) {
+        let (Some(text), Some(window)) = (row["t"].as_str(), row["window"].as_str()) else {
+            continue;
+        };
+        let hint = row.get("w").and_then(where_hint);
+        if !crate::rpgmaker::is_translatable(&visible_text(text))
+            || !dedup.insert((sighting_key(text), hint.clone()))
+        {
+            continue;
+        }
+        visible.push(Seen {
+            text: text.into(),
+            whence: row["cls"].as_str().unwrap_or(window).into(),
+            kind: if row["raster"] == true {
+                "drawn"
+            } else {
+                "window"
+            }
+            .into(),
+            file_hint: hint,
+        });
+    }
+    visible
+}
+
+struct CoverageActivity {
+    game: GameRef,
+    active: AtomicBool,
+    context: CoverageContext,
+}
+
+#[derive(Default)]
+struct CoverageContext {
+    answers: HashSet<String>,
+    extracted: HashSet<String>,
+    pending: HashSet<String>,
+    by_location: BTreeMap<String, Vec<String>>,
+    partial_answers: BTreeMap<String, BTreeSet<String>>,
+    cache: Option<crate::cache::TranslationCache>,
+    backstop_enabled: bool,
+    /// Where each extracted line lives, for Auto fix's area expansion.
+    areas: crate::engine::mvmz::areas::Areas,
+}
+
+impl CoverageContext {
+    fn new(
+        game: &Game,
+        cfg: &serde_json::Map<String, Value>,
+        src: &str,
+        tgt: &str,
+    ) -> Result<Self> {
+        let scan = crate::flow::scan_cfg(cfg, game)?;
+        let assets = game.assets();
+        let ex = crate::extract::extract(game, scan.as_ref(), assets.as_ref())?;
+        let cache = (!src.is_empty())
+            .then(|| crate::cache::TranslationCache::for_game(&game.path, src, tgt))
+            .transpose()?;
+        let mut context = Self {
+            backstop_enabled: crate::engine::mvmz::textfit::backstop_enabled(cfg),
+            areas: crate::engine::mvmz::areas::Areas::new(
+                game,
+                ex.locations
+                    .iter()
+                    .map(|(file, path, text)| (file.as_str(), path.as_slice(), text.as_str())),
+            ),
+            ..Self::default()
+        };
+        // The lookahead pass's candidates join the area the code ties
+        // them to, unless the cache already answers them.
+        if context.backstop_enabled && !src.is_empty() {
+            let seen = &ex.seen;
+            for candidate in crate::engine::mvmz::lookahead::candidates(
+                game,
+                (src, tgt),
+                &|text| seen.contains(text),
+                assets.as_ref(),
+            ) {
+                let answered = cache.as_ref().is_some_and(|cache| {
+                    crate::engine::mvmz::textfit::assess_runtime(
+                        cache.get_with_meta(&candidate.text),
+                        &candidate.text,
+                    )
+                    .0
+                });
+                if let Some(area) = candidate.area.filter(|_| !answered) {
+                    context.areas.add_candidates(area, [candidate.text]);
+                }
+            }
+        }
+        let flags = if let Some(cache) = &cache {
+            let resources = crate::characters::keep_resources(game, (src, tgt))?;
+            let terms = crate::characters::kept_names(&resources);
+            context
+                .answers
+                .extend(cache.observed_answers(&terms).map(sighting_key));
+            Some(crate::pipeline::assess_locations(cache, &ex, &terms))
+        } else {
+            None
+        };
+        for (file, path, text, offset, script_command) in ex
+            .locations
+            .iter()
+            .map(|(file, path, text)| (file, path, text, None, None))
+            .chain(ex.script_lits.iter().map(|lit| {
+                (
+                    &lit.relfile,
+                    &lit.path,
+                    &lit.value,
+                    Some(lit.start),
+                    lit.command,
+                )
+            }))
+        {
+            if let Some(cache) = &cache {
+                let entry = cache
+                    .override_at(&crate::cache::location_key(file, path, offset), text)
+                    .or_else(|| cache.get_with_meta(text));
+                if let Some((answer, _)) = entry
+                    .filter(|(_, meta)| meta.get("partial").and_then(Value::as_bool) == Some(true))
+                {
+                    context
+                        .partial_answers
+                        .entry(sighting_key(answer))
+                        .or_default()
+                        .insert(text.clone());
+                }
+            }
+            let hint = extraction_hint(file, path, script_command);
+            context
+                .by_location
+                .entry(hint)
+                .or_default()
+                .push(text.clone());
+        }
+        for text in &ex.unique {
+            let (usable, reviewed) = flags
+                .as_ref()
+                .and_then(|flags| flags.get(text.as_str()).copied())
+                .unwrap_or_else(|| {
+                    crate::pipeline::assess(
+                        cache.as_ref().and_then(|cache| cache.get_with_meta(text)),
+                        text,
+                    )
+                });
+            context.extracted.insert(text.clone());
+            if !usable && !reviewed {
+                context.pending.insert(text.clone());
+            }
+        }
+        context.cache = cache;
+        Ok(context)
+    }
+
+    fn source_for<'a>(&'a self, text: &str, hint: Option<&str>) -> Option<&'a str> {
+        if let Some(source) = self.extracted.get(text) {
+            return Some(source);
+        }
+        let visible = sighting_key(text);
+        if let Some(sources) = hint.and_then(|hint| self.by_location.get(hint)) {
+            let mut matching = sources
+                .iter()
+                .filter(|source| sighting_key(source) == visible);
+            if let Some(source) = matching
+                .next()
+                .filter(|source| matching.all(|other| other == *source))
+            {
+                return Some(source);
+            }
+        }
+        let sources = self.partial_answers.get(&visible)?;
+        (sources.len() == 1).then(|| sources.first().expect("one matching source").as_str())
+    }
+}
+
+pub(crate) fn extraction_hint(
+    file: &str,
+    path: &[crate::extract::Seg],
+    script_command: Option<(usize, usize)>,
+) -> String {
+    let end = path
+        .iter()
+        .position(|segment| matches!(segment, crate::extract::Seg::Key(key) if key == "list"))
+        .map_or(path.len(), |list| (list + 2).min(path.len()));
+    let file = file.rsplit('/').next().unwrap_or(file);
+    format!("data/{file} → {}", json_path(&path[..end], script_command))
+}
+
+fn json_path(path: &[crate::extract::Seg], script: Option<(usize, usize)>) -> String {
+    let mut out = String::new();
+    for (i, segment) in path.iter().enumerate() {
+        if let Some((first, last)) = script {
+            if i + 1 == path.len() {
+                if first == last {
+                    out.push_str(&format!("[{first}]"));
+                } else {
+                    out.push_str(&format!("[{first}..={last}]"));
+                }
+                break;
+            }
+        }
+        match segment {
+            crate::extract::Seg::Idx(index) => out.push_str(&format!("[{index}]")),
+            crate::extract::Seg::Key(key) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(key);
+            }
+            crate::extract::Seg::Json => out.push_str(".(JSON)"),
+            crate::extract::Seg::Word(index) => out.push_str(&format!(".word[{index}]")),
+            crate::extract::Seg::CommentTag(index, _) => {
+                out.push_str(&format!(".comment-tag[{index}]"))
+            }
+        }
+    }
+    out
+}
+
+fn activity_location(seen: &Seen) -> Location {
+    let (file, path) = match seen.file_hint.as_deref() {
+        Some(hint) => hint
+            .split_once(" → ")
+            .unwrap_or((hint, seen.whence.as_str())),
+        None => (
+            "",
+            if seen.whence.is_empty() {
+                seen.kind.as_str()
+            } else {
+                seen.whence.as_str()
+            },
+        ),
+    };
+    Location {
+        file: file.into(),
+        path: path.into(),
+        script_offset: None,
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// One piece of text a snapshot reported, plus what the game said about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub text: String,
+    /// How the observer came by it: `show_text`, `choices`, `script`,
+    /// `battle_log`, `window` or `drawn`.
+    pub kind: String,
+    /// Human-readable origin, e.g. `common_event 1 · command 1 (code 355)`.
+    pub whence: String,
+    /// Where to open to fix it, e.g.
+    /// `data/CommonEvents.json → [1].list[1]`.
+    pub file_hint: Option<String>,
+}
+
+fn command_range(w: &Value) -> Option<String> {
+    let first = w.get("cmd")?.as_i64()?;
+    let end = w.get("cmd_end").and_then(Value::as_i64);
+    Some(match end {
+        Some(last) if w.get("code").and_then(Value::as_i64) == Some(355) && last > first => {
+            format!("{first}..={last}")
+        }
+        _ => first.to_string(),
+    })
+}
+
+/// Where an event command lives, as a file and a path inside it.
+///
+/// The engine reports ids, and in these files the id *is* the index: MV and MZ
+/// both write a leading `null` so `[1]` is common event 1. Pages are the one
+/// exception — `_eventInfo.page` counts from 1 while `pages` counts from 0.
+pub fn where_hint(w: &Value) -> Option<String> {
+    let num = |k: &str| w.get(k).and_then(|v| v.as_i64());
+    let tail = match command_range(w) {
+        Some(c) => format!(".list[{c}]"),
+        None => String::new(),
+    };
+    let kind = w.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    if kind == "common_event" || w.get("common").is_some() {
+        let n = num("common")?;
+        return Some(format!("data/CommonEvents.json → [{n}]{tail}"));
+    }
+    if kind == "battle_event" {
+        let troop = num("troop")?;
+        let page = num("page").map(|p| p.saturating_sub(1)).unwrap_or(0);
+        return Some(format!("data/Troops.json → [{troop}].pages[{page}]{tail}"));
+    }
+    let map = num("map")?;
+    match num("event") {
+        Some(ev) => {
+            let page = num("page").map(|p| p.saturating_sub(1)).unwrap_or(0);
+            Some(format!(
+                "data/Map{map:03}.json → events[{ev}].pages[{page}]{tail}"
+            ))
+        }
+        None => Some(format!("data/Map{map:03}.json")),
+    }
+}
+
+/// `common_event 1 · command 1 (code 355)` — the same fact in words.
+pub fn where_text(w: &Value) -> String {
+    let num = |k: &str| w.get(k).and_then(|v| v.as_i64());
+    let mut parts: Vec<String> = Vec::new();
+    let kind = w.get("kind").and_then(|k| k.as_str()).unwrap_or("event");
+    match kind {
+        "common_event" => parts.push(format!("common_event {}", num("common").unwrap_or(0))),
+        "battle_event" => parts.push(format!("troop {}", num("troop").unwrap_or(0))),
+        other => {
+            parts.push(other.to_string());
+            if let Some(m) = num("map") {
+                parts.push(format!("map {m}"));
+            }
+            if let Some(e) = num("event") {
+                parts.push(format!("event {e}"));
+            }
+        }
+    }
+    if let Some(p) = num("page") {
+        parts.push(format!("page {p}"));
+    }
+    if let Some(c) = command_range(w) {
+        parts.push(format!("command {c}"));
+    }
+    if let Some(code) = num("code") {
+        parts.push(format!("code {code}"));
+    }
+    parts.join(" · ")
+}
+
+/// Every string in one snapshot, and where each came from.
+///
+/// Ordered by how much the observer trusts it: a string read off the command
+/// that produced it beats one reassembled from draw calls, because the first
+/// still carries its escape codes and its event id and the second has neither.
+pub fn feed_strings(body: &Value) -> Vec<Seen> {
+    let mut out: Vec<Seen> = Vec::new();
+    if let Some(srcs) = body.get("src").and_then(|s| s.as_array()) {
+        for s in srcs {
+            let Some(t) = s.get("t").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            let kind = s
+                .get("k")
+                .and_then(|k| k.as_str())
+                .unwrap_or("source")
+                .to_string();
+            let (whence, hint) = match s.get("w") {
+                Some(w) => (where_text(w), where_hint(w)),
+                None => (String::new(), None),
+            };
+            out.push(Seen {
+                text: t.to_string(),
+                kind,
+                whence,
+                file_hint: hint,
+            });
+        }
+    }
+    out.extend(display_strings(body));
+    out
+}
+
+fn window_strings(body: &Value) -> Vec<Seen> {
+    if body["rendered_windows"] == true {
+        // New snapshots put rendered window rows in `visible`. The window
+        // model and the battle-log queue can still carry undrawn source text.
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(logs) = body.get("log").and_then(|l| l.as_array()) {
+        for l in logs {
+            if let Some(t) = l.as_str() {
+                out.push(Seen {
+                    text: t.to_string(),
+                    kind: "battle_log".into(),
+                    whence: "battle log".into(),
+                    file_hint: None,
+                });
+            }
+        }
+    }
+    if let Some(ws) = body.get("windows").and_then(|w| w.as_array()) {
+        for w in ws {
+            let cls = w
+                .get("w")
+                .and_then(|c| c.as_str())
+                .unwrap_or("Window")
+                .to_string();
+            if let Some(t) = w.get("text").and_then(|t| t.as_str()) {
+                out.push(Seen {
+                    text: t.to_string(),
+                    kind: "window".into(),
+                    whence: cls.clone(),
+                    file_hint: None,
+                });
+            }
+            if let Some(items) = w.get("items").and_then(|i| i.as_array()) {
+                for i in items {
+                    if let Some(t) = i.as_str() {
+                        out.push(Seen {
+                            text: t.to_string(),
+                            kind: "choice".into(),
+                            whence: cls.clone(),
+                            file_hint: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn display_strings(body: &Value) -> Vec<Seen> {
+    let mut out = if body["rendered_windows"] == true {
+        current_screen(body)
+    } else {
+        window_strings(body)
+    };
+    // Assembled runs when the plugin sent them; raw draws from an older plugin.
+    let rendered = body["lines"]
+        .as_array()
+        .or_else(|| body["drawn"].as_array());
+    for d in rendered.into_iter().flatten() {
+        let Some(t) = d.get("t").and_then(|t| t.as_str()) else {
+            continue;
+        };
+        let owner = d.get("w").and_then(|w| w.as_str()).unwrap_or("Bitmap");
+        let x = d.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
+        let y = d.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
+        let s = d.get("s").and_then(|v| v.as_i64()).unwrap_or(0);
+        out.push(Seen {
+            text: t.to_string(),
+            kind: "drawn".into(),
+            whence: format!("{owner} at {x},{y} · {s}px"),
+            file_hint: None,
+        });
+    }
+    out
+}
+
+fn visible_text(text: &str) -> String {
+    crate::codes::display_text(&text.replace('\u{1b}', "\\"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn sighting_key(text: &str) -> String {
+    let visible = visible_text(text);
+    if visible.is_empty() {
+        text.trim().to_owned()
+    } else {
+        visible
+    }
+}
+
+fn measured_strings(body: &Value) -> Vec<Seen> {
+    let rendered_windows = body["rendered_windows"] == true;
+    let sightings: Vec<_> = current_screen(body)
+        .into_iter()
+        .chain(feed_strings(body))
+        .flat_map(|seen| {
+            if seen.kind == "window" && seen.text.contains('\n') {
+                return seen
+                    .text
+                    .lines()
+                    .map(|line| Seen {
+                        text: line.to_owned(),
+                        ..seen.clone()
+                    })
+                    .collect::<Vec<_>>();
+            }
+            vec![seen]
+        })
+        .collect();
+    let rendered: HashSet<_> = sightings
+        .iter()
+        .filter(|seen| {
+            matches!(
+                seen.kind.as_str(),
+                "drawn" | "window" | "choice" | "battle_log"
+            )
+        })
+        .map(|seen| sighting_key(&seen.text))
+        .collect();
+    let mut attributed = HashSet::new();
+    sightings
+        .into_iter()
+        .filter(|seen| {
+            let text = sighting_key(&seen.text);
+            if (rendered_windows && !display_kind(&seen.kind)
+                || matches!(seen.kind.as_str(), "script" | "plugin_command"))
+                && !rendered.contains(&text)
+            {
+                return false;
+            }
+            // A proven event occurrence retains its raw codes and attribution.
+            // Window and bitmap sightings of the same visible text count once.
+            attributed.insert(text)
+        })
+        .collect()
+}
+
+/// What the observer learned about one distinct string.
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub kind: String,
+    pub whence: String,
+    pub file_hint: Option<String>,
+    pub seen: u64,
+    pub first_playtime: u64,
+    pub last_playtime: u64,
+    /// Language evidence marks the text as untranslated or partial.
+    pub untranslated: bool,
+    pub judged: bool,
+    queue_key: Option<String>,
+    diagnostic: bool,
+    provisional: bool,
+}
+
+/// Fold draw-only typewriter sightings. Version 2's `b` was a position in
+/// the flush queue. New draws carry a stable bitmap id in `bitmap`; old
+/// snapshots can use an unambiguous window class and position on that map.
+type DrawSlot = (u64, String, Option<u64>, i64, i64);
+
+#[derive(Debug, Default)]
+pub(crate) struct DrawRuns {
+    frame: u64,
+    scene: String,
+    scene_epoch: u64,
+    slots: HashMap<DrawSlot, (u64, String)>,
+    // None marks a text that has separate evidence somewhere else in the session.
+    origins: HashMap<String, Option<DrawSlot>>,
+    message_text: bool,
+    /// One typing run per message page and baseline. The contents bitmap is
+    /// the page: a window that moves to the next page draws into a new bitmap.
+    message_rows: BTreeMap<(Option<u64>, i64), GlyphRow>,
+}
+
+#[derive(Debug)]
+struct GlyphRow {
+    frame: u64,
+    first_x: i64,
+    last_x: i64,
+    text: String,
+}
+
+impl DrawRuns {
+    pub(crate) fn normalize(&mut self, body: &mut Value) -> BTreeSet<String> {
+        let scene = format!("{}:{}", body["scene"], body["mapId"]);
+        if self.scene != scene {
+            self.slots.clear();
+            self.message_text = false;
+            self.message_rows.clear();
+            self.scene = scene;
+            self.scene_epoch += 1;
+        }
+        self.frame += 1;
+        let frame = self.frame;
+        self.slots.retain(|_, (last, _)| frame - *last <= 8);
+        let has_message = body["windows"].as_array().is_some_and(|windows| {
+            windows.iter().any(|window| {
+                window["w"] == "Window_Message"
+                    && if body["rendered_windows"] == true {
+                        window["message_state"] == true
+                    } else {
+                        window["text"].as_str().is_some_and(|text| !text.is_empty())
+                    }
+            })
+        });
+        // Stock MV/MZ exposes the full, already converted message while
+        // rasterizing it. Its glyphs (including the flush that closes the
+        // window) provide no additional string.
+        let message_text = self.message_text || has_message;
+        self.message_text = has_message;
+
+        let mut superseded = BTreeSet::new();
+        for seen in window_strings(body) {
+            self.origins.insert(seen.text, None);
+        }
+        let mut frame_slots = HashMap::<_, HashSet<_>>::new();
+        if let Some(raw) = body["drawn"].as_array() {
+            for draw in raw {
+                if let Some(owner) = draw["w"].as_str() {
+                    frame_slots
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .insert(draw["b"].as_u64());
+                }
+            }
+        }
+
+        if message_text {
+            self.message_rows.clear();
+        } else if frame_slots
+            .get("Window_Message")
+            .is_some_and(|ids| ids.len() == 1)
+        {
+            self.join_message_glyphs(body, frame, &mut superseded);
+        }
+
+        // Use assembled lines for coverage. Keep whole raw arguments for the
+        // backstop, since its matcher receives the argument to one drawText.
+        let key = if body["lines"].is_array() {
+            "lines"
+        } else {
+            "drawn"
+        };
+        // Only the assembled lines are re-read as lines. The backstop matcher
+        // receives the argument of one drawText, so raw draws must stay raw.
+        let mut whole: Vec<String> = Vec::new();
+        if key == "lines" {
+            if let Some(rows) = body[key].as_array_mut() {
+                *rows = join_lines(std::mem::take(rows));
+            }
+            // The monitor's per-window rows hold the same pieces as the lines it
+            // assembled. Once a piece sits inside a line the page really drew, it
+            // is not a line of its own. Taken here, because the pass below
+            // drops these rows whenever the core's own line is on screen.
+            whole = body[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["w"].as_str().is_some_and(message_window))
+                .filter_map(|row| row["t"].as_str())
+                .filter(|text| text.chars().count() > 1)
+                .map(str::to_owned)
+                .collect();
+        }
+        if let Some(rows) = body[key].as_array_mut() {
+            rows.retain(|row| {
+                let Some(text) = row["t"].as_str() else {
+                    return false;
+                };
+                let owner = row["w"].as_str().unwrap_or("Bitmap");
+                if owner == "Window_Message" && message_text {
+                    return false;
+                }
+                if let (Some(x), Some(y)) = (row["x"].as_i64(), row["y"].as_i64()) {
+                    let bitmap = row["bitmap"].as_u64();
+                    if bitmap.is_some()
+                        || (owner != "Bitmap"
+                            && frame_slots.get(owner).is_none_or(|ids| ids.len() <= 1))
+                    {
+                        let slot = (self.scene_epoch, owner.to_owned(), bitmap, x, y);
+                        let origin = self
+                            .origins
+                            .entry(text.to_owned())
+                            .or_insert_with(|| Some(slot.clone()));
+                        if origin.as_ref().is_some_and(|previous| previous != &slot) {
+                            *origin = None;
+                        }
+                        if let Some((last, previous)) = self.slots.get_mut(&slot) {
+                            let same_frame = *last == frame;
+                            *last = frame;
+                            if text == previous {
+                                return true;
+                            }
+                            if text.starts_with(previous.as_str()) && !previous.trim().is_empty() {
+                                superseded.insert(std::mem::replace(previous, text.to_owned()));
+                            } else if same_frame
+                                && previous.starts_with(text)
+                                && !text.trim().is_empty()
+                            {
+                                superseded.insert(text.to_owned());
+                                return false;
+                            } else {
+                                *previous = text.to_owned();
+                            }
+                        } else {
+                            self.slots.insert(slot, (frame, text.to_owned()));
+                        }
+                    }
+                }
+                true
+            });
+            superseded.retain(|text| self.origins.get(text).is_none_or(Option::is_some));
+            rows.retain(|row| {
+                row["t"]
+                    .as_str()
+                    .is_some_and(|text| !superseded.contains(text))
+            });
+        }
+        if key == "lines" {
+            let kept: HashSet<_> = body["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["t"].as_str().map(str::to_owned))
+                .collect();
+            if let Some(raw) = body["drawn"].as_array_mut() {
+                raw.retain(|row| {
+                    let Some(text) = row["t"].as_str() else {
+                        return false;
+                    };
+                    (!message_text || row["w"] != "Window_Message")
+                        && !superseded.contains(text)
+                        && (text.chars().count() != 1 || kept.contains(text))
+                });
+            }
+        }
+        // The per-window rows carry no geometry, so the marker itself is what
+        // tells one piece from the next here. Joined first, because a
+        // head whose id is still to come is a piece of the line after it.
+        if let Some(visible) = body["visible"].as_array_mut() {
+            *visible = join_fragments(std::mem::take(visible));
+        }
+        if !whole.is_empty() {
+            if let Some(visible) = body["visible"].as_array_mut() {
+                visible.retain(|row| {
+                    let class = row["cls"].as_str().unwrap_or_default();
+                    let Some(text) = row["t"].as_str() else {
+                        return true;
+                    };
+                    if !message_window(class) {
+                        return true;
+                    }
+                    // A line's spacing carries no text of its own, and a piece of
+                    // a line the page already reported is not a second line.
+                    let piece = text.trim();
+                    !piece.is_empty()
+                        && whole
+                            .iter()
+                            .all(|line| line.trim() != piece && !line.contains(piece))
+                });
+            }
+        }
+        // The generic window fallback may repeat a partial bitmap row.
+        if let Some(visible) = body["visible"].as_array_mut() {
+            visible.retain(|row| {
+                row.get("w").is_some()
+                    || row["window"] != "menu"
+                    || row["t"]
+                        .as_str()
+                        .is_none_or(|text| !superseded.contains(text))
+            });
+        }
+        superseded
+    }
+
+    /// A message the core draws one character at a time is one line, not
+    /// thirty sightings. The core's own logical line is preferred (the caller
+    /// drops these rows whenever it is on screen); this is the fallback for a
+    /// core that has cleared `_textState` by the time the frame is sampled,
+    /// when the only record of the page is its glyphs.
+    fn join_message_glyphs(
+        &mut self,
+        body: &mut Value,
+        frame: u64,
+        superseded: &mut BTreeSet<String>,
+    ) {
+        // A page's glyphs keep their contents bitmap id on some MV builds and
+        // lose it on others; both are the same line, and the id is what tells
+        // one message page from the next drawn at the same height. A renderer
+        // that reveals text a word at a time leaves 2–6 character pieces here
+        // rather than single glyphs, and they belong to the line the same way.
+        let is_message_glyph = |row: &Value| {
+            row["w"] == "Window_Message"
+                && row["t"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty() && text.chars().count() <= 64)
+                && row["x"].is_number()
+                && row["y"].is_number()
+        };
+        self.message_rows.retain(|_, row| frame - row.frame <= 8);
+        let mut glyphs: Vec<_> = body["drawn"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| is_message_glyph(row))
+            .filter_map(|row| {
+                Some((
+                    row["y"].as_i64()?,
+                    row["x"].as_i64()?,
+                    row["s"].as_i64()?,
+                    row["bitmap"].as_u64(),
+                    row["t"].as_str()?,
+                ))
+            })
+            .collect();
+        if glyphs.is_empty() {
+            return;
+        }
+        glyphs.sort_by_key(|&(y, x, _, bitmap, _)| (bitmap, y, x));
+        let mut combined = BTreeMap::new();
+        for (y, x, size, bitmap, text) in glyphs {
+            let row = self
+                .message_rows
+                .entry((bitmap, y))
+                .or_insert_with(|| GlyphRow {
+                    frame,
+                    first_x: x,
+                    last_x: x,
+                    text: String::new(),
+                });
+            let step = x.saturating_sub(row.last_x);
+            // A marker whose id has not closed yet is the same line however far
+            // the next glyph sits: a proportional font advances the marker's
+            // wide glyphs further than the size times this step, and cutting a
+            // marker in half reports a marked line as a missed one.
+            if !row.text.is_empty()
+                && (step <= 0
+                    || (step > size.clamp(8, 128) * 3 / 2 && !marker_open(&row.text))
+                    || row.text.chars().count() >= 400)
+            {
+                row.text.clear();
+                row.first_x = x;
+            }
+            if !row.text.is_empty() {
+                superseded.insert(row.text.clone());
+            }
+            row.text.push_str(text);
+            row.frame = frame;
+            row.last_x = x;
+            let mut line = json!({"w": "Window_Message", "t": row.text, "x": row.first_x,
+                                  "y": y, "s": size});
+            if let Some(bitmap) = bitmap {
+                line["bitmap"] = bitmap.into();
+            }
+            combined.insert((bitmap, y), line);
+        }
+        let joined: Vec<String> = combined
+            .values()
+            .map(|line| line["t"].as_str().unwrap_or("").to_owned())
+            .collect();
+        let lines = body["lines"].as_array_mut();
+        if let Some(lines) = lines {
+            // The assembled rows of the same page are pieces of these lines:
+            // a per-glyph renderer reaches here with 2–6 character chunks, not
+            // single glyphs, and both halves of a cut marker read as misses.
+            lines.retain(|row| {
+                row["w"] != "Window_Message"
+                    || !joined
+                        .iter()
+                        .any(|line| row["t"].as_str().is_some_and(|text| line.contains(text)))
+            });
+            lines.extend(combined.into_values());
+        } else if let Some(draws) = body["drawn"].as_array_mut() {
+            draws.retain(|row| !is_message_glyph(row));
+            draws.extend(combined.into_values());
+        }
+    }
+}
+
+/// The head of the marker-mode answer, repeated here because the observer must
+/// not reach into the diagnostics module for every frame it reads.
+const MARKER_HEAD: &str = "\u{27e6}EN\u{27e7}";
+/// Marker ids are 12 letters, truncated to one more character than a label of
+/// three or fewer, so an id shorter than this may still be open.
+const MARKER_ID: usize = 12;
+
+/// True when `text` ends inside a marker: an unclosed head, or an id of `A`–`P`
+/// that the next glyph can still lengthen.
+fn marker_open(text: &str) -> bool {
+    let Some(index) = text.rfind('\u{27e6}') else {
+        return false;
+    };
+    let tail = &text[index..];
+    if MARKER_HEAD.starts_with(tail) {
+        return true;
+    }
+    let Some(id) = tail.strip_prefix(MARKER_HEAD) else {
+        return false;
+    };
+    !id.is_empty() && id.len() < MARKER_ID && id.bytes().all(|byte| (b'A'..=b'P').contains(&byte))
+}
+
+/// True for a window whose draws are a wrapped page of text, where one
+/// baseline of one contents bitmap is one line the core wrapped: a message, a
+/// scroll, a battle log, a choice list, or a plugin's relative of one.
+fn message_window(window: &str) -> bool {
+    ["Message", "ScrollText", "BattleLog", "ChoiceList"]
+        .iter()
+        .any(|part| window.contains(part))
+}
+
+/// One drawn line of a message page, collected across the frame's draws.
+struct Line {
+    slot: usize,
+    left: i64,
+    pieces: Vec<(i64, String)>,
+}
+
+/// Re-read a page of text from the draws that made it, one line per baseline.
+///
+/// The monitor joins a glyph run only while each glyph advances about one font
+/// size, and a proportional font puts a marker's wide glyphs further apart than
+/// that: the run stops in the middle of the marker, half of it reads as a line
+/// the extractor never produced, and the rest of the page reads as words no
+/// data file holds. Estimating the step again here fails the same way, because
+/// the recorded font size is not the advance. What a draw really does carry is
+/// the page (its contents bitmap) and the baseline, and in a window that wraps
+/// text those two are the line.
+fn join_lines(rows: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+    let mut lines: BTreeMap<(String, Option<u64>, i64), Line> = BTreeMap::new();
+    for row in rows {
+        let keyed = row["w"]
+            .as_str()
+            .filter(|window| message_window(window))
+            .and_then(|_| {
+                let text = row["t"].as_str().filter(|text| !text.is_empty())?;
+                let x = row["x"].as_i64()?;
+                let y = row["y"].as_i64()?;
+                Some((
+                    (
+                        row["w"].as_str().unwrap_or_default().to_owned(),
+                        row["bitmap"].as_u64(),
+                        y,
+                    ),
+                    (x, text.to_owned()),
+                ))
+            });
+        let Some((key, (x, text))) = keyed else {
+            out.push(row);
+            continue;
+        };
+        let slot = out.len();
+        let line = lines.entry(key).or_insert_with(|| {
+            out.push(row.clone());
+            Line {
+                slot,
+                left: x,
+                pieces: Vec::new(),
+            }
+        });
+        if x < line.left {
+            line.left = x;
+            out[line.slot] = row.clone();
+        }
+        line.pieces.push((x, text));
+    }
+    for mut line in lines.into_values().filter(|line| line.pieces.len() > 1) {
+        line.pieces.sort_by_key(|(x, _)| *x);
+        let mut text = String::new();
+        for (_, piece) in line.pieces {
+            if text.chars().count() + piece.chars().count() > 400 {
+                break;
+            }
+            text.push_str(&piece);
+        }
+        out[line.slot]["t"] = text.into();
+    }
+    out
+}
+
+/// True when every character of `text` is a marker character: the brackets of
+/// the head, or one of the id letters `A`–`P`.
+fn marker_piece(text: &str) -> bool {
+    let text = text.trim_end();
+    !text.is_empty()
+        && text.chars().all(|ch| {
+            ch == '\u{27e6}' || ch == '\u{27e7}' || (b'A'..=b'P').contains(&(ch as u32 as u8))
+        })
+}
+
+/// Fold a piece into the line before it while that line is still inside a
+/// marker.
+///
+/// The per-window rows of a frame carry no geometry, so the marker itself is the
+/// only thing that says whether the next row continues this one. A piece of a
+/// marker id is not a word no data file holds: it is the answer the injector
+/// wrote, cut in half by an observer that stopped the run mid-marker.
+fn join_fragments(rows: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let joined = out.last_mut().is_some_and(|line| join_fragment(line, &row));
+        if joined {
+            continue;
+        }
+        out.push(row);
+    }
+    out
+}
+
+fn join_fragment(line: &mut Value, next: &Value) -> bool {
+    let (Some(text), Some(tail)) = (line["t"].as_str(), next["t"].as_str()) else {
+        return false;
+    };
+    if line["cls"] != next["cls"]
+        || !message_window(line["cls"].as_str().unwrap_or_default())
+        || !marker_open(text)
+        || !marker_piece(tail)
+        || text.chars().count() + tail.chars().count() > 400
+    {
+        return false;
+    }
+    let joined = format!("{text}{tail}");
+    line["t"] = joined.into();
+    true
+}
+
+/// Every distinct string the game has shown, kept for the whole session.
+///
+/// The feed is a timeline; this is the answer to "what still needs fixing", and
+/// the reason it exists at all is transitory text. A battle-log line that
+/// scrolled past in one second stays here with the event that produced it,
+/// whether or not anyone was watching the console when it appeared.
+#[derive(Debug)]
+pub struct Ledger {
+    order: Vec<String>,
+    entries: BTreeMap<String, Record>,
+    src_lang: String,
+    tgt_lang: String,
+    dirty: bool,
+    identities: BTreeMap<String, String>,
+    checked_draws: HashSet<String>,
+    runtime_queue: BTreeSet<String>,
+    superseded_draws: BTreeSet<String>,
+    draw_runs: DrawRuns,
+    /// Untranslated sightings for Auto fix, while it is on.
+    fixes: Option<Vec<FixSighting>>,
+}
+
+/// One untranslated sighting Auto fix can act on: an extracted line shown
+/// without its translation, or source-language text drawn that matches no
+/// extracted line (runtime-only).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FixSighting {
+    /// The extracted source, or the drawn text when runtime-only.
+    pub text: String,
+    pub runtime_only: bool,
+    /// The plugin file that drew it, when the monitor could tell.
+    pub plugin: Option<String>,
+    pub scene: Option<String>,
+    pub map: Option<usize>,
+    /// The window or draw call, for the issue log.
+    pub whence: String,
+}
+
+fn snapshot_place(body: &Value) -> (Option<String>, Option<usize>) {
+    (
+        body["scene"].as_str().map(str::to_owned),
+        body["mapId"]
+            .as_u64()
+            .and_then(|id| usize::try_from(id).ok())
+            .filter(|id| *id > 0),
+    )
+}
+
+/// The plugin the monitor attributed a drawn text to.
+fn draw_plugin(body: &Value, text: &str) -> Option<String> {
+    ["visible", "drawn", "lines"]
+        .iter()
+        .flat_map(|field| body[*field].as_array().into_iter().flatten())
+        .filter(|row| row["t"].as_str() == Some(text))
+        .find_map(|row| row["plugin"].as_str())
+        .map(str::to_owned)
+}
+
+impl Ledger {
+    pub fn new(src: &str, tgt: &str) -> Self {
+        Self {
+            order: Vec::new(),
+            entries: BTreeMap::new(),
+            src_lang: src.to_string(),
+            tgt_lang: tgt.to_string(),
+            dirty: false,
+            identities: BTreeMap::new(),
+            checked_draws: HashSet::new(),
+            runtime_queue: BTreeSet::new(),
+            superseded_draws: BTreeSet::new(),
+            draw_runs: DrawRuns::default(),
+            fixes: None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn judged_count(&self) -> usize {
+        self.entries.values().filter(|r| r.judged).count()
+    }
+
+    pub fn untranslated_count(&self) -> usize {
+        self.entries.values().filter(|r| r.untranslated).count()
+    }
+
+    /// The strings the game showed most recently, newest first, for the handful
+    /// of rows a live panel has room for. The ledger keeps everything; this is
+    /// only the part a person can read while the game is running.
+    pub fn recent(&self, n: usize) -> Vec<(&str, &Record)> {
+        let mut all: Vec<(&String, &Record)> = self.entries.iter().collect();
+        all.sort_by(|a, b| b.1.seen.cmp(&a.1.seen).then_with(|| a.0.cmp(b.0)));
+        all.into_iter()
+            .take(n)
+            .map(|(k, r)| (k.as_str(), r))
+            .collect()
+    }
+
+    /// Is this worth a reader's attention? Control codes are masked first, so a
+    /// line that is only `\C[3]` or an icon name, a damage number or a heart
+    /// glyph cannot fill the report that a human has to scan.
+    fn worth_reading(masked: &str) -> bool {
+        crate::rpgmaker::is_translatable(masked)
+    }
+
+    /// How one string is shown to a human, in the console and in the report.
+    pub fn line(
+        text: &str,
+        kind: &str,
+        whence: &str,
+        hint: Option<&str>,
+        untranslated: bool,
+    ) -> String {
+        let flat: String = text
+            .chars()
+            .take(120)
+            .collect::<String>()
+            .replace('\n', " / ");
+        let mark = if untranslated {
+            "  ← still source language"
+        } else {
+            ""
+        };
+        let mut out = format!("[{kind}] {flat}{mark}");
+        if !whence.is_empty() {
+            out.push_str(&format!("\n    {whence}"));
+        }
+        if let Some(h) = hint {
+            out.push_str(&format!("\n    {h}"));
+        }
+        out
+    }
+
+    /// Add every string in one snapshot; return one line per string never seen
+    /// before, which is what makes a flash of text impossible to miss.
+    pub fn note(&mut self, body: &Value) -> Vec<String> {
+        self.note_with_activity(body, None)
+    }
+
+    fn note_with_activity(
+        &mut self,
+        body: &Value,
+        coverage: Option<&CoverageActivity>,
+    ) -> Vec<String> {
+        let mut snapshot = body.clone();
+        for prefix in self.draw_runs.normalize(&mut snapshot) {
+            let identity = sighting_key(&prefix);
+            let key = string_key(&prefix);
+            if self
+                .entries
+                .get(self.identities.get(&identity).unwrap_or(&prefix))
+                .is_some_and(|rec| rec.kind != "drawn" && !rec.provisional)
+            {
+                continue;
+            }
+            self.checked_draws.remove(&prefix);
+            self.runtime_queue.remove(&key);
+            self.superseded_draws.insert(key);
+            if let Some(text) = self.identities.get(&identity) {
+                if self
+                    .entries
+                    .get(text)
+                    .is_some_and(|rec| rec.kind == "drawn" || rec.provisional)
+                {
+                    self.entries.remove(text);
+                    self.order.retain(|entry| entry != text);
+                    self.identities.remove(&identity);
+                }
+            }
+            self.dirty = true;
+        }
+        let body = &snapshot;
+        let playtime = body.get("playtime").and_then(|p| p.as_u64()).unwrap_or(0);
+        let mut fresh = Vec::new();
+        let sightings = if let Some(coverage) = coverage {
+            self.queue_draws(body, &coverage.context);
+            measured_strings(body)
+        } else if body["rendered_windows"] == true {
+            measured_strings(body)
+        } else {
+            feed_strings(body)
+        };
+        for s in sightings {
+            let text = s.text.trim().to_string();
+            if text.is_empty() {
+                continue;
+            }
+            if coverage.is_none() && !Self::worth_reading(&crate::codes::mask_codes(&text).0) {
+                continue;
+            }
+            let provisional = s.kind == "window" && s.whence == "menu" && s.file_hint.is_none();
+            let context = coverage.map(|coverage| &coverage.context);
+            let identity = if context.is_some() {
+                sighting_key(&text)
+            } else {
+                text.clone()
+            };
+            let source =
+                context.and_then(|context| context.source_for(&text, s.file_hint.as_deref()));
+            let previous = self
+                .identities
+                .entry(identity.clone())
+                .or_insert_with(|| text.clone());
+            match self.entries.get_mut(previous) {
+                Some(rec) => {
+                    rec.seen += 1;
+                    rec.provisional &= provisional;
+                    rec.last_playtime = playtime;
+                    // A better-attributed sighting wins: "drawn by a bitmap" is
+                    // strictly less useful than "common event 1, command 1".
+                    if (rec.whence.is_empty() && !s.whence.is_empty())
+                        || (rec.file_hint.is_none() && s.file_hint.is_some())
+                    {
+                        self.dirty = true;
+                        rec.whence = s.whence;
+                    }
+                    if rec.file_hint.is_none() {
+                        rec.file_hint = s.file_hint;
+                    }
+                    if rec.diagnostic && source.is_some() {
+                        rec.diagnostic = false;
+                        rec.queue_key = source
+                            .filter(|source| {
+                                context.is_some_and(|context| context.pending.contains(*source))
+                            })
+                            .map(string_key);
+                        self.dirty = true;
+                    }
+                    if rec.file_hint.is_some() || (rec.kind == "drawn" && s.kind != "drawn") {
+                        rec.kind = s.kind;
+                    }
+                }
+                None => {
+                    let verdict =
+                        if context.is_some_and(|context| context.answers.contains(&identity)) {
+                            "complete"
+                        } else if context
+                            .is_some_and(|context| context.partial_answers.contains_key(&identity))
+                        {
+                            "partial"
+                        } else {
+                            crate::scriptcheck::observed_completeness(
+                                &text,
+                                &self.src_lang,
+                                &self.tgt_lang,
+                            )
+                        };
+                    let untranslated = matches!(verdict, "untranslated" | "partial");
+                    let queue_key = source
+                        .filter(|source| {
+                            verdict != "complete"
+                                && context.is_some_and(|context| context.pending.contains(*source))
+                        })
+                        .map(string_key);
+                    let diagnostic = untranslated && source.is_none();
+                    if let (Some(fixes), Some(source)) =
+                        (&mut self.fixes, source.filter(|_| queue_key.is_some()))
+                    {
+                        let (scene, map) = snapshot_place(body);
+                        fixes.push(FixSighting {
+                            text: source.to_owned(),
+                            runtime_only: false,
+                            plugin: None,
+                            scene,
+                            map,
+                            whence: s.whence.clone(),
+                        });
+                    }
+                    if let Some(coverage) = coverage.filter(|coverage| {
+                        (diagnostic || queue_key.is_some())
+                            && coverage.active.load(Ordering::Relaxed)
+                    }) {
+                        let disposition = if queue_key.is_some()
+                            || self.runtime_queue.contains(&string_key(&text))
+                        {
+                            Disposition::NextTranslate
+                        } else {
+                            Disposition::CoverageReport
+                        };
+                        activity::emit(Some(&coverage.game), || {
+                            ActivityKind::Gameplay(GameplayEvent::Untranslated {
+                                text: text.clone(),
+                                location: activity_location(&s),
+                                disposition,
+                            })
+                        });
+                    }
+                    fresh.push(Ledger::line(
+                        &text,
+                        &s.kind,
+                        &s.whence,
+                        s.file_hint.as_deref(),
+                        untranslated,
+                    ));
+                    self.entries.insert(
+                        text.clone(),
+                        Record {
+                            kind: s.kind,
+                            whence: s.whence,
+                            file_hint: s.file_hint,
+                            seen: 1,
+                            first_playtime: playtime,
+                            last_playtime: playtime,
+                            untranslated,
+                            judged: verdict != "unknown",
+                            queue_key,
+                            diagnostic,
+                            provisional,
+                        },
+                    );
+                    self.order.push(text);
+                }
+            }
+        }
+        fresh
+    }
+}
+
+impl Ledger {
+    fn queue_draws(&mut self, body: &Value, context: &CoverageContext) {
+        if !context.backstop_enabled {
+            return;
+        }
+        for text in draw_texts(body) {
+            if !runtime_display(&text)
+                || !self.checked_draws.insert(text.clone())
+                || context.extracted.contains(&text)
+                || context.answers.contains(&sighting_key(&text))
+                || !runtime_source_language(&text, &self.src_lang, &self.tgt_lang)
+            {
+                continue;
+            }
+            let (usable, reviewed) = crate::engine::mvmz::textfit::assess_runtime(
+                context
+                    .cache
+                    .as_ref()
+                    .and_then(|cache| cache.get_with_meta(&text)),
+                &text,
+            );
+            if !usable && !reviewed {
+                self.runtime_queue.insert(string_key(&text));
+                self.dirty = true;
+                if let Some(fixes) = &mut self.fixes {
+                    let (scene, map) = snapshot_place(body);
+                    fixes.push(FixSighting {
+                        plugin: draw_plugin(body, &text),
+                        text,
+                        runtime_only: true,
+                        scene,
+                        map,
+                        whence: "drawn".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn queued_changes(&self) -> BTreeSet<String> {
+        self.entries
+            .values()
+            .filter_map(|record| record.queue_key.clone())
+            .chain(self.runtime_queue.iter().cloned())
+            .collect()
+    }
+
+    /// The whole session, one JSON object per line, for scripts and diffing.
+    pub fn jsonl(&self) -> String {
+        let mut out = String::new();
+        for text in &self.order {
+            let Some(r) = self.entries.get(text) else {
+                continue;
+            };
+            let line = json!({
+                "v": STRINGS_VERSION,
+                "text": text,
+                "kind": r.kind,
+                "where": r.whence,
+                "file": r.file_hint,
+                "seen": r.seen,
+                "first_playtime": r.first_playtime,
+                "last_playtime": r.last_playtime,
+                "untranslated": r.untranslated,
+                "source_language": self.src_lang,
+                "target_language": self.tgt_lang,
+            });
+            out.push_str(&line.to_string());
+            out.push('\n');
+        }
+        out
+    }
+
+    /// The report a person reads: what the player is still shown in the source
+    /// language, and where to go and change it. Newest first, because the line
+    /// that started this session is the one they are looking for.
+    pub fn report(&self) -> String {
+        let mut out = format!(
+            "{REPORT_PREFIX}{REPORT_VERSION}\n# Still in {} → {} for this game ({} of {} strings seen)\n",
+            self.src_lang,
+            self.tgt_lang,
+            self.untranslated_count(),
+            self.entries.len()
+        );
+        out.push_str("# Newest first. A [script] entry is text inside a Script event command:\n");
+        out.push_str("# the translator refuses to rewrite code, so it is never translated on\n");
+        out.push_str("# its own — that is why a line can stay Japanese after a full run.\n");
+        let mut found = 0usize;
+        for text in self.order.iter().rev() {
+            let Some(r) = self.entries.get(text) else {
+                continue;
+            };
+            if !r.untranslated {
+                continue;
+            }
+            found += 1;
+            out.push_str(&format!("\n[{kind}] {text}\n", kind = r.kind));
+            out.push_str(&format!(
+                "    seen {n}x · playtime {pt}s\n",
+                n = r.seen,
+                pt = r.last_playtime
+            ));
+            if !r.whence.is_empty() {
+                out.push_str(&format!("    {w}\n", w = r.whence));
+            }
+            if let Some(h) = &r.file_hint {
+                out.push_str(&format!("    {h}\n"));
+            }
+        }
+        if found == 0 {
+            out.push_str("\n(none — every string the observer saw is in the target language)\n");
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Measurement {
+    pub distinct: usize,
+    pub judged: usize,
+    pub untranslated: usize,
+}
+
+impl Measurement {
+    pub fn percent(self) -> Option<String> {
+        (self.judged > 0).then(|| {
+            let translated = self.judged.saturating_sub(self.untranslated);
+            // Truncate the displayed percentage so 98.99% cannot meet the 99% bar.
+            let tenths = translated as u128 * 1_000 / self.judged as u128;
+            format!("{}.{:01}%", tenths / 10, tenths % 10)
+        })
+    }
+
+    pub fn summary(self) -> String {
+        self.percent().map_or_else(
+            || "On-screen coverage unavailable (no judged strings)".into(),
+            |percent| {
+                format!(
+                    "{percent} of on-screen text translated ({} of {} judged)",
+                    self.judged.saturating_sub(self.untranslated),
+                    self.judged
+                )
+            },
+        )
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SessionSummary {
+    v: u64,
+    measurement: Measurement,
+    diagnostic: BTreeSet<String>,
+    bytes: u64,
+}
+
+struct CoverageSession {
+    feed: PathBuf,
+    summary: PathBuf,
+    queue: PathBuf,
+}
+
+pub(crate) fn coverage_dir(game: &Path, src: &str, tgt: &str) -> Result<PathBuf> {
+    let pair = crate::lang::cache_file_name(src, tgt);
+    Ok(crate::config::app_dir()
+        .join("observe")
+        .join("coverage")
+        .join(crate::cache::game_key(game)?)
+        .join(pair))
+}
+
+impl CoverageSession {
+    fn new(game: &Path, src: &str, tgt: &str) -> Result<Self> {
+        use std::fs::OpenOptions;
+        let dir = coverage_dir(game, src, tgt)?;
+        std::fs::create_dir_all(&dir)?;
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+            let base = format!(
+                "session-{:020}-{:010}-{id:020}",
+                now_ms(),
+                std::process::id()
+            );
+            let feed = dir.join(format!("{base}.jsonl"));
+            match OpenOptions::new().write(true).create_new(true).open(&feed) {
+                Ok(_) => {
+                    return Ok(Self {
+                        feed,
+                        summary: dir.join(format!("{base}.json")),
+                        queue: dir.join("queue.json"),
+                    })
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn write(&self, ledger: &Ledger, queued: BTreeSet<String>) -> Result<()> {
+        let summary = SessionSummary {
+            v: 1,
+            bytes: std::fs::metadata(&self.feed)?.len(),
+            measurement: ledger.measurement(),
+            diagnostic: ledger
+                .entries
+                .iter()
+                .filter(|(_, rec)| rec.diagnostic)
+                .map(|(text, _)| string_key(&sighting_key(text)))
+                .collect(),
+        };
+        // Translate reads the queue first, then replays the committed
+        // evidence. A new key must never be visible before its source.
+        crate::config::atomic_write(&self.summary, &serde_json::to_vec(&summary)?)?;
+        update_queue(&self.queue, |existing| {
+            existing.retain(|key| !ledger.superseded_draws.contains(key));
+            existing.extend(queued);
+        })
+    }
+}
+
+impl Ledger {
+    pub(crate) fn measurement(&self) -> Measurement {
+        Measurement {
+            distinct: self.len(),
+            judged: self.judged_count(),
+            untranslated: self.untranslated_count(),
+        }
+    }
+}
+
+fn coverage_summaries(game: &Path, src: &str, tgt: &str) -> Result<Vec<PathBuf>> {
+    let dir = coverage_dir(game, src, tgt)?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut summaries = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("session-"))
+            && path.extension().is_some_and(|ext| ext == "json")
+        {
+            summaries.push(path);
+        }
+    }
+    Ok(summaries)
+}
+
+fn read_summary(path: &Path) -> Result<SessionSummary> {
+    let bytes = std::fs::read(path)?;
+    crate::config::parse_json_record(&bytes, "coverage session", 1)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn last_session(game: &Path, src: &str, tgt: &str) -> Result<Option<(PathBuf, SessionSummary)>> {
+    coverage_summaries(game, src, tgt)?
+        .into_iter()
+        .max()
+        .map(|path| Ok((path.with_extension("jsonl"), read_summary(&path)?)))
+        .transpose()
+}
+
+fn visit_diagnostic_sightings(
+    feed: &Path,
+    summary: &SessionSummary,
+    mut visit: impl FnMut(String, Seen),
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    if summary.diagnostic.is_empty() {
+        return Ok(());
+    }
+    let mut runs = DrawRuns::default();
+    let mut sightings = BTreeMap::<String, Seen>::new();
+    for line in BufReader::new(std::fs::File::open(feed)?.take(summary.bytes)).lines() {
+        let mut snapshot = decode_snapshot(line?.as_bytes())?;
+        for prefix in runs.normalize(&mut snapshot) {
+            let key = string_key(&sighting_key(&prefix));
+            if sightings.get(&key).is_some_and(|seen| {
+                seen.kind == "drawn" || (seen.kind == "window" && seen.whence == "menu")
+            }) {
+                sightings.remove(&key);
+            }
+        }
+        for seen in measured_strings(&snapshot) {
+            let key = string_key(&sighting_key(&seen.text));
+            if summary.diagnostic.contains(&key) {
+                match sightings.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(seen);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        let old = entry.get();
+                        if old.file_hint.is_none()
+                            && (seen.file_hint.is_some()
+                                || (old.kind == "drawn" && seen.kind != "drawn"))
+                        {
+                            entry.insert(seen);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (key, seen) in sightings {
+        visit(key, seen);
+    }
+    Ok(())
+}
+
+/// Earlier untranslated draws still need a backstop after a successful play
+/// session replaces the latest ledger with target-language sightings.
+pub(crate) fn runtime_sightings(game: &Path, src: &str, tgt: &str) -> Result<BTreeSet<String>> {
+    let mut sources = BTreeSet::new();
+    for path in coverage_summaries(game, src, tgt)? {
+        visit_diagnostic_sightings(
+            &path.with_extension("jsonl"),
+            &read_summary(&path)?,
+            |_, seen| {
+                sources.insert(seen.text.trim().to_owned());
+            },
+        )?;
+    }
+    Ok(sources)
+}
+
+fn display_kind(kind: &str) -> bool {
+    matches!(kind, "drawn" | "window" | "choice")
+}
+
+fn draw_texts(body: &Value) -> impl Iterator<Item = String> + '_ {
+    display_strings(body)
+        .into_iter()
+        .filter(|seen| display_kind(&seen.kind))
+        .map(|seen| seen.text)
+        // An assembled line can combine multiple calls. The backstop also
+        // needs the original argument for one call, including edge spaces.
+        .chain(
+            body["drawn"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|draw| draw["t"].as_str().map(str::to_owned)),
+        )
+        .chain(
+            body["visible"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["window"] == "message window")
+                .filter_map(|row| row["t"].as_str())
+                .filter(|text| text.contains(['\u{1b}', '\x0c']))
+                .flat_map(crate::engine::mvmz::textfit::rich_display_spans)
+                .map(str::to_owned),
+        )
+}
+
+fn bounded_display(text: &str) -> bool {
+    text.chars().take(513).count() <= 512 && text.chars().any(char::is_alphabetic)
+}
+
+pub(crate) fn runtime_display(text: &str) -> bool {
+    bounded_display(text) && crate::engine::mvmz::textfit::plain_display(text)
+}
+
+pub(crate) fn runtime_source_language(text: &str, src: &str, tgt: &str) -> bool {
+    match crate::scriptcheck::observed_completeness(text, src, tgt) {
+        "untranslated" => true,
+        // The engine can insert an already translated actor name into source
+        // prose. Several source-only letters distinguish that from a stray
+        // glyph or punctuation in an otherwise translated label.
+        "partial" => crate::scriptcheck::leftover_count(text, src, tgt) >= 4,
+        "unknown" => runtime_abstention_fallback(text, src, tgt),
+        _ => false,
+    }
+}
+
+pub(crate) fn runtime_abstention_fallback(text: &str, src: &str, tgt: &str) -> bool {
+    // Coverage abstains on brief labels. A draw can still supply a whole
+    // short label in source-only writing, or an anchored counter.
+    (crate::scriptcheck::leftover_count(text, src, tgt) >= 2
+        || crate::engine::mvmz::textfit::single_count(text).is_some())
+        && crate::scriptcheck::completeness(text, src, tgt) == "untranslated"
+}
+
+/// Draw arguments are separate from attribution in the coverage report. An
+/// event record can win attribution while a plugin draws the same text.
+pub(crate) fn drawn_sightings(game: &Game, src: &str, tgt: &str) -> Result<BTreeSet<String>> {
+    use std::io::{BufRead, BufReader};
+
+    let mut sources = BTreeSet::new();
+    let mut removed = BTreeSet::new();
+    for path in coverage_summaries(&game.path, src, tgt)? {
+        let summary = read_summary(&path)?;
+        let file = std::fs::File::open(path.with_extension("jsonl"))?;
+        let mut runs = DrawRuns::default();
+        let mut draws = BTreeSet::new();
+        for line in BufReader::new(file.take(summary.bytes)).lines() {
+            let mut body = decode_snapshot(line?.as_bytes())?;
+            for prefix in runs.normalize(&mut body) {
+                draws.remove(&prefix);
+                removed.insert(prefix);
+            }
+            draws.extend(draw_texts(&body).filter(|text| text.chars().any(char::is_alphabetic)));
+        }
+        sources.extend(draws);
+    }
+
+    let ledger = feed_dir(game).join("strings.jsonl");
+    let file = match std::fs::File::open(ledger) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(sources),
+        Err(error) => return Err(error.into()),
+    };
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        if line.is_empty() {
+            continue;
+        }
+        let entry = parse_string_record(line.as_bytes())?;
+        let belongs_to_pair = |field: &str, language: &str| {
+            entry[field]
+                .as_str()
+                .is_none_or(|value| crate::flow::same_language(value, language))
+        };
+        if entry["kind"].as_str().is_some_and(display_kind)
+            && entry["where"] != "Title"
+            && belongs_to_pair("source_language", src)
+            && belongs_to_pair("target_language", tgt)
+        {
+            if let Some(text) = entry["text"]
+                .as_str()
+                .filter(|text| !removed.contains(*text) && text.chars().any(char::is_alphabetic))
+            {
+                sources.insert(text.to_owned());
+            }
+        }
+    }
+    Ok(sources)
+}
+
+pub(crate) fn enqueue_runtime(
+    game: &Path,
+    src: &str,
+    tgt: &str,
+    pending: &BTreeSet<String>,
+) -> Result<()> {
+    if !pending.is_empty() {
+        let dir = coverage_dir(game, src, tgt)?;
+        std::fs::create_dir_all(&dir)?;
+        update_queue(&dir.join("queue.json"), |queue| {
+            queue.extend(pending.iter().cloned())
+        })?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct QueueFile {
+    /// A queue without `v` is version 1.
+    #[serde(default = "queue_v1")]
+    v: u64,
+    pending: BTreeSet<String>,
+}
+
+fn queue_v1() -> u64 {
+    1
+}
+
+fn read_queue(path: &Path) -> Result<BTreeSet<String>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error.into()),
+    };
+    crate::config::parse_json_record(&bytes, "coverage queue", 1)?;
+    Ok(serde_json::from_slice::<QueueFile>(&bytes)?.pending)
+}
+
+fn update_queue(path: &Path, update: impl FnOnce(&mut BTreeSet<String>)) -> Result<()> {
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))?;
+    lock.lock()?;
+    let before = read_queue(path)?;
+    let mut pending = before.clone();
+    update(&mut pending);
+    if pending != before {
+        crate::config::atomic_write(path, &serde_json::to_vec(&QueueFile { v: 1, pending })?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn queued(game: &Path, src: &str, tgt: &str) -> Result<BTreeSet<String>> {
+    read_queue(&coverage_dir(game, src, tgt)?.join("queue.json"))
+}
+
+pub(crate) fn clear_resolved(
+    game: &Path,
+    src: &str,
+    tgt: &str,
+    resolved: &BTreeSet<String>,
+) -> Result<()> {
+    if !resolved.is_empty() {
+        update_queue(
+            &coverage_dir(game, src, tgt)?.join("queue.json"),
+            |pending| {
+                pending.retain(|key| !resolved.contains(key));
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn coverage_report(game: &Path, src: &str, tgt: &str) -> Result<Option<String>> {
+    let Some((feed, summary)) = last_session(game, src, tgt)? else {
+        return Ok(None);
+    };
+    let mut out = format!(
+        "# RPGMrt coverage report v1\n{src} → {tgt} · {}\n",
+        summary.measurement.summary()
+    );
+    if summary.diagnostic.is_empty() {
+        out.push_str("\nNo unscanned text gaps found.\n");
+    }
+    let mut entries = BTreeMap::<String, Seen>::new();
+    visit_diagnostic_sightings(&feed, &summary, |key, seen| {
+        if entries
+            .get(&key)
+            .is_none_or(|old| old.file_hint.is_none() && seen.file_hint.is_some())
+        {
+            entries.insert(key, seen);
+        }
+    })?;
+    for seen in entries.into_values() {
+        out.push_str(&format!(
+            "\n[{}] {}\n    {}\n",
+            seen.kind,
+            seen.text.trim(),
+            seen.whence
+        ));
+        if let Some(hint) = seen.file_hint {
+            out.push_str(&format!("    {hint}\n"));
+        }
+    }
+    use std::io::{BufRead, BufReader};
+    let original = Game::detect(&game.to_string_lossy())
+        .ok()
+        .map_or_else(String::new, |game| game.title);
+    let cache = crate::cache::TranslationCache::for_game(game, src, tgt)?;
+    let answer = cache.get(&original);
+    let mut titles = BTreeSet::new();
+    for line in BufReader::new(std::fs::File::open(&feed)?.take(summary.bytes)).lines() {
+        let snapshot = decode_snapshot(line?.as_bytes())?;
+        titles.extend(
+            window_titles(&snapshot)
+                .filter(|text| window_title_missed(text, src, tgt, &original, answer))
+                .map(str::to_owned),
+        );
+    }
+    for title in titles {
+        out.push_str(&format!(
+            "\n[window-title] {}\n    Desktop window title\n",
+            title.trim()
+        ));
+    }
+    Ok(Some(out))
+}
+
+pub fn report_game(path: &str, target: Option<&str>, save: Option<&Path>) -> Result<()> {
+    let cfg = crate::config::try_load_config()?;
+    let copy = workdir::read_source(Path::new(path))?;
+    let original = copy
+        .as_ref()
+        .map(|marker| marker.original.to_string_lossy());
+    let game = Game::detect(original.as_deref().unwrap_or(path))?;
+    let src = crate::flow::game_source_language(&cfg, None, &game.path)?.unwrap_or_default();
+    let configured = crate::flow::target_language(&cfg);
+    let tgt = target
+        .or_else(|| copy.as_ref().and_then(|marker| marker.target.as_deref()))
+        .unwrap_or(&configured);
+    let report = coverage_report(&game.path, &src, tgt)?
+        .context("no coverage session for this language pair")?;
+    if let Some(path) = save {
+        save_report(path, &report, &game.path)?;
+    } else {
+        print!("{report}");
+    }
+    Ok(())
+}
+
+pub(crate) fn save_report(path: &Path, report: &str, original: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent.canonicalize()?;
+    anyhow::ensure!(
+        !parent.starts_with(original.canonicalize()?),
+        "cannot save a report inside the original game"
+    );
+    let path = parent.join(path.file_name().context("missing report file name")?);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| format!("could not create {}", path.display()))?;
+    file.write_all(report.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+impl Collector {
+    pub fn new(dir: PathBuf) -> Result<Self> {
+        Self::with_languages(dir, "Japanese", "English")
+    }
+
+    /// The pair the report judges a string against: a session translating
+    /// Chinese has no business flagging Japanese as untranslated.
+    pub fn with_languages(dir: PathBuf, src: &str, tgt: &str) -> Result<Self> {
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self {
+            dir,
+            events: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            last_seen_ms: AtomicU64::new(0),
+            ledger: Mutex::new(Ledger::new(src, tgt)),
+            activity: None,
+            session: None,
+        })
+    }
+
+    pub(crate) fn track_activity(
+        &mut self,
+        game: &Game,
+        cfg: &serde_json::Map<String, Value>,
+        src: &str,
+        tgt: &str,
+    ) -> Result<()> {
+        self.activity = Some(CoverageActivity {
+            game: GameRef::from(game),
+            active: AtomicBool::new(false),
+            context: CoverageContext::new(game, cfg, src, tgt)?,
+        });
+        self.session = Some(CoverageSession::new(&game.path, src, tgt)?);
+        Ok(())
+    }
+
+    pub(crate) fn coverage_started(&self) {
+        if let Some(coverage) = &self.activity {
+            let _ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+            coverage.active.store(true, Ordering::Relaxed);
+            activity::emit(Some(&coverage.game), || {
+                ActivityKind::Gameplay(GameplayEvent::CoverageStarted)
+            });
+        }
+    }
+
+    fn coverage_stopped(&self) -> Result<Measurement> {
+        let ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        let measurement = ledger.measurement();
+        if let Some(coverage) = &self.activity {
+            coverage.active.store(false, Ordering::Relaxed);
+            activity::emit(Some(&coverage.game), || {
+                ActivityKind::Gameplay(GameplayEvent::CoverageStopped {
+                    distinct: measurement.distinct,
+                    untranslated: measurement.untranslated,
+                })
+            });
+        }
+        if let Some(session) = &self.session {
+            session.write(&ledger, ledger.queued_changes())?;
+        }
+        Ok(measurement)
+    }
+
+    /// Start collecting untranslated sightings for Auto fix.
+    pub(crate) fn start_fixes(&self) {
+        let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        ledger.fixes.get_or_insert_with(Vec::new);
+    }
+
+    /// The sightings since the last call.
+    pub(crate) fn take_fixes(&self) -> Vec<FixSighting> {
+        let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        ledger
+            .fixes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// The extracted lines of an area that had no usable translation when the
+    /// session started, in the order a player meets them.
+    pub(crate) fn area_pending(&self, area: &crate::engine::mvmz::areas::Area) -> Vec<String> {
+        self.pending_of(|areas| areas.texts(area))
+    }
+
+    /// A map's own untranslated extracted lines and lookahead candidates.
+    pub(crate) fn map_pending(&self, id: usize) -> Vec<String> {
+        self.pending_of(|areas| areas.map_texts(id))
+    }
+
+    fn pending_of<'a>(
+        &'a self,
+        texts: impl FnOnce(&'a crate::engine::mvmz::areas::Areas) -> Vec<&'a str>,
+    ) -> Vec<String> {
+        let Some(coverage) = &self.activity else {
+            return Vec::new();
+        };
+        let context = &coverage.context;
+        texts(&context.areas)
+            .into_iter()
+            // Lookahead candidates are not extracted, so they count as pending.
+            .filter(|text| context.pending.contains(*text) || !context.extracted.contains(*text))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn today() -> String {
+        chrono::Local::now().format("%Y%m%d").to_string()
+    }
+
+    /// Record one snapshot. Returns a line for every string the game has never
+    /// shown before, so the caller can announce it the moment it appears —
+    /// including text that was already gone again by the time anyone looked.
+    pub fn record(&self, body: &[u8]) -> Result<Vec<String>> {
+        let v = decode_snapshot(body)?;
+        let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+        let path = self
+            .session
+            .as_ref()
+            .map(|session| session.feed.clone())
+            .unwrap_or_else(|| self.dir.join(format!("feed-{}.jsonl", Self::today())));
+        let mut line = serde_json::to_string(&v)?;
+        line.push('\n');
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        f.write_all(line.as_bytes())?;
+        crate::config::atomic_write(&self.dir.join("latest.json"), line.as_bytes())?;
+        self.events.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
+        self.last_seen_ms.store(now_ms(), Ordering::Relaxed);
+        let fresh = ledger.note_with_activity(&v, self.activity.as_ref());
+        if let Some(session) = &self.session {
+            if !fresh.is_empty() || ledger.dirty || !session.summary.exists() {
+                ledger.dirty = true;
+                session.write(&ledger, ledger.queued_changes())?;
+                ledger.dirty = false;
+                ledger.runtime_queue.clear();
+                ledger.superseded_draws.clear();
+                for record in ledger.entries.values_mut() {
+                    record.queue_key = None;
+                }
+            }
+        }
+        Ok(fresh)
+    }
+
+    pub fn status_json(&self) -> String {
+        let age = now_ms().saturating_sub(self.last_seen_ms.load(Ordering::Relaxed));
+        let measurement = {
+            let ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
+            ledger.measurement()
+        };
+        json!({
+            "events": self.events.load(Ordering::Relaxed),
+            "bytes": self.bytes.load(Ordering::Relaxed),
+            "strings": measurement.distinct,
+            "judged": measurement.judged,
+            "coverage": measurement.percent(),
+            "untranslated": measurement.untranslated,
+            "last_seen_seconds_ago": age / 1000,
+            "dir": self.dir.display().to_string(),
+        })
+        .to_string()
+    }
+}
+
+/// Handle one connection. Returns true when a feed event was recorded.
+pub fn handle_conn(stream: &mut TcpStream, state: &Collector) -> bool {
+    let mut buf = vec![0u8; 4 * 1024 * 1024]; // 4 MB cap: feed lines are ~KB
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok();
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok();
+    let mut filled = 0usize;
+    let mut parsed: Option<(String, String, Vec<u8>)> = None;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                filled += n;
+                match parse_http(&buf[..filled]) {
+                    Ok(v) => {
+                        parsed = Some(v);
+                        break;
+                    }
+                    Err(e) if e != "incomplete headers" && e != "incomplete body" => break,
+                    Err(_) => continue,
+                }
+            }
+        }
+    }
+    let Some((method, path, body)) = parsed else {
+        let _ = stream.write_all(response("400 Bad Request", "{}").as_bytes());
+        return false;
+    };
+    // CORS is open on purpose: the collector binds loopback, and the only
+    // useful cross-origin caller is a game page with a file:// origin.
+    if method == "OPTIONS" {
+        let _ = stream.write_all(
+            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
+             Access-Control-Allow-Headers: Content-Type\r\n\
+             Access-Control-Allow-Methods: POST, GET, OPTIONS\r\nConnection: close\r\n\r\n"
+                .as_bytes(),
+        );
+        return false;
+    }
+    match path.as_str() {
+        "/feed" if method == "POST" => {
+            let (status, body) = match state.record(&body) {
+                Ok(_) => ("200 OK", json!({"ok": true})),
+                Err(e) => (
+                    "400 Bad Request",
+                    json!({"ok": false, "error": format!("{e:#}")}),
+                ),
+            };
+            let _ = stream.write_all(response(status, &body.to_string()).as_bytes());
+            status == "200 OK"
+        }
+        "/latest" => {
+            let result = match std::fs::read(state.dir.join("latest.json")) {
+                Ok(bytes) => decode_snapshot(&bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(json!({"v": FEED_VERSION, "windows": [], "drawn": []}))
+                }
+                Err(e) => Err(e.into()),
+            };
+            let (status, body) = match result {
+                Ok(body) => ("200 OK", body),
+                Err(e) => (
+                    "500 Internal Server Error",
+                    json!({"error": format!("latest.json: {e:#}")}),
+                ),
+            };
+            let _ = stream.write_all(response(status, &body.to_string()).as_bytes());
+            false
+        }
+        "/status" => {
+            let s = state.status_json();
+            let _ = stream.write_all(response("200 OK", &s).as_bytes());
+            false
+        }
+        _ => {
+            let _ = stream.write_all(response("404 Not Found", "{}").as_bytes());
+            false
+        }
+    }
+}
+
+/// One-line summary of a snapshot for the console: what the player sees.
+pub fn summarize(body: &Value) -> String {
+    let scene = body.get("scene").and_then(|s| s.as_str()).unwrap_or("?");
+    let mut parts = vec![scene.to_string()];
+    if let Some(ws) = body.get("windows").and_then(|w| w.as_array()) {
+        for w in ws {
+            let cls = w.get("w").and_then(|x| x.as_str()).unwrap_or("?");
+            if let Some(t) = w.get("text").and_then(|t| t.as_str()) {
+                let flat: String = t.chars().take(70).collect::<String>();
+                parts.push(format!("{cls}: {}", flat.replace('\n', " / ")));
+            }
+            if let Some(items) = w.get("items").and_then(|i| i.as_array()) {
+                let j: Vec<String> = items
+                    .iter()
+                    .filter_map(|i| i.as_str())
+                    .map(|s| s.chars().take(18).collect())
+                    .collect();
+                if !j.is_empty() {
+                    parts.push(format!("{cls}[{}]", j.join(" | ")));
+                }
+            }
+        }
+    }
+    // Everything read from a source other than a window. Before this, the
+    // console printed only window text — which a game that draws its own text
+    // never populates, so a screenful of strings scrolled past in silence.
+    let mut extra = 0usize;
+    for s in feed_strings(body) {
+        if matches!(s.kind.as_str(), "window" | "choice") {
+            continue;
+        }
+        if extra == 6 {
+            parts.push("…".into());
+            break;
+        }
+        extra += 1;
+        let flat: String = s.text.chars().take(70).collect::<String>();
+        parts.push(format!("[{}] {}", s.kind, flat.replace('\n', " / ")));
+    }
+    parts.join("  \u{b7}  ")
+}
+
+/// Tail the game-folder feed file the plugin appends to, recording every
+/// complete line and printing a console line whenever the on-screen summary
+/// changes. Polling (300 ms) is deliberate: it survives the file being
+/// rotated by a fresh session and needs no platform watcher crate.
+pub fn tail_and_display(
+    path: &std::path::Path,
+    state: &Collector,
+    mut should_stop: impl FnMut() -> bool,
+    log: &mut dyn FnMut(&str),
+) {
+    use std::io::Seek;
+    let mut last_summary = String::new();
+    let mut offset: u64 = 0;
+    let mut pending = String::new();
+    loop {
+        let stopping = should_stop();
+        let Ok(f) = std::fs::File::open(path) else {
+            if stopping {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            continue;
+        };
+        let mut f = f;
+        let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if size < offset {
+            // rotated or truncated by the plugin: start over
+            offset = 0;
+            pending.clear();
+        }
+        if f.seek(std::io::SeekFrom::Start(offset)).is_err() {
+            if stopping {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            continue;
+        }
+        let mut chunk = String::new();
+        if f.read_to_string(&mut chunk).is_err() {
+            if stopping {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            continue;
+        }
+        offset += chunk.len() as u64;
+        pending.push_str(&chunk);
+        while let Some(nl) = pending.find('\n') {
+            let line = pending[..nl].trim().to_string();
+            pending.drain(..nl + 1);
+            if line.is_empty() {
+                continue;
+            }
+            let fresh = match state.record(line.as_bytes()) {
+                Ok(fresh) => fresh,
+                Err(e) => {
+                    log(&format!("could not record the observer feed: {e:#}"));
+                    if let Some(coverage) = &state.activity {
+                        activity::problem(
+                            Some(&coverage.game),
+                            Severity::Warning,
+                            &format!("{e:#}"),
+                            "continuing to read the observer feed",
+                        );
+                    }
+                    continue;
+                }
+            };
+            // Announce each string the first time the game shows it. This is the
+            // line the user is waiting for when text flashed by too fast to read.
+            for f in &fresh {
+                for l in f.lines() {
+                    log(&format!("  {l}"));
+                }
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                let s = summarize(&v);
+                if s != last_summary {
+                    last_summary = s.clone();
+                    log(&s);
+                }
+            }
+        }
+        if stopping {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Dropping the listener closes the listening socket before a replacement
+/// session can bind, even if the old worker is still handling a connection.
+struct Listener {
+    socket: Arc<Mutex<Option<TcpListener>>>,
+    worker: std::thread::Thread,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.socket.lock().unwrap_or_else(|p| p.into_inner()).take();
+        self.worker.unpark();
+    }
+}
+
+fn start_listener(collector: &Arc<Collector>, port: u16) -> Result<(u16, Listener)> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    listener.set_nonblocking(true)?;
+    let bound = listener.local_addr()?.port();
+    let socket = Arc::new(Mutex::new(Some(listener)));
+    let worker_socket = socket.clone();
+    let state = collector.clone();
+    let worker = std::thread::Builder::new()
+        .name("observer-http".into())
+        .spawn(move || loop {
+            let incoming = {
+                let listener = worker_socket.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(listener) = listener.as_ref() else {
+                    break;
+                };
+                listener.accept()
+            };
+            match incoming {
+                Ok((mut stream, _)) => serve_connection(&mut stream, &state),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::park_timeout(std::time::Duration::from_millis(150));
+                }
+                Err(e) => {
+                    eprintln!("monitor listener stopped: {e}");
+                    break;
+                }
+            }
+        })?;
+    Ok((
+        bound,
+        Listener {
+            socket,
+            worker: worker.thread().clone(),
+        },
+    ))
+}
+
+fn serve_connection(stream: &mut TcpStream, state: &Collector) {
+    // The plugin's POST must be read to the end. On platforms where accept
+    // inherits the listener's nonblocking mode, a partial request would
+    // otherwise be dropped on WouldBlock.
+    match stream.set_nonblocking(false) {
+        Ok(()) => {
+            handle_conn(stream, state);
+        }
+        Err(e) => eprintln!("monitor could not set accepted connection to blocking: {e}"),
+    }
+}
+
+/// HTTP is optional for a file-fed session. Report an unavailable port and
+/// keep tailing the game.
+fn log_listener(
+    collector: &Arc<Collector>,
+    port: u16,
+    log: &mut dyn FnMut(&str),
+) -> Option<Listener> {
+    match start_listener(collector, port) {
+        Ok((bound, listener)) => {
+            log(&format!("monitor status: http://127.0.0.1:{bound}/status"));
+            Some(listener)
+        }
+        Err(e) => {
+            log(&format!(
+                "monitor HTTP unavailable on 127.0.0.1:{port}: {e}"
+            ));
+            None
+        }
+    }
+}
+
+pub(crate) struct Session {
+    pub collector: Arc<Collector>,
+    stop: Arc<AtomicBool>,
+    listener: Option<Listener>,
+    tail: Option<std::thread::JoinHandle<Result<Measurement>>>,
+}
+
+impl Session {
+    pub fn finish(&mut self) -> Result<Measurement> {
+        self.listener.take();
+        self.stop.store(true, Ordering::Relaxed);
+        match self.tail.take() {
+            Some(tail) => tail
+                .join()
+                .map_err(|_| anyhow::anyhow!("coverage collector panicked"))?,
+            None => Ok(self
+                .collector
+                .ledger
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .measurement()),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// GUI collector: share the same ledger between the file tail and HTTP.
+pub(crate) fn start_session(
+    feed: &Path,
+    dir: &Path,
+    src: &str,
+    tgt: &str,
+    port: u16,
+    mut log: impl FnMut(&str) + Send + 'static,
+) -> Result<Session> {
+    let mut collector = Collector::with_languages(dir.to_path_buf(), src, tgt)?;
+    {
+        let setup = (|| {
+            let root = feed.parent().context("observer feed has no parent")?;
+            let source =
+                workdir::read_source(root)?.context("working copy has no source marker")?;
+            let game = Game::detect(&source.original.to_string_lossy())?;
+            let cfg = crate::config::try_load_config()?;
+            collector.track_activity(&game, &cfg, src, tgt)
+        })();
+        if let Err(error) = setup {
+            return Err(error.context("could not prepare coverage measurement"));
+        }
+    }
+    let collector = Arc::new(collector);
+    collector.coverage_started();
+    let listener = log_listener(&collector, port, &mut log);
+    let state = collector.clone();
+    let feed = feed.to_path_buf();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_tail = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("observer-tail".into())
+        .spawn(move || {
+            tail_and_display(
+                &feed,
+                &state,
+                || stop_tail.load(Ordering::Relaxed),
+                &mut log,
+            );
+            state.coverage_stopped()
+        })?;
+    Ok(Session {
+        collector,
+        stop,
+        listener,
+        tail: Some(thread),
+    })
+}
+
+/// Resolve only engine-generated event locations. File names and JSON indices
+/// are constructed here, so a malformed feed cannot turn learning into a
+/// filesystem lookup outside the original's data directory.
+fn script_list(where_: &Value) -> Option<(String, Vec<crate::extract::Seg>, usize)> {
+    use crate::extract::Seg::{Idx, Key};
+    let num = |key| {
+        where_
+            .get(key)?
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+    };
+    let page = || num("page").unwrap_or(1).checked_sub(1);
+    let kind = where_.get("kind").and_then(Value::as_str).unwrap_or("");
+    let (file, mut path) = if kind == "common_event" || where_.get("common").is_some() {
+        ("CommonEvents.json".into(), vec![Idx(num("common")?)])
+    } else if kind == "battle_event" {
+        (
+            "Troops.json".into(),
+            vec![Idx(num("troop")?), Key("pages".into()), Idx(page()?)],
+        )
+    } else {
+        (
+            format!("Map{:03}.json", num("map")?),
+            vec![
+                Key("events".into()),
+                Idx(num("event")?),
+                Key("pages".into()),
+                Idx(page()?),
+            ],
+        )
+    };
+    path.push(Key("list".into()));
+    Some((file, path, num("cmd")?))
+}
+
+struct ScriptSpan {
+    command: usize,
+    start: usize,
+    end: usize,
+}
+
+fn read_script(
+    data: &Value,
+    list_path: &[crate::extract::Seg],
+    first: usize,
+) -> Option<(String, Vec<ScriptSpan>)> {
+    let list = crate::engine::mvmz::data::get_by_path(data, list_path)?;
+    let mut index = first;
+    let mut script = String::new();
+    let mut spans = Vec::new();
+    while let Some(command) = list.get(index) {
+        if command.get("code")?.as_u64()? != if index == first { 355 } else { 655 } {
+            break;
+        }
+        let line = command.get("parameters")?.get(0)?.as_str()?;
+        if index > first {
+            script.push('\n');
+        }
+        let start = script.len();
+        script.push_str(line);
+        spans.push(ScriptSpan {
+            command: index,
+            start,
+            end: script.len(),
+        });
+        index += 1;
+    }
+    (!spans.is_empty()).then_some((script, spans))
+}
+
+fn learning_files<'a>(
+    files: &'a mut BTreeMap<String, (Value, Value)>,
+    file: &str,
+    game: &Game,
+    played: &Path,
+) -> Result<&'a (Value, Value)> {
+    Ok(match files.entry(file.to_owned()) {
+        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            let data_path = Path::new(&game.data_base).join(file);
+            let load = |root: &Path| {
+                crate::engine::mvmz::data::load_data_file(&root.join(&data_path))
+                    .map(|(data, _)| data)
+            };
+            entry.insert((load(&game.path)?, load(played)?))
+        }
+    })
+}
+
+#[derive(Default)]
+struct SinkEvidence {
+    candidates: BTreeMap<(String, String), crate::sinks::LearnedLiteral>,
+    confirmed: BTreeMap<String, BTreeSet<String>>,
+    denied: BTreeSet<String>,
+}
+
+impl SinkEvidence {
+    fn observe(&mut self, row: crate::sinks::LearnedLiteral, rendered: &str) {
+        self.confirmed
+            .entry(row.sink.clone())
+            .or_default()
+            .insert(string_key(rendered));
+        self.candidates
+            .entry((row.location.clone(), row.script.clone()))
+            .or_insert(row)
+            .observations += 1;
+    }
+
+    fn observe_comment(
+        &mut self,
+        observation: &Value,
+        files: &mut BTreeMap<String, (Value, Value)>,
+        game: &Game,
+        played: &Path,
+    ) -> Result<()> {
+        use crate::engine::mvmz::data::{
+            comment_block, comment_signature, comment_tags, get_by_path,
+        };
+        use crate::extract::Seg::{CommentTag, Idx, Key};
+        let Some((file, list_path, first)) = script_list(observation) else {
+            return Ok(());
+        };
+        let Some(draws) = observation.get("draws").and_then(Value::as_array) else {
+            return Ok(());
+        };
+        let (original, played) = learning_files(files, &file, game, played)?;
+        let read = |data| comment_block(get_by_path(data, &list_path)?.as_array()?, first);
+        let Some(lines) = read(original) else {
+            return Ok(());
+        };
+        let digest = string_key(&comment_signature(&lines));
+        if observation.get("source").and_then(Value::as_str) != Some(&digest)
+            || read(played).as_ref() != Some(&lines)
+        {
+            return Ok(());
+        }
+        for (line, comment) in lines.iter().enumerate() {
+            for (index, (tag, range)) in comment_tags(comment).enumerate() {
+                let text = &comment[range];
+                if !crate::rpgmaker::is_translatable(text)
+                    || !draws.iter().any(|draw| draw.as_str() == Some(text))
+                    || lines
+                        .iter()
+                        .flat_map(|line| line.match_indices(text))
+                        .count()
+                        != 1
+                {
+                    continue;
+                }
+                let mut path = list_path.clone();
+                path.extend([
+                    Idx(first + line),
+                    Key("parameters".into()),
+                    Idx(0),
+                    CommentTag(index, tag.into()),
+                ]);
+                self.observe(
+                    crate::sinks::LearnedLiteral {
+                        sink: crate::sinks::comment_sink(tag),
+                        decision: "translate".into(),
+                        file: file.clone(),
+                        location: crate::cache::location_key(&file, &path, Some(0)),
+                        path: json_path(&path, None),
+                        offset: 0,
+                        script: digest.clone(),
+                        observations: 0,
+                    },
+                    text,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn learn_sinks(
+    game: &Game,
+    played: &Path,
+    cfg: &serde_json::Map<String, Value>,
+    feed: &Path,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    use crate::extract::Seg::{Idx, Key};
+    use crate::sinks::{self, LearnedLiteral, Position, Sinks, Verdict};
+    use std::io::{BufRead, BufReader};
+    let sinks = Sinks::load(cfg, &game.path)?;
+    let mut files = BTreeMap::<String, (Value, Value)>::new();
+    let mut evidence = SinkEvidence::default();
+    let mut runs = DrawRuns::default();
+    for line in BufReader::new(std::fs::File::open(feed)?).lines() {
+        let mut snapshot = decode_snapshot(line?.as_bytes())?;
+        runs.normalize(&mut snapshot);
+        if let Some(comments) = snapshot.get("comments").and_then(Value::as_array) {
+            for observation in comments {
+                evidence.observe_comment(observation, &mut files, game, played)?;
+            }
+        }
+        let Some(scripts) = snapshot.get("scripts").and_then(Value::as_array) else {
+            continue;
+        };
+        // Simultaneous scripts can draw the same string. Without one origin the
+        // matching render is not evidence about either call.
+        let [where_] = scripts.as_slice() else {
+            continue;
+        };
+        let Some((file, list_path, first)) = script_list(where_) else {
+            continue;
+        };
+        let (original, played) = learning_files(&mut files, &file, game, played)?;
+        let Some((script, spans)) = read_script(original, &list_path, first) else {
+            continue;
+        };
+        if read_script(played, &list_path, first).is_none_or(|(played, _)| played != script) {
+            continue;
+        }
+        let doc = crate::jslex::lex(&script);
+        if doc.broken {
+            continue;
+        }
+        let rendered: HashSet<_> = feed_strings(&snapshot)
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.kind.as_str(),
+                    "window" | "choice" | "drawn" | "battle_log"
+                )
+            })
+            .map(|s| visible_text(&s.text))
+            .collect();
+        for (index, literal) in doc.lits.iter().enumerate() {
+            let rendered_value = visible_text(&literal.value);
+            if literal.substitution || !crate::rpgmaker::is_translatable(&rendered_value) {
+                continue;
+            }
+            let usage = sinks::use_of(&script, &doc, index);
+            let (verdict, sink) = sinks::classify(&script, &doc, index, &sinks);
+            if usage.position != Position::Argument
+                || usage.callee.as_deref() != Some(&sink)
+                || verdict != Verdict::Unknown
+            {
+                continue;
+            }
+            let Some(span) = spans
+                .iter()
+                .find(|span| literal.start >= span.start && literal.end <= span.end)
+            else {
+                continue;
+            };
+            if !rendered.contains(&rendered_value)
+                || doc
+                    .lits
+                    .iter()
+                    .filter(|other| visible_text(&other.value) == rendered_value)
+                    .count()
+                    != 1
+            {
+                evidence.denied.insert(sink);
+                continue;
+            }
+            let mut path = list_path.clone();
+            path.extend([Idx(span.command), Key("parameters".into()), Idx(0)]);
+            let offset = literal.start - span.start;
+            let location = crate::cache::location_key(&file, &path, Some(offset));
+            let digest = string_key(&script);
+            evidence.observe(
+                LearnedLiteral {
+                    sink,
+                    decision: "translate".into(),
+                    file: file.clone(),
+                    location,
+                    path: if let Some(last) = spans.last().filter(|span| span.command > first) {
+                        json_path(&path[..list_path.len() + 1], Some((first, last.command)))
+                    } else {
+                        json_path(&path, None)
+                    },
+                    offset,
+                    script: digest,
+                    observations: 0,
+                },
+                &rendered_value,
+            );
+        }
+    }
+    let path = sinks::learned_policy_path(&game.path)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))?;
+    lock.lock()?;
+    let mut existing = sinks::read_learned(&path)?;
+    let mut changed = false;
+    let SinkEvidence {
+        candidates,
+        confirmed,
+        denied,
+    } = evidence;
+    for row in &mut existing {
+        if denied.contains(&row.sink) && row.decision == "translate" {
+            row.decision = "never".into();
+            changed = true;
+            log(&format!(
+                "Demoted learned sink {} at {}",
+                row.sink, row.path
+            ));
+        }
+    }
+    for row in candidates.into_values() {
+        if denied.contains(&row.sink)
+            || confirmed
+                .get(&row.sink)
+                .is_none_or(|values| values.len() < 2)
+            || existing
+                .iter()
+                .any(|old| old.location == row.location && old.script == row.script)
+        {
+            continue;
+        }
+        log(&format!(
+            "Learned display sink {} at {}",
+            row.sink, row.path
+        ));
+        existing.push(row);
+        changed = true;
+    }
+    if changed {
+        if path.exists() {
+            let backup = path.with_extension(format!("json.{}.bak", now_ms()));
+            let mut input = std::fs::File::open(&path)?;
+            let mut saved = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup)?;
+            std::io::copy(&mut input, &mut saved)?;
+            saved.sync_all()?;
+        }
+        let mut root = crate::config::read_object(&path)?.unwrap_or_default();
+        root.insert("policy_version".into(), 1.into());
+        root.insert("learned_literals".into(), serde_json::to_value(existing)?);
+        crate::config::atomic_write(&path, &serde_json::to_vec_pretty(&root)?)?;
+    } else {
+        log("No new display sinks met the learning threshold.");
+    }
+    Ok(())
+}
+
+/// The `observe` command prepares and launches the game and reports its feed.
+pub fn run(
+    path: &str,
+    target: Option<&str>,
+    port: u16,
+    learn: bool,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let cfg = crate::config::try_load_config()?;
+    let configured = crate::flow::target_language(&cfg);
+    let given = Path::new(path);
+    let (g, wd, tgt) = if let Some(source) = workdir::read_source(given)? {
+        let g = Game::detect(&source.original.to_string_lossy())?;
+        let wd = crate::runner::select_launch_copy(path, target, &configured, log)?;
+        let tgt = workdir::read_source(&wd)?
+            .and_then(|s| s.target)
+            .context("the copy has no recorded target language")?;
+        (g, wd, tgt)
+    } else {
+        let g = Game::detect(path)?;
+        crate::runner::require_playable(&g.path)?;
+        let tgt = target.unwrap_or(&configured);
+        let wd = workdir::prepare_with_mode(&g, tgt, &configured, workdir::CopyMode::Reuse, log)?;
+        (g, wd, tgt.to_string())
+    };
+    let src = crate::flow::game_source_language(&cfg, None, &g.path)?.unwrap_or_else(|| {
+        log(crate::flow::SOURCE_NOT_DETECTED);
+        String::new()
+    });
+    let dir = feed_dir(&g);
+    let opts = crate::runner::LaunchOptions::from_config(&cfg);
+    let interrupt = crate::runner::InterruptFlag::install()?;
+    let mut collector = Collector::with_languages(dir.clone(), &src, &tgt)?;
+    collector.track_activity(&g, &cfg, &src, &tgt)?;
+    let collector = Arc::new(collector);
+    let capture = Capture::start(&g, &wd)?;
+    let mut process = crate::runner::launch_game(&wd, &opts, Some(&capture), log)?;
+    let game_feed = wd.join(FEED_FILE);
+    log(&format!(
+        "feed: {} (mirrored to {})",
+        game_feed.display(),
+        dir.display()
+    ));
+    collector.coverage_started();
+    let listener = (!learn).then(|| log_listener(&collector, port, log));
+    log("Ctrl-C stops collecting and leaves the game running");
+    let mut next_report = std::time::Instant::now();
+    let mut report_failed = false;
+    tail_and_display(
+        &game_feed,
+        &collector,
+        || {
+            let stopping = interrupt.is_set() || !process.is_running();
+            let now = std::time::Instant::now();
+            if stopping || now >= next_report {
+                next_report = now + std::time::Duration::from_secs(1);
+                let failure = process.report().err();
+                if let Some(error) = failure.as_ref().filter(|_| !report_failed) {
+                    activity::problem(
+                        Some(&GameRef::from(&g)),
+                        Severity::Warning,
+                        &format!("Could not read the game error log: {error:#}"),
+                        "Continuing to watch the game.",
+                    );
+                }
+                report_failed = failure.is_some();
+            }
+            stopping
+        },
+        log,
+    );
+    drop(listener);
+    let stopped = capture.stop();
+    let measurement = collector.coverage_stopped()?;
+    log(&format!(
+        "collected {} distinct strings · {}",
+        measurement.distinct,
+        measurement.summary()
+    ));
+    stopped?;
+    if learn {
+        let session = collector
+            .session
+            .as_ref()
+            .context("coverage session unavailable")?;
+        learn_sinks(&g, &wd, &cfg, &session.feed, log)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::Duration;
+
+    /// The coverage `queue.json` reads without a version and at
+    /// version 1, and a newer version is refused and left as it is.
+    #[test]
+    fn the_coverage_queue_reads_old_and_current_files_and_refuses_newer() {
+        let dir = crate::platform::tests::TestDir::new();
+        let path = dir.0.join("queue.json");
+        std::fs::write(&path, r#"{"pending":["a"]}"#).unwrap();
+        assert_eq!(read_queue(&path).unwrap(), BTreeSet::from(["a".to_owned()]));
+        update_queue(&path, |pending| {
+            pending.insert("b".into());
+        })
+        .unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, json!({"v": 1, "pending": ["a", "b"]}));
+        let future = r#"{"v":2,"pending":["a"]}"#;
+        std::fs::write(&path, future).unwrap();
+        let error = read_queue(&path).unwrap_err().to_string();
+        assert!(error.contains("version 2"), "{error}");
+        assert!(update_queue(&path, |pending| pending.clear()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    }
+
+    #[test]
+    fn a_message_baseline_reads_as_one_line() {
+        // The observer assembles a run of glyphs until one advances further
+        // than its font size, which cuts a marker's wide glyphs apart: the page
+        // reaches the feed as pieces of one line.
+        let mut runs = DrawRuns::default();
+        let mut body = json!({
+            "v": 2, "scene": "Scene_Map", "mapId": 3, "rendered_windows": true,
+            "windows": [{"w": "Window_Message", "open": 1, "message_state": false}],
+            "visible": [
+                {"t": "\u{27e6}EN", "window": "message window", "cls": "Window_Message",
+                 "raster": true, "route": "bitmap"},
+                {"t": "\u{27e7}KCG", "window": "message window", "cls": "Window_Message",
+                 "raster": true, "route": "bitmap"},
+            ],
+            "lines": [
+                {"w": "Window_Message", "bitmap": 793, "t": "\u{27e6}EN", "x": 168, "y": 0,
+                 "s": 23, "route": "bitmap"},
+                {"w": "Window_Message", "bitmap": 793, "t": "\u{27e7}KCG", "x": 252, "y": 0,
+                 "s": 23, "route": "bitmap"},
+                {"w": "Window_Message", "bitmap": 793, "t": "\u{27e6}EN", "x": 168, "y": 31,
+                 "s": 23, "route": "bitmap"},
+                {"w": "Window_Message", "bitmap": 793, "t": "\u{27e7}LBCICABCG", "x": 252,
+                 "y": 31, "s": 23, "route": "bitmap"},
+            ],
+        });
+        runs.normalize(&mut body);
+        let lines: Vec<&str> = body["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["t"].as_str())
+            .collect();
+        let visible: Vec<&str> = body["visible"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["t"].as_str())
+            .collect();
+        println!("lines={lines:?} visible={visible:?}");
+        assert_eq!(
+            lines,
+            ["\u{27e6}EN\u{27e7}KCG", "\u{27e6}EN\u{27e7}LBCICABCG"]
+        );
+        assert!(
+            visible.is_empty(),
+            "pieces of a line are not lines themselves"
+        );
+    }
+
+    #[test]
+    fn activity_records_first_untranslated_sightings_and_disposition() {
+        activity::with_test_session(|log| {
+            let path = std::env::temp_dir()
+                .join(format!("rpgmrt-coverage-activity-{}", std::process::id()));
+            let mut collector =
+                Collector::with_languages(path.clone(), "Japanese", "English").unwrap();
+            let game = GameRef {
+                path: path.join("original"),
+                title: "Synthetic game".into(),
+            };
+            let known = "北の塔へ行ってください。";
+            let runtime_only = "足元に注意してください。";
+            collector.activity = Some(CoverageActivity {
+                game: game.clone(),
+                active: AtomicBool::new(false),
+                context: CoverageContext {
+                    extracted: [known.to_owned()].into(),
+                    pending: [known.to_owned()].into(),
+                    backstop_enabled: true,
+                    ..Default::default()
+                },
+            });
+            collector.coverage_started();
+            let snapshot = json!({"v": 2, "src": [
+                {"t": known, "w": {"kind": "map_event", "map": 7, "event": 12, "page": 1, "cmd": 4}},
+            ], "drawn": [
+                {"t": runtime_only},
+                {"t": "Please wait for the ferry."}
+            ]});
+            let body = serde_json::to_vec(&snapshot).unwrap();
+            assert_eq!(collector.record(&body).unwrap().len(), 3);
+            assert!(collector.record(&body).unwrap().is_empty());
+            assert_eq!(
+                collector.ledger.lock().unwrap().queued_changes(),
+                [string_key(known), string_key(runtime_only)].into()
+            );
+            collector.coverage_stopped().unwrap();
+            let rows = log.query(&crate::activity::Filter {
+                game: Some(&game.path),
+                ..Default::default()
+            });
+            assert_eq!(rows.len(), 4);
+            assert!(matches!(
+                rows[0].kind,
+                ActivityKind::Gameplay(GameplayEvent::CoverageStarted)
+            ));
+            assert!(
+                matches!(&rows[1].kind, ActivityKind::Gameplay(GameplayEvent::Untranslated {
+            text, disposition: Disposition::NextTranslate, location
+        }) if text == known && location.file == "data/Map007.json" && location.path.contains("events[12]"))
+            );
+            assert!(
+                matches!(&rows[2].kind, ActivityKind::Gameplay(GameplayEvent::Untranslated {
+            text, disposition: Disposition::NextTranslate, ..
+        }) if text == runtime_only)
+            );
+            assert!(matches!(
+                rows[3].kind,
+                ActivityKind::Gameplay(GameplayEvent::CoverageStopped {
+                    distinct: 3,
+                    untranslated: 2
+                })
+            ));
+            std::fs::remove_dir_all(path).unwrap();
+        });
+    }
+
+    #[test]
+    fn observer_marks_untranslated_text_when_languages_share_a_script() {
+        let mut ledger = Ledger::new("English", "Spanish");
+        let sighting = "The guard is waiting behind the door.";
+        let lines = ledger.note(&json!({"v": 2, "log": [sighting]}));
+        assert_eq!(
+            lines,
+            [format!(
+                "[battle_log] {sighting}  ← still source language\n    battle log"
+            )]
+        );
+        assert_eq!(ledger.untranslated_count(), 1);
+    }
+
+    fn collector(tag: &str) -> Arc<Collector> {
+        let dir =
+            std::env::temp_dir().join(format!("rpgmrt-listener-{tag}-{}", std::process::id()));
+        Arc::new(Collector::new(dir).unwrap())
+    }
+
+    #[test]
+    fn stopping_a_session_releases_its_status_port_before_relaunch() {
+        let collector = collector("rebind");
+        let (port, listener) = start_listener(&collector, 0).unwrap();
+        let session = Session {
+            stop: Arc::new(AtomicBool::new(false)),
+            collector: collector.clone(),
+            listener: Some(listener),
+            tail: None,
+        };
+
+        drop(session);
+        let (_, replacement) =
+            start_listener(&collector, port).expect("the old status port is free");
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client.write_all(b"GET /status HTTP/1.1\r\n\r\n").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        drop(replacement);
+        std::fs::remove_dir_all(&collector.dir).unwrap();
+    }
+
+    #[test]
+    fn a_nonblocking_accepted_socket_waits_for_the_post_body() {
+        let collector = collector("split");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+
+        let body = r#"{"v":2,"tick":1}"#;
+        client
+            .write_all(
+                format!(
+                    "POST /feed HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+
+        let state = collector.clone();
+        let (ready, begun) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            ready.send(()).unwrap();
+            serve_connection(&mut stream, &state);
+            done.send(()).unwrap();
+        });
+        begun.recv().unwrap();
+        assert_eq!(
+            finished.recv_timeout(Duration::from_millis(75)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        client.write_all(body.as_bytes()).unwrap();
+        worker.join().unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert_eq!(collector.events.load(Ordering::Relaxed), 1);
+        std::fs::remove_dir_all(&collector.dir).unwrap();
+    }
+}

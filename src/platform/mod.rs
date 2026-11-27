@@ -1,0 +1,579 @@
+//! Desktop-specific launch, filesystem and process integration.
+
+use anyhow::{Context, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
+use std::process::{Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+// Only Windows has an earlier data folder to move; Linux runs the tests.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod browser;
+pub(crate) mod diagnostic;
+pub mod exe;
+pub use exe::{ambiguous_reason, choose_exe, ExeChoiceError};
+pub(crate) mod requirements;
+
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
+#[cfg(target_os = "windows")]
+use windows as os;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayMode {
+    pub size: (u32, u32),
+    pub refresh: u32,
+}
+
+impl DisplayMode {
+    fn preference(self) -> (u64, u32) {
+        (
+            u64::from(self.size.0) * u64::from(self.size.1),
+            self.refresh,
+        )
+    }
+}
+
+pub(crate) fn native_display_mode() -> Option<DisplayMode> {
+    static MODE: std::sync::OnceLock<Option<DisplayMode>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(os::native_display_mode)
+}
+
+pub use os::find_protons;
+pub(crate) use os::runtime::free_space;
+pub(crate) use os::{GameSession, InterruptFlag};
+
+/// Lower only the current worker's CPU priority.
+#[cfg(target_os = "linux")]
+pub(crate) fn lower_thread_priority() -> std::io::Result<()> {
+    // Linux applies nice to the calling thread when the ID is zero.
+    rustix::process::nice(5).map(|_| ()).map_err(Into::into)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn lower_thread_priority() -> std::io::Result<()> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // The pseudo-handle is valid for the calling thread and needs no close.
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn proton_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// The game executable in a folder, when one can be chosen safely. See
+/// [`exe::choose_exe`] for the rules and the reason when none is chosen.
+pub fn find_exe(dir: &Path) -> Option<String> {
+    exe::choose_exe(dir).ok()
+}
+
+/// A detached game whose child is reaped independently of its caller.
+pub struct GameProcess {
+    pid: u32,
+    stop: Arc<AtomicBool>,
+    waiter: std::thread::JoinHandle<()>,
+}
+
+impl GameProcess {
+    pub(crate) fn spawn(
+        cmd: &mut Command,
+        check: bool,
+        session: Option<GameSession>,
+        on_exit: impl FnOnce(std::io::Result<ExitStatus>, bool) + Send + 'static,
+    ) -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_requested = Arc::clone(&stop);
+        // Allocate the waiter before starting the game.
+        let (send, recv) = std::sync::mpsc::channel::<(Child, Option<os::CheckJob>)>();
+        let waiter = std::thread::Builder::new()
+            .name("game-reaper".into())
+            .spawn(move || {
+                if let Ok((mut child, job)) = recv.recv() {
+                    let (status, stopped) =
+                        os::wait_game(&mut child, &stop_requested, session.as_ref(), job.as_ref());
+                    on_exit(status, stopped);
+                }
+            })?;
+        let (child, job) = os::spawn_game(cmd, check)?;
+        let pid = child.id();
+        send.send((child, job))
+            .expect("game waiter receives one child");
+        Ok(Self { pid, stop, waiter })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn is_running(&self) -> bool {
+        !self.waiter.is_finished()
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.waiter.thread().unpark();
+    }
+
+    pub(crate) fn wait(self) -> Result<()> {
+        self.waiter
+            .join()
+            .map_err(|_| anyhow::anyhow!("game waiter failed"))
+    }
+}
+
+pub(crate) use os::{exit_signal, game_stderr, is_game_close_signal};
+
+pub(crate) struct LaunchCommand {
+    pub cmd: Command,
+    pub exe: String,
+    pub label: String,
+    pub manual_game_gpu: Option<String>,
+    pub prefix: Option<PathBuf>,
+    pub proton: Option<String>,
+    pub nw_storage: bool,
+    pub wineserver: Option<PathBuf>,
+}
+
+/// The explorer requires an isolated Linux network namespace even when
+/// invoked directly, outside the batch wrapper.
+pub(crate) fn require_explorer_isolation() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::require_explorer_isolation();
+    #[cfg(not(target_os = "linux"))]
+    anyhow::bail!("the explorer requires the Linux headless test harness");
+}
+
+pub(crate) fn launch_command(
+    wd: &Path,
+    opts: &crate::runner::LaunchOptions<'_>,
+) -> Result<LaunchCommand> {
+    let wd = wd.canonicalize()?;
+    let launch = os::game_command(&wd, opts)?;
+    let exe = wd.join(&launch.exe);
+    anyhow::ensure!(
+        exe.canonicalize()?.starts_with(&wd),
+        "the game executable points outside the working copy: {}",
+        exe.display()
+    );
+    Ok(launch)
+}
+
+pub fn native_linux_executable(dir: &Path) -> Option<String> {
+    os::native_linux_executable(dir)
+}
+
+/// Whether `gamescope` is on PATH. Windows has no gamescope.
+pub(crate) fn gamescope_installed() -> bool {
+    #[cfg(target_os = "linux")]
+    return diagnostic::has_program("gamescope");
+    #[cfg(target_os = "windows")]
+    return false;
+}
+
+pub(crate) fn launches_with_proton(dir: &Path) -> bool {
+    os::launches_with_proton(dir)
+}
+
+/// Connect a GUI-subsystem program to its parent's console, so the
+/// command-line tools print in the terminal they were started from. Returns
+/// whether printed text reaches anyone. Only Windows has to ask.
+pub fn attach_console() -> bool {
+    #[cfg(target_os = "windows")]
+    return os::desktop::attach_console();
+    #[cfg(not(target_os = "windows"))]
+    true
+}
+
+/// Show an error that stops RPGMrt before or instead of its window in a
+/// message box. Only Windows needs one: a double-click there has no
+/// terminal, so the error would otherwise be lost. Elsewhere it goes to
+/// stderr through the caller.
+pub fn show_error_box(text: &str) {
+    #[cfg(target_os = "windows")]
+    os::desktop::show_error("RPGMrt", text);
+    #[cfg(not(target_os = "windows"))]
+    let _ = text;
+}
+
+/// A path as the user should read it. Canonical paths on Windows carry the
+/// verbatim prefix (`\\?\C:\games`, `\\?\UNC\server\share`), which means
+/// nothing to a reader and isn't what Explorer shows.
+pub fn shown_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        strip_verbatim(&text).into_owned()
+    } else {
+        text
+    }
+}
+
+fn strip_verbatim(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}").into()
+    } else if let Some(rest) = text
+        .strip_prefix(r"\\?\")
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+    {
+        rest.into()
+    } else {
+        text.into()
+    }
+}
+
+/// The game folder to scan when none is configured.
+pub(crate) fn default_library() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return os::desktop::steam_library().map(|path| path.display().to_string());
+    #[cfg(not(target_os = "windows"))]
+    Some("~/.steam/steam/steamapps/common/RPGM_games".to_owned())
+}
+
+pub(crate) fn app_dir() -> PathBuf {
+    std::env::var_os("RPGMRT_HOME")
+        .filter(|value| !value.is_empty())
+        .map_or_else(os::app_dir, PathBuf::from)
+}
+
+pub(crate) fn reveal_path(dir: &Path) -> std::io::Result<()> {
+    let mut child = Command::new(os::FOLDER_OPENER)
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        if let Err(error) = child.wait() {
+            eprintln!("could not wait for the folder opener: {error}");
+        }
+    });
+    Ok(())
+}
+
+/// Create a new tree. Every regular file gets its own inode.
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let from = from.canonicalize()?;
+    copy_directory(&from, to, &from, &mut None)?;
+    Ok(())
+}
+
+pub(crate) fn copy_diagnostic_tree(
+    from: &Path,
+    to: &Path,
+    cancelled: &dyn Fn() -> bool,
+    update: &mut dyn FnMut(u64, u64),
+) -> Result<bool> {
+    let from = from.canonicalize()?;
+    let total = count_diagnostic_entries(&from, &from, cancelled)?;
+    if cancelled() {
+        return Ok(false);
+    }
+    update(0, total);
+    copy_directory(
+        &from,
+        to,
+        &from,
+        &mut Some(CopyProgress {
+            done: 0,
+            total,
+            shown: 0,
+            cancelled,
+            update,
+        }),
+    )
+}
+
+fn skip_diagnostic_entry(root: &Path, path: &Path) -> bool {
+    let parent = path.parent();
+    let name = path.file_name().and_then(|name| name.to_str());
+    if parent == Some(root) {
+        return matches!(
+            name,
+            Some(
+                ".proton"
+                    | ".rpgmrt-play.lock"
+                    | ".rpgmrt-observe-active"
+                    | crate::runner::GAME_ERRORS
+                    | crate::observe::FEED_FILE
+                    | "translator_launch.log"
+            )
+        );
+    }
+    // Chromium lock and socket links refer to the session that created the
+    // profile. IndexedDB, Local Storage and the copied save data can be reused.
+    matches!(
+        name,
+        Some("SingletonLock" | "SingletonCookie" | "SingletonSocket")
+    ) && parent.is_some_and(|parent| parent == root.join(browser::PROFILE))
+}
+
+fn count_diagnostic_entries(
+    directory: &Path,
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(directory)? {
+        if cancelled() {
+            break;
+        }
+        let path = entry?.path();
+        if skip_diagnostic_entry(root, &path) {
+            continue;
+        }
+        total += 1;
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() && !os::is_link(&meta) {
+            total += count_diagnostic_entries(&path, root, cancelled)?;
+        }
+    }
+    Ok(total)
+}
+
+struct CopyProgress<'a> {
+    done: u64,
+    total: u64,
+    shown: u64,
+    cancelled: &'a dyn Fn() -> bool,
+    update: &'a mut dyn FnMut(u64, u64),
+}
+
+impl CopyProgress<'_> {
+    fn advanced(&mut self) {
+        self.done += 1;
+        let percent = self.done.saturating_mul(100) / self.total.max(1);
+        if percent > self.shown {
+            self.shown = percent;
+            (self.update)(self.done, self.total.max(self.done));
+        }
+    }
+}
+
+fn copy_directory(
+    from: &Path,
+    to: &Path,
+    root: &Path,
+    observer: &mut Option<CopyProgress<'_>>,
+) -> Result<bool> {
+    let entries = fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
+    os::validate_entries(&entries)?;
+    fs::create_dir(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in entries {
+        let from = entry.path();
+        if let Some(observer) = observer {
+            if (observer.cancelled)() {
+                return Ok(false);
+            }
+            if skip_diagnostic_entry(root, &from) {
+                continue;
+            }
+        }
+        let to = to.join(entry.file_name());
+        let meta = fs::symlink_metadata(&from)?;
+        if os::is_link(&meta) {
+            os::copy_link(&from, &to, root)?;
+        } else if meta.is_dir() {
+            if !copy_directory(&from, &to, root, observer)? {
+                return Ok(false);
+            }
+        } else if meta.is_file() {
+            write_result(&from, os::copy_file(&from, &to))
+                .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+            let mut times = fs::FileTimes::new();
+            if let Ok(modified) = meta.modified() {
+                times = times.set_modified(modified);
+            }
+            if let Ok(accessed) = meta.accessed() {
+                times = times.set_accessed(accessed);
+            }
+            fs::File::options()
+                .write(true)
+                .open(&to)?
+                .set_times(times)?;
+            fs::set_permissions(&to, meta.permissions())?;
+        } else {
+            anyhow::bail!("unsupported game file type: {}", from.display());
+        }
+        if let Some(observer) = observer {
+            observer.advanced();
+        }
+    }
+    fs::set_permissions(to, from.metadata()?.permissions())?;
+    Ok(true)
+}
+
+pub(crate) use os::rebuilding_check;
+pub(crate) use os::{is_link, is_sharing_error};
+
+pub(crate) fn write_result<T>(path: &Path, result: std::io::Result<T>) -> Result<T> {
+    match result {
+        Err(error) if os::is_sharing_error(&error) => Err(error)
+            .with_context(|| format!("close the game first: {} is in use", path.display())),
+        result => result.with_context(|| format!("accessing {}", path.display())),
+    }
+}
+
+/// Recognize aliases of the same existing file before moving user data.
+pub(crate) fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    let Some(first) = os::file_identity(a)? else {
+        return Ok(false);
+    };
+    Ok(os::file_identity(b)?.is_some_and(|second| first == second))
+}
+
+/// Check all path components before any injection writes run.
+pub(crate) fn verify_write(root: &Path, relative: &Path) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            anyhow::bail!("invalid injection path: {}", relative.display());
+        };
+        os::verify_component(&path, name)?;
+        path.push(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => anyhow::ensure!(
+                !os::is_link(&meta),
+                "refusing to write through a game link: {}",
+                path.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    write_result(&path, os::verify_access(&path, false))
+}
+
+pub(crate) fn available_nvidia_vram(library: &libloading::Library, uuid: &str) -> Option<u64> {
+    use std::ffi::{c_char, c_void, CString};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Memory {
+        total: u64,
+        free: u64,
+        used: u64,
+    }
+
+    let uuid = CString::new(uuid).ok()?;
+    // The system driver's NVML functions and layout remain valid while the
+    // Library lives. NVML uses a reference count for each init/shutdown pair.
+    unsafe {
+        let init = library
+            .get::<unsafe extern "C" fn() -> i32>(b"nvmlInit_v2")
+            .ok()?;
+        let shutdown = library
+            .get::<unsafe extern "C" fn() -> i32>(b"nvmlShutdown")
+            .ok()?;
+        let find = library
+            .get::<unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> i32>(
+                b"nvmlDeviceGetHandleByUUID",
+            )
+            .ok()?;
+        let memory = library
+            .get::<unsafe extern "C" fn(*mut c_void, *mut Memory) -> i32>(
+                b"nvmlDeviceGetMemoryInfo",
+            )
+            .ok()?;
+        if init() != 0 {
+            return None;
+        }
+        let mut handle = std::ptr::null_mut();
+        let mut info = Memory::default();
+        let result = (find(uuid.as_ptr(), &mut handle) == 0 && memory(handle, &mut info) == 0)
+            .then_some(info.free);
+        // A shutdown failure cannot improve a failed sensor read.
+        let _ = shutdown();
+        result
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn shown_paths_drop_the_verbatim_prefix() {
+        assert_eq!(strip_verbatim(r"\\?\C:\games\Sample"), r"C:\games\Sample");
+        assert_eq!(
+            strip_verbatim(r"\\?\UNC\server\share\Sample"),
+            r"\\server\share\Sample"
+        );
+        // Device paths and plain paths stay as they are.
+        assert_eq!(
+            strip_verbatim(r"\\?\Volume{1234}\games"),
+            r"\\?\Volume{1234}\games"
+        );
+        assert_eq!(strip_verbatim("/home/user/games"), "/home/user/games");
+        #[cfg(windows)]
+        assert_eq!(
+            shown_path(Path::new(r"\\?\C:\games\Sample")),
+            r"C:\games\Sample"
+        );
+    }
+
+    pub(crate) struct TestDir(pub PathBuf);
+
+    impl TestDir {
+        pub(crate) fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "rpgmrt-platform-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            if let Err(error) = fs::remove_dir_all(&self.0) {
+                eprintln!("could not remove platform test fixture: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn game_executable_is_absent_in_an_empty_directory_and_skips_helpers() {
+        let dir = TestDir::new();
+        assert_eq!(find_exe(&dir.0), None);
+        fs::write(dir.0.join("notification_helper.exe"), b"MZ").unwrap();
+        assert_eq!(find_exe(&dir.0), None);
+        fs::write(dir.0.join("Launcher.exe"), b"MZ").unwrap();
+        fs::write(dir.0.join("Game.EXE"), b"MZ").unwrap();
+        assert_eq!(find_exe(&dir.0).as_deref(), Some("Game.EXE"));
+    }
+
+    #[test]
+    fn tree_copy_never_preserves_hardlinks() {
+        let dir = TestDir::new();
+        let source = dir.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("first"), "original").unwrap();
+        fs::hard_link(source.join("first"), source.join("second")).unwrap();
+        let copy = dir.0.join("copy");
+        copy_tree(&source, &copy).unwrap();
+        fs::write(copy.join("first"), "changed").unwrap();
+        assert_eq!(fs::read(copy.join("second")).unwrap(), b"original");
+        assert_eq!(fs::read(source.join("first")).unwrap(), b"original");
+    }
+}

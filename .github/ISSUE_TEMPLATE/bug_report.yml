@@ -1,0 +1,87 @@
+name: Bug report
+description: Something in RPGMrt doesn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not paste game text or copyrighted content**
+        (dialogue, names, screenshots of game scenes, game files). Describe the
+        problem in your own words, or reproduce it with a small synthetic game.
+        Security problems go to the private report form instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: RPGMrt version
+      description: The output of `rpgmrt --version`, or the version in the status bar.
+      placeholder: "1.0.0+abc1234"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - Linux (Steam Deck)
+        - Windows 11
+        - Windows 10
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os-details
+    attributes:
+      label: OS details
+      description: Distribution and version, desktop (Wayland or X11), Proton version if relevant.
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      description: The output of `rpgmrt hardware` is enough, or "none / CPU only".
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Game engine
+      options:
+        - RPG Maker MZ
+        - RPG Maker MV
+        - Not game-specific
+        - Other / not detected
+    validations:
+      required: true
+  - type: input
+    id: translator
+    attributes:
+      label: Translator
+      description: Self Host model, or the kind of Local/External service (for example "Ollama" or "OpenAI-compatible gateway"). Never include API keys.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: activity
+    attributes:
+      label: Activity log
+      description: |
+        Open **Activity**, filter to the relevant events and use **Copy**, or run
+        `rpgmrt activity --show last`. **Remove any game text before pasting.**
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed all game text and copyrighted content from this report.
+          required: true

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Shut the guest down cleanly (falls back to QEMU quit after a timeout).
+source "$(dirname "$0")/lib.sh"
+stop_vm "${1:-180}"

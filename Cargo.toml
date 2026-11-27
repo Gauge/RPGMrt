@@ -1,0 +1,68 @@
+[package]
+name = "rpgmrt"
+version = "1.0.0"
+edition = "2021"
+default-run = "rpgmrt"
+description = "Translate RPG Maker MV/MZ games with a language model into a playable translated copy, without modifying the original"
+license = "MIT"
+repository = "https://github.com/Gauge/RPGMrt"
+homepage = "https://github.com/Gauge/RPGMrt"
+readme = "README.md"
+
+[dependencies]
+boa_ast = "0.22"
+boa_interner = "0.22"
+boa_parser = "0.22"
+libloading = "0.8"
+ash = "0.38"
+anyhow = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu", "default_fonts", "persistence", "x11", "wayland"] }
+egui = "0.31"
+aho-corasick = "1"
+regex = "1"
+getrandom = "0.3"
+fancy-regex = "0.14"
+serde = { version = "1", features = ["derive"] }
+# eframe's app.ron, to check the saved window before eframe reads it.
+ron = "0.8"
+# preserve_order: data files must keep the editor's key order, not alphabetical.
+# arbitrary_precision: serde_json's default float parser is NOT correctly
+# rounded — it read 1850.1818181818182 as the next double up. Data files are
+# rewritten whole, so an inexact parse silently corrupts numbers (MapInfos
+# scroll positions drifted by 1 ULP in a real game). This feature keeps the
+# original literal and re-emits it verbatim.
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+# The language matrix shares one Chinese model, with variant checks from OpenCC.
+lingua = { version = "1.8", default-features = false, features = [
+    "chinese", "english", "french", "german", "indonesian", "japanese",
+    "korean", "portuguese", "russian", "spanish", "thai", "vietnamese",
+] }
+ferrous-opencc = "0.4"
+unicode-script = "0.5"
+ureq = { version = "3.5.1", default-features = false, features = ["json", "rustls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+libc = "0.2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Direct3D 12 for the wgpu renderer; it also runs on WARP without a GPU driver.
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+sha2 = "0.10"
+
+[profile.release]
+lto = true

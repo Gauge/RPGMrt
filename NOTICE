@@ -1,0 +1,48 @@
+RPGMrt
+Copyright (c) the RPGMrt contributors.
+Licensed under the MIT License; see LICENSE.
+
+This product bundles or derives from third-party material. A summary:
+
+Fonts (SIL Open Font License 1.1)
+  The fonts in assets/fonts/ are installed into translated working copies so
+  the target language can be drawn. Each is a subset of an OFL font:
+    RPGMrtCJK      derived from Noto Sans CJK JP, (c) 2014-2021 Adobe,
+                   with Reserved Font Name 'Source'
+    RPGMrtLatin    derived from Noto Sans, (c) 2022 The Noto Project Authors
+    RPGMrtThai     derived from Noto Sans Thai, (c) 2022 The Noto Project Authors
+    RPGMrtArabic   derived from Noto Sans Arabic, (c) 2022 The Noto Project Authors
+    RPGMrtHebrew   derived from Noto Sans Hebrew, (c) 2024 The Noto Project Authors
+    RPGMrtSymbols  derived from Adwaita Mono, (c) 2015-2026 Renzhi Li
+  The full notices and the licence text are in assets/fonts/OFL.txt.
+
+App icon glyphs (SIL Open Font License 1.1)
+  The あ and A in the RPGMrt icon (assets/rpgmrt.svg, assets/rpgmrt.ico,
+  assets/icons/ and the window icon) are outlines converted from
+  Noto Sans CJK JP Black, (c) 2014-2021 Adobe, with Reserved Font Name
+  'Source'. The rest of the icon artwork is covered by LICENSE.
+
+Unicode data (Unicode License v3)
+  Text segmentation, normalization, script and line-break properties come
+  from Rust crates that embed data from the Unicode Character Database
+  (for example the icu_* crates, unicode-normalization and unicode-script).
+  Copyright (c) 1991-2025 Unicode, Inc.
+
+Rust crates
+  The program is built from the Rust crates listed in Cargo.lock, each under
+  its own licence (mostly MIT and/or Apache-2.0). Fonts compiled in by egui
+  (Hack, Ubuntu-Light, Noto Emoji, emoji-icon-font) carry their own licences.
+
+THIRD-PARTY-LICENSES
+  Every release archive includes a THIRD-PARTY-LICENSES file with the full
+  list for that platform: each crate linked into the program with its version,
+  SPDX licence, repository and licence text, plus the fonts and icon notices
+  above. tools/release.sh generates it per target from the locked
+  dependencies (see docs/releasing.md), so it always matches the build it
+  ships with. It is not kept in the source tree, because a checked-in copy
+  would drift from Cargo.lock.
+
+Models and runtimes downloaded at run time
+  Managed models and the llama.cpp server are not part of this repository or
+  the release archives. They are downloaded from pinned addresses when the
+  user chooses them; each catalogue entry records the model's licence.

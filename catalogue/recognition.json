@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "hunyuan-hy-mt2-1-8b",
+      "architecture": "hunyuan-dense",
+      "names": ["1.8B"],
+      "name_markers": ["hy-mt2", "hunyuan-mt"],
+      "parameters": 1791080448,
+      "tokenizer": {"model": "gpt2", "tokens": 120818, "sha256": "752f23ac48673afa4895f298fc1bc87325ac1de1072faa8ddff1a641107621bb"},
+      "read_from": "Hy-MT2-1.8B-Q4_K_M.gguf (the catalogue file)"
+    },
+    {
+      "id": "index-translate-2b",
+      "architecture": "qwen35",
+      "names": ["2b"],
+      "name_markers": ["index-translate"],
+      "parameters": 1942653248,
+      "tokenizer": {"model": "gpt2", "tokens": 248320, "sha256": "b7f4906b5bf6a845baf3f41fdcdcd70f0f2f234eb702aabb830ce1536604e5d6"},
+      "read_from": "Index-Translate-2B.Q4_K_M.gguf (the catalogue file)"
+    },
+    {
+      "id": "qwen3-8-27b",
+      "architecture": "qwen35",
+      "names": ["Qwen3.8-27B"],
+      "parameters": 27320697856,
+      "tokenizer": {"model": "gpt2", "tokens": 248320, "sha256": "b7f4906b5bf6a845baf3f41fdcdcd70f0f2f234eb702aabb830ce1536604e5d6"},
+      "read_from": "Qwen3.8-27B-UD-IQ4_XS.gguf (same upload as the catalogue IQ3_XXS file, another quantization)"
+    },
+    {
+      "id": "index-translate-9b",
+      "architecture": "qwen35",
+      "names": ["9b"],
+      "name_markers": ["index-translate"],
+      "parameters": 9197093888,
+      "tokenizer": {"model": "gpt2", "tokens": 248320, "sha256": "b7f4906b5bf6a845baf3f41fdcdcd70f0f2f234eb702aabb830ce1536604e5d6"},
+      "read_from": "Index-Translate-9B.Q4_K_M.gguf (the catalogue file)"
+    },
+    {
+      "id": "gemma-4-12b",
+      "architecture": "gemma4",
+      "names": ["Gemma-4-12B-It"],
+      "parameters": 11907350576,
+      "tokenizer": {"model": "gemma4", "tokens": 262144, "sha256": "a5a6b2886a2d1ccb33ba3c5ba62b32066be33c29c1d67fea478891721883e808"},
+      "read_from": "gemma-4-12b-it-Q4_K_M.gguf (the catalogue file)"
+    }
+  ]
+}

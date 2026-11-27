@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Start the VM. Host-only by default: no internet, SSH on 127.0.0.1:$SSH_PORT,
+# VNC on 127.0.0.1:59xx, and the fake LLM at http://10.0.2.100:8080 in the
+# guest (forwarded to $FAKE_LLM_HOST). --internet allows outbound access
+# (activation, the licence page check); nothing else needs it.
+# --second-disk attaches a blank 8 GB virtio disk ($VM_DIR/disk2.qcow2,
+# created on first use, removed by reset-to-clean) for the data folder
+# move across volumes (checklist item 3b).
+source "$(dirname "$0")/lib.sh"
+mode=hostonly
+extra=()
+for arg in "$@"; do
+    case $arg in
+        --internet) mode=internet ;;
+        --second-disk)
+            [[ -e $DISK2 ]] || qemu-img create -q -f qcow2 "$DISK2" 8G
+            extra+=(-drive if=none,id=d1,file="$DISK2",format=qcow2,cache=writeback
+                -device virtio-blk-pci,drive=d1) ;;
+        *) die "unknown option: $arg" ;;
+    esac
+done
+[[ -e $DISK ]] || die "no VM at $VM_DIR (run create)"
+vm_running && die "the VM is already running (pid $(cat "$PIDFILE"))"
+start_qemu "$mode" "${extra[@]}"
+wait_ssh 600
+note "running ($mode); ssh port $SSH_PORT, VNC 127.0.0.1:$((5900 + VNC_DISPLAY))"

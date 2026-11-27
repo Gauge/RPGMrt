@@ -1,0 +1,427 @@
+use super::theme::{self, TOUCH};
+use super::*;
+
+pub(super) fn dot(ui: &mut egui::Ui, colour: egui::Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.6, colour);
+    resp
+}
+
+pub(super) use crate::activity::format_count;
+
+pub(super) fn available(
+    ui: &mut egui::Ui,
+    reason: Option<&str>,
+    widget: impl egui::Widget,
+) -> egui::Response {
+    explain_disabled(ui.add_enabled(reason.is_none(), widget), reason)
+}
+
+pub(super) fn available_ui<R>(
+    ui: &mut egui::Ui,
+    reason: Option<&str>,
+    draw: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let response = ui.add_enabled_ui(reason.is_none(), draw);
+    egui::InnerResponse::new(response.inner, explain_disabled(response.response, reason))
+}
+
+fn explain_disabled(response: egui::Response, reason: Option<&str>) -> egui::Response {
+    let Some(reason) = reason else {
+        return response;
+    };
+    assert!(
+        !reason.trim().is_empty(),
+        "a disabled control needs a reason"
+    );
+    #[cfg(all(debug_assertions, not(test)))]
+    if super::screenshots::show_disabled_tooltip(&response, reason) {
+        return response;
+    }
+    explain_control(response, reason)
+}
+
+pub(super) fn explain_control(response: egui::Response, explanation: &str) -> egui::Response {
+    if !response.ctx.input(|input| input.any_touches()) {
+        return if response.enabled() {
+            response.on_hover_text(explanation)
+        } else {
+            response.on_disabled_hover_text(explanation)
+        };
+    }
+    // egui's long_touched() requires a clickable response. Disabled widgets
+    // never receive it, so use the same press duration and drag threshold.
+    let (delay, distance) = response.ctx.options(|opts| {
+        let input = &opts.input_options;
+        (input.max_click_duration, input.max_click_dist)
+    });
+    let held = response.ctx.input(|input| {
+        let pointer = &input.pointer;
+        let origin = pointer.press_origin()?;
+        let position = pointer.interact_pos()?;
+        let start = pointer.press_start_time()?;
+        (pointer.primary_down()
+            && response.rect.contains(origin)
+            && response.rect.contains(position)
+            && origin.distance(position) <= distance)
+            .then_some((input.time - start, position))
+    });
+    if let Some((held, _)) =
+        held.filter(|(_, position)| response.ctx.layer_id_at(*position) == Some(response.layer_id))
+    {
+        if held >= delay {
+            response.show_tooltip_text(explanation);
+        } else {
+            response
+                .ctx
+                .request_repaint_after_secs((delay - held) as f32);
+        }
+    }
+    response
+}
+
+pub(super) fn dim(s: &str) -> egui::RichText {
+    egui::RichText::new(s.to_string()).weak().size(12.0)
+}
+
+pub(super) fn mono(s: &str) -> egui::RichText {
+    egui::RichText::new(s.to_string()).monospace().size(12.0)
+}
+
+/// Seconds as `MM:SS`, and `H:MM:SS` once they run past an hour — an hour-long
+/// run must not read as "72 minutes".
+pub(super) fn clock_secs(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+/// The tested languages are offered directly. The same picker accepts a
+/// custom name, with a visible warning when it is outside the tested set.
+pub(super) fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut String, auto: bool) {
+    let key = crate::lang::canonical_lang_key(value);
+    let is_auto = auto && (value.is_empty() || value.eq_ignore_ascii_case("auto"));
+    let supported = crate::runtime::TESTED_LANGUAGES.contains(&key.as_str());
+    let select = if is_auto {
+        "Auto".into()
+    } else if supported {
+        display_language(&key)
+    } else if value.is_empty() {
+        "Choose…".into()
+    } else {
+        format!("{value} ⚠")
+    };
+    let state_id = ui.make_persistent_id(("language_other", id));
+    let result = egui::ComboBox::from_id_salt(id)
+        .selected_text(select)
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            if auto {
+                ui.selectable_value(value, "auto".to_owned(), "Auto");
+            }
+            for &language in crate::runtime::TESTED_LANGUAGES {
+                if ui
+                    .selectable_label(key == language, display_language(language))
+                    .clicked()
+                {
+                    *value = display_language(language);
+                }
+            }
+            ui.separator();
+            let mut custom: String = ui.data_mut(|d| d.get_temp(state_id).unwrap_or_default());
+            let editor = entry_field(ui, &mut custom, "Other language…", 150.0);
+            if editor.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !custom.trim().is_empty()
+            {
+                *value = std::mem::take(&mut custom).trim().to_owned();
+                ui.memory_mut(|memory| memory.close_popup());
+            }
+            ui.data_mut(|d| d.insert_temp(state_id, custom));
+        });
+    if !supported && !is_auto && !value.is_empty() {
+        result
+            .response
+            .on_hover_text("This language is outside the tested set.");
+    }
+}
+
+pub(super) fn display_language(name: &str) -> String {
+    name.split(['-', ' '])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(chars)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The rows the model menu offers: the names this endpoint serves, each carrying what
+/// a probe measured about it, in the order they read best.
+///
+/// Two things it deliberately does:
+///
+/// * Sorts. A server returns models in whatever order they were loaded, which makes
+///   the same list look different every time it is asked, and a list that moves
+///   cannot be scanned for a name.
+/// * Keeps the configured name even when the endpoint does not list it, marked as
+///   such. Dropping it would leave the menu displaying a model nobody chose while the
+///   config still named another; and a server that resolves a name its own list omits
+///   is a real setup, not a mistake for the menu to erase.
+pub(super) fn model_menu(
+    current: &str,
+    served: &[String],
+    verdicts: &[(String, Option<bool>)],
+) -> Vec<(String, String)> {
+    let mark = |n: &str| match verdicts.iter().find(|(m, _)| m == n).map(|(_, t)| *t) {
+        Some(Some(true)) => Some("thinks before answering"),
+        Some(Some(false)) => Some("answers directly"),
+        _ => None,
+    };
+    let mut names: Vec<&String> = served.iter().collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    let mut rows: Vec<(String, String)> = names
+        .into_iter()
+        .map(|n| match mark(n) {
+            Some(v) => (n.clone(), format!("{n} · {v}")),
+            None => (n.clone(), n.clone()),
+        })
+        .collect();
+    let cur = current.trim();
+    if !cur.is_empty() && !served.iter().any(|m| m == cur) {
+        rows.push((
+            cur.to_string(),
+            format!("{cur} · not listed by this endpoint"),
+        ));
+    }
+    rows
+}
+
+/// What the Model row says when the endpoint does not offer the configured name.
+///
+/// The two cases fail differently and must not read the same. The shipped default is
+/// not a person's choice, so [`provider::resolve_model`] names a model the endpoint
+/// does serve and logs it; a name somebody typed is sent verbatim, because some
+/// servers accept names their own list omits, and the server's answer is the only
+/// judge of that.
+pub(super) fn unlisted_model_note(typed: &str, at: &str) -> String {
+    if typed == config::DEFAULT_MODEL {
+        format!(
+            "{typed} is not among what {at} serves — a run will name one it does serve, and \
+             say so in the log"
+        )
+    } else {
+        format!(
+            "{typed} is not among what {at} serves — a run sends this name exactly as written, \
+             and the server will answer it or refuse it"
+        )
+    }
+}
+
+/// The model picker, fed by the endpoint rather than by a guess at popular names.
+/// Like [`language_combo`] it keeps a typed field beside the menu: a menu can only
+/// hold what somebody managed to list, so an endpoint that answers no `/v1/models`,
+/// or a model loaded after the list was read, must still be pickable.
+pub(super) fn model_combo(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    filter: &mut String,
+    rows: &[(String, String)],
+) -> bool {
+    let chosen = if value.trim().is_empty() {
+        "pick a model…".to_string()
+    } else {
+        value.clone()
+    };
+    let before = value.clone();
+    egui::ComboBox::from_id_salt("model")
+        .selected_text(chosen)
+        .width(300.0)
+        .show_ui(ui, |ui| {
+            if rows.is_empty() {
+                ui.label(dim("nothing listed yet — use List models, or type a name"));
+                return;
+            }
+            // Measured reason for the filter box: the Ollama box this tool is used
+            // against serves a hundred and six models, and a menu that has to be
+            // scrolled is a menu that cannot be read. The count is shown rather than
+            // left out, so a short list is never mistaken for the whole one.
+            if rows.len() > 12 {
+                ui.add(
+                    egui::TextEdit::singleline(filter)
+                        .desired_width(260.0)
+                        .hint_text(format!("filter {} models…", format_count(rows.len()))),
+                );
+            }
+            let q = filter.trim().to_lowercase();
+            let shown: Vec<&(String, String)> = rows
+                .iter()
+                .filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q))
+                .collect();
+            if shown.is_empty() {
+                ui.label(dim(&format!(
+                    "no model here contains “{}” — clear the box to see all {}",
+                    filter.trim(),
+                    format_count(rows.len())
+                )));
+            }
+            for (pick, label) in shown {
+                ui.selectable_value(value, pick.clone(), label.as_str());
+            }
+        });
+    let picked = *value != before;
+    if picked {
+        filter.clear();
+    }
+    let typed = entry_field(ui, value, "Other model…", 140.0).lost_focus();
+    picked || typed
+}
+
+pub(super) fn entry_field(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .desired_width(width)
+            .min_size(egui::vec2(0.0, TOUCH))
+            .hint_text(hint),
+    )
+}
+
+pub(super) fn avatar(ui: &mut egui::Ui, title: &str, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let colors = [
+        egui::Color32::from_rgb(45, 65, 115),
+        egui::Color32::from_rgb(79, 57, 125),
+        egui::Color32::from_rgb(127, 66, 88),
+        egui::Color32::from_rgb(115, 72, 36),
+        theme::SELECTED,
+    ];
+    let color = title.bytes().fold(0usize, |sum, byte| {
+        sum.wrapping_mul(31).wrapping_add(usize::from(byte))
+    }) % colors.len();
+    ui.painter().rect_filled(rect, 7, colors[color]);
+    let initials: String = title
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(1)
+        .collect();
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        initials,
+        egui::FontId::proportional(size * 0.40),
+        theme::INK,
+    );
+    response
+}
+
+pub(super) fn title_text(
+    original: &str,
+    translated: Option<&str>,
+    size: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut append = |text: &str, color| {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                color,
+                font_id: egui::FontId::proportional(size),
+                ..Default::default()
+            },
+        )
+    };
+    if let Some(title) = translated {
+        append(title, theme::INK);
+        append(" | ", theme::MUTED);
+        append(original, theme::MUTED);
+    } else {
+        append(original, theme::INK);
+    }
+    job
+}
+
+pub(super) fn popup_menu(
+    ui: &mut egui::Ui,
+    button: egui::Button<'_>,
+    preview: bool,
+    width: f32,
+    draw: impl FnOnce(&mut egui::Ui),
+) {
+    let button = ui.add(button.min_size(egui::vec2(TOUCH, TOUCH)));
+    let id = button.id.with("popup");
+    if button.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(id));
+    }
+    if preview {
+        ui.memory_mut(|memory| memory.open_popup(id));
+    }
+    // A right-edge trigger needs room for the popup to open to its left.
+    // Only its anchor moves. The hit area stays on the trigger itself.
+    let mut anchor = button;
+    let screen = ui.ctx().screen_rect();
+    anchor.rect.min.x = anchor.rect.left().min(screen.right() - width - 12.0);
+    anchor.rect.max.x = anchor.rect.min.x + width;
+    egui::popup::popup_below_widget(
+        ui,
+        id,
+        &anchor,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        draw,
+    );
+}
+
+pub(super) fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
+    let text =
+        ui.painter()
+            .layout_no_wrap(label.into(), egui::FontId::proportional(14.0), theme::INK);
+    let (rect, mut response) = ui.allocate_exact_size(
+        egui::vec2(44.0 + text.size().x, TOUCH),
+        egui::Sense::click(),
+    );
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label)
+    });
+    let indicator = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - 10.0),
+        egui::vec2(36.0, 20.0),
+    );
+    let fill = if *value { theme::ACCENT } else { theme::BORDER };
+    let knob = if *value {
+        theme::BACKGROUND
+    } else {
+        theme::MUTED
+    };
+    let x = if *value {
+        indicator.right() - 10.0
+    } else {
+        indicator.left() + 10.0
+    };
+    ui.painter().rect_filled(indicator, 10, fill);
+    ui.painter()
+        .circle_filled(egui::pos2(x, indicator.center().y), 7.0, knob);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 44.0, rect.center().y - text.size().y / 2.0),
+        text,
+        theme::INK,
+    );
+    response
+}

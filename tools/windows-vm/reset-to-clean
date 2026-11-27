@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Stop the VM and return disk, UEFI variables and TPM state to 'clean'.
+source "$(dirname "$0")/lib.sh"
+[[ -d $CLEAN_DIR ]] || die "no 'clean' snapshot state in $VM_DIR"
+stop_vm 120
+qemu-img snapshot -a clean "$DISK"
+cp "$CLEAN_DIR/OVMF_VARS.qcow2" "$VARS"
+rm -f -- "$DISK2"
+rm -rf -- "$TPM_DIR"; cp -a "$CLEAN_DIR/tpm" "$TPM_DIR"
+note "reset to 'clean'"

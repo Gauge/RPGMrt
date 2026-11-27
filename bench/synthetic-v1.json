@@ -1,0 +1,2761 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "ja-01",
+      "source_language": "Japanese",
+      "category": "show_text",
+      "text": "Ω-7\n霧が峡谷を覆う前に、北の橋を渡ろう。",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "ja-02",
+      "source_language": "Japanese",
+      "category": "show_text",
+      "text": "灯台守\n鐘が二度鳴ったら、明かりを消してくれ。"
+    },
+    {
+      "id": "ja-03",
+      "source_language": "Japanese",
+      "category": "dialogue",
+      "text": "眠っている番人を起こさないで。"
+    },
+    {
+      "id": "ja-04",
+      "source_language": "Japanese",
+      "category": "dialogue",
+      "text": "今夜の星は井戸の底からでも見えるよ。"
+    },
+    {
+      "id": "ja-05",
+      "source_language": "Japanese",
+      "category": "menu",
+      "text": "持ち物"
+    },
+    {
+      "id": "ja-06",
+      "source_language": "Japanese",
+      "category": "menu",
+      "text": "装備"
+    },
+    {
+      "id": "ja-07",
+      "source_language": "Japanese",
+      "category": "menu",
+      "text": "地図を開く"
+    },
+    {
+      "id": "ja-08",
+      "source_language": "Japanese",
+      "category": "menu",
+      "text": "旅の記録"
+    },
+    {
+      "id": "ja-09",
+      "source_language": "Japanese",
+      "category": "item_name",
+      "text": "霧縫い針"
+    },
+    {
+      "id": "ja-10",
+      "source_language": "Japanese",
+      "category": "item_description",
+      "text": "破れた帆をひと晩で縫い直せる銀の針。"
+    },
+    {
+      "id": "ja-11",
+      "source_language": "Japanese",
+      "category": "skill_name",
+      "text": "残響の盾"
+    },
+    {
+      "id": "ja-12",
+      "source_language": "Japanese",
+      "category": "skill_description",
+      "text": "次の一撃を受けると三歩先まで音が響く。"
+    },
+    {
+      "id": "ja-13",
+      "source_language": "Japanese",
+      "category": "item_name",
+      "text": "井戸灯"
+    },
+    {
+      "id": "ja-14",
+      "source_language": "Japanese",
+      "category": "item_description",
+      "text": "水の中でも夜明けまで燃える小さなランプ。"
+    },
+    {
+      "id": "ja-15",
+      "source_language": "Japanese",
+      "category": "system",
+      "text": "%1は%2を倉庫に預けた。"
+    },
+    {
+      "id": "ja-16",
+      "source_language": "Japanese",
+      "category": "system",
+      "text": "%1の地図に%2が書き加えられた。"
+    },
+    {
+      "id": "ja-17",
+      "source_language": "Japanese",
+      "category": "system",
+      "text": "今は旅の記録を保存できない。"
+    },
+    {
+      "id": "ja-18",
+      "source_language": "Japanese",
+      "category": "system",
+      "text": "扉を開くには二つの合図が必要だ。"
+    },
+    {
+      "id": "ja-19",
+      "source_language": "Japanese",
+      "category": "battle_log",
+      "text": "%1は%2の攻撃を見切った。"
+    },
+    {
+      "id": "ja-20",
+      "source_language": "Japanese",
+      "category": "battle_log",
+      "text": "砂の獣が後列に飛びかかった！"
+    },
+    {
+      "id": "ja-21",
+      "source_language": "Japanese",
+      "category": "battle_log",
+      "text": "%1は%2をかばった。"
+    },
+    {
+      "id": "ja-22",
+      "source_language": "Japanese",
+      "category": "battle_log",
+      "text": "%1は次の攻撃に備えて身構えた。"
+    },
+    {
+      "id": "ja-23",
+      "source_language": "Japanese",
+      "category": "choice",
+      "text": "壊れた橋を調べる"
+    },
+    {
+      "id": "ja-24",
+      "source_language": "Japanese",
+      "category": "choice",
+      "text": "灯台へ戻る"
+    },
+    {
+      "id": "ja-25",
+      "source_language": "Japanese",
+      "category": "choice",
+      "text": "夜明けまで待つ"
+    },
+    {
+      "id": "ja-26",
+      "source_language": "Japanese",
+      "category": "choice",
+      "text": "先に番人へ知らせる"
+    },
+    {
+      "id": "ja-27",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "霧の市場へようこそ、\\N[3]。"
+    },
+    {
+      "id": "ja-28",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "井戸まであと\\V[12]歩だ。"
+    },
+    {
+      "id": "ja-29",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "\\I[64]は古い通行証と交換できる。"
+    },
+    {
+      "id": "ja-30",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "荷物を降ろせ！\\!橋が崩れる！"
+    },
+    {
+      "id": "ja-31",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "\\C[6]青い印\\C[0]の先へ進む。"
+    },
+    {
+      "id": "ja-32",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{火の見張り\\}\\FS[22]"
+    },
+    {
+      "id": "ja-33",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "ロープを握れ\\.合図が聞こえるまで\\|離すな。"
+    },
+    {
+      "id": "ja-34",
+      "source_language": "Japanese",
+      "category": "control_codes",
+      "text": "Ω-7は\\N[3]に\\I[64]を渡し、\\V[12]枚の切符を受け取った。",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "zh-hans-01",
+      "source_language": "Chinese (Simplified)",
+      "category": "show_text",
+      "text": "Ω-7\n趁雾还没盖住峡谷，我们从北桥过去。",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "zh-hans-02",
+      "source_language": "Chinese (Simplified)",
+      "category": "show_text",
+      "text": "守灯人\n钟敲两下，就把灯灭掉。"
+    },
+    {
+      "id": "zh-hans-03",
+      "source_language": "Chinese (Simplified)",
+      "category": "dialogue",
+      "text": "别吵醒打瞌睡的守卫。"
+    },
+    {
+      "id": "zh-hans-04",
+      "source_language": "Chinese (Simplified)",
+      "category": "dialogue",
+      "text": "今晚连在井底也看得见星星。"
+    },
+    {
+      "id": "zh-hans-05",
+      "source_language": "Chinese (Simplified)",
+      "category": "menu",
+      "text": "行囊"
+    },
+    {
+      "id": "zh-hans-06",
+      "source_language": "Chinese (Simplified)",
+      "category": "menu",
+      "text": "更换装备"
+    },
+    {
+      "id": "zh-hans-07",
+      "source_language": "Chinese (Simplified)",
+      "category": "menu",
+      "text": "打开地图"
+    },
+    {
+      "id": "zh-hans-08",
+      "source_language": "Chinese (Simplified)",
+      "category": "menu",
+      "text": "旅行日志"
+    },
+    {
+      "id": "zh-hans-09",
+      "source_language": "Chinese (Simplified)",
+      "category": "item_name",
+      "text": "缝雾针"
+    },
+    {
+      "id": "zh-hans-10",
+      "source_language": "Chinese (Simplified)",
+      "category": "item_description",
+      "text": "一根能在一夜之间缝好破帆的银针。"
+    },
+    {
+      "id": "zh-hans-11",
+      "source_language": "Chinese (Simplified)",
+      "category": "skill_name",
+      "text": "回声盾"
+    },
+    {
+      "id": "zh-hans-12",
+      "source_language": "Chinese (Simplified)",
+      "category": "skill_description",
+      "text": "挡住下一击时，声响能传到三步之外。"
+    },
+    {
+      "id": "zh-hans-13",
+      "source_language": "Chinese (Simplified)",
+      "category": "item_name",
+      "text": "井底灯"
+    },
+    {
+      "id": "zh-hans-14",
+      "source_language": "Chinese (Simplified)",
+      "category": "item_description",
+      "text": "一盏在水下也能烧到天亮的小灯。"
+    },
+    {
+      "id": "zh-hans-15",
+      "source_language": "Chinese (Simplified)",
+      "category": "system",
+      "text": "%1把%2寄存在仓库里了。"
+    },
+    {
+      "id": "zh-hans-16",
+      "source_language": "Chinese (Simplified)",
+      "category": "system",
+      "text": "%1的地图上添了%2。"
+    },
+    {
+      "id": "zh-hans-17",
+      "source_language": "Chinese (Simplified)",
+      "category": "system",
+      "text": "现在无法保存旅行日志。"
+    },
+    {
+      "id": "zh-hans-18",
+      "source_language": "Chinese (Simplified)",
+      "category": "system",
+      "text": "这扇门需要两道信号才会打开。"
+    },
+    {
+      "id": "zh-hans-19",
+      "source_language": "Chinese (Simplified)",
+      "category": "battle_log",
+      "text": "%1看穿了%2的招式。"
+    },
+    {
+      "id": "zh-hans-20",
+      "source_language": "Chinese (Simplified)",
+      "category": "battle_log",
+      "text": "沙兽扑向了后排！"
+    },
+    {
+      "id": "zh-hans-21",
+      "source_language": "Chinese (Simplified)",
+      "category": "battle_log",
+      "text": "%1挡在%2身前。"
+    },
+    {
+      "id": "zh-hans-22",
+      "source_language": "Chinese (Simplified)",
+      "category": "battle_log",
+      "text": "%1稳住脚步，准备迎接下一击。"
+    },
+    {
+      "id": "zh-hans-23",
+      "source_language": "Chinese (Simplified)",
+      "category": "choice",
+      "text": "查看断桥"
+    },
+    {
+      "id": "zh-hans-24",
+      "source_language": "Chinese (Simplified)",
+      "category": "choice",
+      "text": "返回灯塔"
+    },
+    {
+      "id": "zh-hans-25",
+      "source_language": "Chinese (Simplified)",
+      "category": "choice",
+      "text": "等到天亮"
+    },
+    {
+      "id": "zh-hans-26",
+      "source_language": "Chinese (Simplified)",
+      "category": "choice",
+      "text": "先通知守卫"
+    },
+    {
+      "id": "zh-hans-27",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "\\N[3]，欢迎来到雾市。"
+    },
+    {
+      "id": "zh-hans-28",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "离水井还有\\V[12]步。"
+    },
+    {
+      "id": "zh-hans-29",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "可以用\\I[64]换一张旧通行证。"
+    },
+    {
+      "id": "zh-hans-30",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "放下行李！\\!桥要塌了！"
+    },
+    {
+      "id": "zh-hans-31",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "走过\\C[6]蓝色标记\\C[0]再停。"
+    },
+    {
+      "id": "zh-hans-32",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{灯塔岗哨\\}\\FS[22]"
+    },
+    {
+      "id": "zh-hans-33",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "抓紧绳子\\.听到信号之前\\|别松手。"
+    },
+    {
+      "id": "zh-hans-34",
+      "source_language": "Chinese (Simplified)",
+      "category": "control_codes",
+      "text": "Ω-7把\\I[64]交给\\N[3]，接过了\\V[12]张票。",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "zh-hant-01",
+      "source_language": "Chinese (Traditional)",
+      "category": "show_text",
+      "text": "Ω-7\n霧還沒淹過峽谷，我們先從北橋走吧。",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "zh-hant-02",
+      "source_language": "Chinese (Traditional)",
+      "category": "show_text",
+      "text": "守燈人\n聽見鐘敲兩下，就把燈熄了。"
+    },
+    {
+      "id": "zh-hant-03",
+      "source_language": "Chinese (Traditional)",
+      "category": "dialogue",
+      "text": "別驚醒正在打盹的守衛。"
+    },
+    {
+      "id": "zh-hant-04",
+      "source_language": "Chinese (Traditional)",
+      "category": "dialogue",
+      "text": "今晚在井底也望得見星星。"
+    },
+    {
+      "id": "zh-hant-05",
+      "source_language": "Chinese (Traditional)",
+      "category": "menu",
+      "text": "行囊"
+    },
+    {
+      "id": "zh-hant-06",
+      "source_language": "Chinese (Traditional)",
+      "category": "menu",
+      "text": "更換裝備"
+    },
+    {
+      "id": "zh-hant-07",
+      "source_language": "Chinese (Traditional)",
+      "category": "menu",
+      "text": "開啟地圖"
+    },
+    {
+      "id": "zh-hant-08",
+      "source_language": "Chinese (Traditional)",
+      "category": "menu",
+      "text": "旅行日誌"
+    },
+    {
+      "id": "zh-hant-09",
+      "source_language": "Chinese (Traditional)",
+      "category": "item_name",
+      "text": "縫霧針"
+    },
+    {
+      "id": "zh-hant-10",
+      "source_language": "Chinese (Traditional)",
+      "category": "item_description",
+      "text": "一根能夠連夜補好破帆的銀針。"
+    },
+    {
+      "id": "zh-hant-11",
+      "source_language": "Chinese (Traditional)",
+      "category": "skill_name",
+      "text": "迴聲盾"
+    },
+    {
+      "id": "zh-hant-12",
+      "source_language": "Chinese (Traditional)",
+      "category": "skill_description",
+      "text": "擋下下一擊時，聲響會傳到三步外。"
+    },
+    {
+      "id": "zh-hant-13",
+      "source_language": "Chinese (Traditional)",
+      "category": "item_name",
+      "text": "井底燈"
+    },
+    {
+      "id": "zh-hant-14",
+      "source_language": "Chinese (Traditional)",
+      "category": "item_description",
+      "text": "一盞在水中也能燃到天亮的小燈。"
+    },
+    {
+      "id": "zh-hant-15",
+      "source_language": "Chinese (Traditional)",
+      "category": "system",
+      "text": "%1把%2寄放在倉庫裡。"
+    },
+    {
+      "id": "zh-hant-16",
+      "source_language": "Chinese (Traditional)",
+      "category": "system",
+      "text": "%1的地圖上新添了%2。"
+    },
+    {
+      "id": "zh-hant-17",
+      "source_language": "Chinese (Traditional)",
+      "category": "system",
+      "text": "目前無法儲存旅行日誌。"
+    },
+    {
+      "id": "zh-hant-18",
+      "source_language": "Chinese (Traditional)",
+      "category": "system",
+      "text": "這扇門收到兩次訊號才會開啟。"
+    },
+    {
+      "id": "zh-hant-19",
+      "source_language": "Chinese (Traditional)",
+      "category": "battle_log",
+      "text": "%1看穿了%2的招式。"
+    },
+    {
+      "id": "zh-hant-20",
+      "source_language": "Chinese (Traditional)",
+      "category": "battle_log",
+      "text": "沙獸朝後排撲了過去！"
+    },
+    {
+      "id": "zh-hant-21",
+      "source_language": "Chinese (Traditional)",
+      "category": "battle_log",
+      "text": "%1挺身掩護%2。"
+    },
+    {
+      "id": "zh-hant-22",
+      "source_language": "Chinese (Traditional)",
+      "category": "battle_log",
+      "text": "%1站穩腳步，準備迎接下一擊。"
+    },
+    {
+      "id": "zh-hant-23",
+      "source_language": "Chinese (Traditional)",
+      "category": "choice",
+      "text": "查看斷橋"
+    },
+    {
+      "id": "zh-hant-24",
+      "source_language": "Chinese (Traditional)",
+      "category": "choice",
+      "text": "返回燈塔"
+    },
+    {
+      "id": "zh-hant-25",
+      "source_language": "Chinese (Traditional)",
+      "category": "choice",
+      "text": "等到天亮"
+    },
+    {
+      "id": "zh-hant-26",
+      "source_language": "Chinese (Traditional)",
+      "category": "choice",
+      "text": "先讓守衛知道"
+    },
+    {
+      "id": "zh-hant-27",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "\\N[3]，歡迎光臨霧市。"
+    },
+    {
+      "id": "zh-hant-28",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "離水井還有\\V[12]步。"
+    },
+    {
+      "id": "zh-hant-29",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "可以拿\\I[64]換一張舊通行證。"
+    },
+    {
+      "id": "zh-hant-30",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "放下行李！\\!橋快塌了！"
+    },
+    {
+      "id": "zh-hant-31",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "經過\\C[6]藍色標記\\C[0]再停下。"
+    },
+    {
+      "id": "zh-hant-32",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{燈塔崗哨\\}\\FS[22]"
+    },
+    {
+      "id": "zh-hant-33",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "抓牢繩子\\.在聽見訊號前\\|別鬆手。"
+    },
+    {
+      "id": "zh-hant-34",
+      "source_language": "Chinese (Traditional)",
+      "category": "control_codes",
+      "text": "Ω-7把\\I[64]交給\\N[3]，接過了\\V[12]張票。",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "ko-01",
+      "source_language": "Korean",
+      "category": "show_text",
+      "text": "Ω-7\n안개가 골짜기를 덮기 전에 북쪽 다리를 건너자.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "ko-02",
+      "source_language": "Korean",
+      "category": "show_text",
+      "text": "등대지기\n종이 두 번 울리면 불을 꺼 줘."
+    },
+    {
+      "id": "ko-03",
+      "source_language": "Korean",
+      "category": "dialogue",
+      "text": "졸고 있는 경비병을 깨우지 마."
+    },
+    {
+      "id": "ko-04",
+      "source_language": "Korean",
+      "category": "dialogue",
+      "text": "오늘 밤은 우물 밑에서도 별이 보여."
+    },
+    {
+      "id": "ko-05",
+      "source_language": "Korean",
+      "category": "menu",
+      "text": "소지품"
+    },
+    {
+      "id": "ko-06",
+      "source_language": "Korean",
+      "category": "menu",
+      "text": "장비 교체"
+    },
+    {
+      "id": "ko-07",
+      "source_language": "Korean",
+      "category": "menu",
+      "text": "지도 열기"
+    },
+    {
+      "id": "ko-08",
+      "source_language": "Korean",
+      "category": "menu",
+      "text": "여행 일지"
+    },
+    {
+      "id": "ko-09",
+      "source_language": "Korean",
+      "category": "item_name",
+      "text": "안개바늘"
+    },
+    {
+      "id": "ko-10",
+      "source_language": "Korean",
+      "category": "item_description",
+      "text": "찢어진 돛을 하룻밤 만에 꿰매는 은바늘."
+    },
+    {
+      "id": "ko-11",
+      "source_language": "Korean",
+      "category": "skill_name",
+      "text": "메아리 방패"
+    },
+    {
+      "id": "ko-12",
+      "source_language": "Korean",
+      "category": "skill_description",
+      "text": "다음 공격을 막을 때 소리가 세 걸음 밖까지 퍼진다."
+    },
+    {
+      "id": "ko-13",
+      "source_language": "Korean",
+      "category": "item_name",
+      "text": "우물 등불"
+    },
+    {
+      "id": "ko-14",
+      "source_language": "Korean",
+      "category": "item_description",
+      "text": "물속에서도 새벽까지 타는 작은 등잔."
+    },
+    {
+      "id": "ko-15",
+      "source_language": "Korean",
+      "category": "system",
+      "text": "%1 님이 %2 물품을 창고에 맡겼습니다."
+    },
+    {
+      "id": "ko-16",
+      "source_language": "Korean",
+      "category": "system",
+      "text": "%1 님의 지도에 %2 표시가 추가되었습니다."
+    },
+    {
+      "id": "ko-17",
+      "source_language": "Korean",
+      "category": "system",
+      "text": "지금은 여행 일지를 저장할 수 없습니다."
+    },
+    {
+      "id": "ko-18",
+      "source_language": "Korean",
+      "category": "system",
+      "text": "이 문을 열려면 신호가 두 번 필요합니다."
+    },
+    {
+      "id": "ko-19",
+      "source_language": "Korean",
+      "category": "battle_log",
+      "text": "%1 님은 %2 님의 공격을 간파했습니다."
+    },
+    {
+      "id": "ko-20",
+      "source_language": "Korean",
+      "category": "battle_log",
+      "text": "모래 짐승이 후열로 달려들었다!"
+    },
+    {
+      "id": "ko-21",
+      "source_language": "Korean",
+      "category": "battle_log",
+      "text": "%1 님이 %2 님을 감쌌습니다."
+    },
+    {
+      "id": "ko-22",
+      "source_language": "Korean",
+      "category": "battle_log",
+      "text": "%1 님이 다음 공격에 대비해 자세를 잡았습니다."
+    },
+    {
+      "id": "ko-23",
+      "source_language": "Korean",
+      "category": "choice",
+      "text": "부서진 다리를 살펴본다"
+    },
+    {
+      "id": "ko-24",
+      "source_language": "Korean",
+      "category": "choice",
+      "text": "등대로 돌아간다"
+    },
+    {
+      "id": "ko-25",
+      "source_language": "Korean",
+      "category": "choice",
+      "text": "날이 밝을 때까지 기다린다"
+    },
+    {
+      "id": "ko-26",
+      "source_language": "Korean",
+      "category": "choice",
+      "text": "경비병에게 먼저 알린다"
+    },
+    {
+      "id": "ko-27",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "\\N[3] 님, 안개 시장에 오신 걸 환영합니다."
+    },
+    {
+      "id": "ko-28",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "우물까지 \\V[12]걸음 남았습니다."
+    },
+    {
+      "id": "ko-29",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "\\I[64] 아이템을 오래된 통행증과 바꿀 수 있습니다."
+    },
+    {
+      "id": "ko-30",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "짐을 내려놔!\\! 다리가 무너진다!"
+    },
+    {
+      "id": "ko-31",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "\\C[6]파란 표식\\C[0]을 지나서 멈춰."
+    },
+    {
+      "id": "ko-32",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{등대 초소\\}\\FS[22]"
+    },
+    {
+      "id": "ko-33",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "밧줄을 잡아\\. 신호가 들릴 때까지\\| 놓지 마."
+    },
+    {
+      "id": "ko-34",
+      "source_language": "Korean",
+      "category": "control_codes",
+      "text": "Ω-7는 \\N[3] 님에게 \\I[64] 아이템을 건네고 표 \\V[12]장을 받았다.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "en-01",
+      "source_language": "English",
+      "category": "show_text",
+      "text": "Ω-7\nLet's cross the north bridge before the fog fills the ravine.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "en-02",
+      "source_language": "English",
+      "category": "show_text",
+      "text": "Keeper\nWhen the bell rings twice, put out the lamp."
+    },
+    {
+      "id": "en-03",
+      "source_language": "English",
+      "category": "dialogue",
+      "text": "Don't wake the guard who's nodding off."
+    },
+    {
+      "id": "en-04",
+      "source_language": "English",
+      "category": "dialogue",
+      "text": "Tonight you can see stars even from the bottom of the well."
+    },
+    {
+      "id": "en-05",
+      "source_language": "English",
+      "category": "menu",
+      "text": "Inventory"
+    },
+    {
+      "id": "en-06",
+      "source_language": "English",
+      "category": "menu",
+      "text": "Change equipment"
+    },
+    {
+      "id": "en-07",
+      "source_language": "English",
+      "category": "menu",
+      "text": "Open map"
+    },
+    {
+      "id": "en-08",
+      "source_language": "English",
+      "category": "menu",
+      "text": "Travel journal"
+    },
+    {
+      "id": "en-09",
+      "source_language": "English",
+      "category": "item_name",
+      "text": "Fogstitch Needle"
+    },
+    {
+      "id": "en-10",
+      "source_language": "English",
+      "category": "item_description",
+      "text": "A silver needle that can mend a torn sail overnight."
+    },
+    {
+      "id": "en-11",
+      "source_language": "English",
+      "category": "skill_name",
+      "text": "Echo Shield"
+    },
+    {
+      "id": "en-12",
+      "source_language": "English",
+      "category": "skill_description",
+      "text": "The next blow it stops sends an echo three paces away."
+    },
+    {
+      "id": "en-13",
+      "source_language": "English",
+      "category": "item_name",
+      "text": "Well Lamp"
+    },
+    {
+      "id": "en-14",
+      "source_language": "English",
+      "category": "item_description",
+      "text": "A little lamp that burns underwater until dawn."
+    },
+    {
+      "id": "en-15",
+      "source_language": "English",
+      "category": "system",
+      "text": "%1 stored %2 in the warehouse."
+    },
+    {
+      "id": "en-16",
+      "source_language": "English",
+      "category": "system",
+      "text": "%1's map has been marked with %2."
+    },
+    {
+      "id": "en-17",
+      "source_language": "English",
+      "category": "system",
+      "text": "You can't save the travel journal right now."
+    },
+    {
+      "id": "en-18",
+      "source_language": "English",
+      "category": "system",
+      "text": "The door needs two signals to open."
+    },
+    {
+      "id": "en-19",
+      "source_language": "English",
+      "category": "battle_log",
+      "text": "%1 saw through %2's attack."
+    },
+    {
+      "id": "en-20",
+      "source_language": "English",
+      "category": "battle_log",
+      "text": "The sand beast lunged at the rear line!"
+    },
+    {
+      "id": "en-21",
+      "source_language": "English",
+      "category": "battle_log",
+      "text": "%1 shielded %2 from the blow."
+    },
+    {
+      "id": "en-22",
+      "source_language": "English",
+      "category": "battle_log",
+      "text": "%1 braced for the next strike."
+    },
+    {
+      "id": "en-23",
+      "source_language": "English",
+      "category": "choice",
+      "text": "Inspect the broken bridge"
+    },
+    {
+      "id": "en-24",
+      "source_language": "English",
+      "category": "choice",
+      "text": "Return to the lighthouse"
+    },
+    {
+      "id": "en-25",
+      "source_language": "English",
+      "category": "choice",
+      "text": "Wait until dawn"
+    },
+    {
+      "id": "en-26",
+      "source_language": "English",
+      "category": "choice",
+      "text": "Warn the guard first"
+    },
+    {
+      "id": "en-27",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "Welcome to the mist market, \\N[3]."
+    },
+    {
+      "id": "en-28",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "There are \\V[12] steps left to the well."
+    },
+    {
+      "id": "en-29",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "You can trade \\I[64] for an old pass."
+    },
+    {
+      "id": "en-30",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "Drop your pack!\\! The bridge is coming down!"
+    },
+    {
+      "id": "en-31",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "Walk past the \\C[6]blue mark\\C[0] and then stop."
+    },
+    {
+      "id": "en-32",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Lighthouse Watch\\}\\FS[22]"
+    },
+    {
+      "id": "en-33",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "Grip the rope\\. until you hear the signal\\| and don't let go."
+    },
+    {
+      "id": "en-34",
+      "source_language": "English",
+      "category": "control_codes",
+      "text": "Ω-7 gave \\N[3] \\I[64] in exchange for \\V[12] tickets.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "es-01",
+      "source_language": "Spanish",
+      "category": "show_text",
+      "text": "Ω-7\nCrucemos el puente del norte antes de que la niebla llene el barranco.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "es-02",
+      "source_language": "Spanish",
+      "category": "show_text",
+      "text": "Farero\nCuando suene dos veces la campana, apaga la lámpara."
+    },
+    {
+      "id": "es-03",
+      "source_language": "Spanish",
+      "category": "dialogue",
+      "text": "No despiertes al guardia que está cabeceando."
+    },
+    {
+      "id": "es-04",
+      "source_language": "Spanish",
+      "category": "dialogue",
+      "text": "Esta noche se ven las estrellas hasta desde el fondo del pozo."
+    },
+    {
+      "id": "es-05",
+      "source_language": "Spanish",
+      "category": "menu",
+      "text": "Inventario"
+    },
+    {
+      "id": "es-06",
+      "source_language": "Spanish",
+      "category": "menu",
+      "text": "Cambiar equipo"
+    },
+    {
+      "id": "es-07",
+      "source_language": "Spanish",
+      "category": "menu",
+      "text": "Abrir mapa"
+    },
+    {
+      "id": "es-08",
+      "source_language": "Spanish",
+      "category": "menu",
+      "text": "Diario de viaje"
+    },
+    {
+      "id": "es-09",
+      "source_language": "Spanish",
+      "category": "item_name",
+      "text": "Aguja cosebrumas"
+    },
+    {
+      "id": "es-10",
+      "source_language": "Spanish",
+      "category": "item_description",
+      "text": "Una aguja de plata capaz de remendar una vela en una sola noche."
+    },
+    {
+      "id": "es-11",
+      "source_language": "Spanish",
+      "category": "skill_name",
+      "text": "Escudo del eco"
+    },
+    {
+      "id": "es-12",
+      "source_language": "Spanish",
+      "category": "skill_description",
+      "text": "El próximo golpe que detenga resonará a tres pasos de distancia."
+    },
+    {
+      "id": "es-13",
+      "source_language": "Spanish",
+      "category": "item_name",
+      "text": "Lámpara de pozo"
+    },
+    {
+      "id": "es-14",
+      "source_language": "Spanish",
+      "category": "item_description",
+      "text": "Una lamparita que arde bajo el agua hasta el amanecer."
+    },
+    {
+      "id": "es-15",
+      "source_language": "Spanish",
+      "category": "system",
+      "text": "%1 dejó %2 en el almacén."
+    },
+    {
+      "id": "es-16",
+      "source_language": "Spanish",
+      "category": "system",
+      "text": "Se ha marcado %2 en el mapa de %1."
+    },
+    {
+      "id": "es-17",
+      "source_language": "Spanish",
+      "category": "system",
+      "text": "Ahora no puedes guardar el diario de viaje."
+    },
+    {
+      "id": "es-18",
+      "source_language": "Spanish",
+      "category": "system",
+      "text": "Hacen falta dos señales para abrir la puerta."
+    },
+    {
+      "id": "es-19",
+      "source_language": "Spanish",
+      "category": "battle_log",
+      "text": "%1 adivinó por dónde atacaría %2."
+    },
+    {
+      "id": "es-20",
+      "source_language": "Spanish",
+      "category": "battle_log",
+      "text": "¡La bestia de arena se abalanzó sobre la retaguardia!"
+    },
+    {
+      "id": "es-21",
+      "source_language": "Spanish",
+      "category": "battle_log",
+      "text": "%1 se interpuso para proteger a %2."
+    },
+    {
+      "id": "es-22",
+      "source_language": "Spanish",
+      "category": "battle_log",
+      "text": "%1 se preparó para el siguiente golpe."
+    },
+    {
+      "id": "es-23",
+      "source_language": "Spanish",
+      "category": "choice",
+      "text": "Examinar el puente roto"
+    },
+    {
+      "id": "es-24",
+      "source_language": "Spanish",
+      "category": "choice",
+      "text": "Volver al faro"
+    },
+    {
+      "id": "es-25",
+      "source_language": "Spanish",
+      "category": "choice",
+      "text": "Esperar al amanecer"
+    },
+    {
+      "id": "es-26",
+      "source_language": "Spanish",
+      "category": "choice",
+      "text": "Avisar primero al guardia"
+    },
+    {
+      "id": "es-27",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "Te damos la bienvenida al mercado de la niebla, \\N[3]."
+    },
+    {
+      "id": "es-28",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "Quedan \\V[12] pasos hasta el pozo."
+    },
+    {
+      "id": "es-29",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "Puedes cambiar \\I[64] por un pase antiguo."
+    },
+    {
+      "id": "es-30",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "¡Suelta la mochila!\\! ¡El puente se viene abajo!"
+    },
+    {
+      "id": "es-31",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "Pasa de largo la \\C[6]marca azul\\C[0] y luego detente."
+    },
+    {
+      "id": "es-32",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Vigía del faro\\}\\FS[22]"
+    },
+    {
+      "id": "es-33",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "Agarra la cuerda\\. hasta oír la señal\\| sin soltarla."
+    },
+    {
+      "id": "es-34",
+      "source_language": "Spanish",
+      "category": "control_codes",
+      "text": "Ω-7 le dio \\I[64] a \\N[3] a cambio de \\V[12] billetes.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "pt-br-01",
+      "source_language": "Português (Brasil)",
+      "category": "show_text",
+      "text": "Ω-7\nVamos atravessar a ponte do norte antes que a neblina cubra o desfiladeiro.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "pt-br-02",
+      "source_language": "Português (Brasil)",
+      "category": "show_text",
+      "text": "Faroleiro\nQuando o sino tocar duas vezes, apague a lamparina."
+    },
+    {
+      "id": "pt-br-03",
+      "source_language": "Português (Brasil)",
+      "category": "dialogue",
+      "text": "Não acorde o guarda que está cochilando."
+    },
+    {
+      "id": "pt-br-04",
+      "source_language": "Português (Brasil)",
+      "category": "dialogue",
+      "text": "Esta noite dá para ver as estrelas até do fundo do poço."
+    },
+    {
+      "id": "pt-br-05",
+      "source_language": "Português (Brasil)",
+      "category": "menu",
+      "text": "Inventário"
+    },
+    {
+      "id": "pt-br-06",
+      "source_language": "Português (Brasil)",
+      "category": "menu",
+      "text": "Trocar equipamento"
+    },
+    {
+      "id": "pt-br-07",
+      "source_language": "Português (Brasil)",
+      "category": "menu",
+      "text": "Abrir mapa"
+    },
+    {
+      "id": "pt-br-08",
+      "source_language": "Português (Brasil)",
+      "category": "menu",
+      "text": "Diário de viagem"
+    },
+    {
+      "id": "pt-br-09",
+      "source_language": "Português (Brasil)",
+      "category": "item_name",
+      "text": "Agulha costura-névoa"
+    },
+    {
+      "id": "pt-br-10",
+      "source_language": "Português (Brasil)",
+      "category": "item_description",
+      "text": "Uma agulha de prata que remenda uma vela rasgada em uma noite."
+    },
+    {
+      "id": "pt-br-11",
+      "source_language": "Português (Brasil)",
+      "category": "skill_name",
+      "text": "Escudo do eco"
+    },
+    {
+      "id": "pt-br-12",
+      "source_language": "Português (Brasil)",
+      "category": "skill_description",
+      "text": "O próximo golpe que ele aparar vai ecoar a três passos dali."
+    },
+    {
+      "id": "pt-br-13",
+      "source_language": "Português (Brasil)",
+      "category": "item_name",
+      "text": "Lamparina de poço"
+    },
+    {
+      "id": "pt-br-14",
+      "source_language": "Português (Brasil)",
+      "category": "item_description",
+      "text": "Uma lamparina que arde debaixo d’água até de manhã."
+    },
+    {
+      "id": "pt-br-15",
+      "source_language": "Português (Brasil)",
+      "category": "system",
+      "text": "%1 deixou %2 no depósito."
+    },
+    {
+      "id": "pt-br-16",
+      "source_language": "Português (Brasil)",
+      "category": "system",
+      "text": "%2 foi assinalado no mapa de %1."
+    },
+    {
+      "id": "pt-br-17",
+      "source_language": "Português (Brasil)",
+      "category": "system",
+      "text": "Não dá para salvar o diário de viagem agora."
+    },
+    {
+      "id": "pt-br-18",
+      "source_language": "Português (Brasil)",
+      "category": "system",
+      "text": "São necessários dois sinais para abrir a porta."
+    },
+    {
+      "id": "pt-br-19",
+      "source_language": "Português (Brasil)",
+      "category": "battle_log",
+      "text": "%1 previu o ataque de %2."
+    },
+    {
+      "id": "pt-br-20",
+      "source_language": "Português (Brasil)",
+      "category": "battle_log",
+      "text": "A fera de areia avançou contra a retaguarda!"
+    },
+    {
+      "id": "pt-br-21",
+      "source_language": "Português (Brasil)",
+      "category": "battle_log",
+      "text": "%1 se pôs à frente de %2 para proteger do golpe."
+    },
+    {
+      "id": "pt-br-22",
+      "source_language": "Português (Brasil)",
+      "category": "battle_log",
+      "text": "%1 se preparou para o próximo golpe."
+    },
+    {
+      "id": "pt-br-23",
+      "source_language": "Português (Brasil)",
+      "category": "choice",
+      "text": "Examinar a ponte quebrada"
+    },
+    {
+      "id": "pt-br-24",
+      "source_language": "Português (Brasil)",
+      "category": "choice",
+      "text": "Voltar ao farol"
+    },
+    {
+      "id": "pt-br-25",
+      "source_language": "Português (Brasil)",
+      "category": "choice",
+      "text": "Esperar até amanhecer"
+    },
+    {
+      "id": "pt-br-26",
+      "source_language": "Português (Brasil)",
+      "category": "choice",
+      "text": "Avisar o guarda primeiro"
+    },
+    {
+      "id": "pt-br-27",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Boas-vindas ao mercado da névoa, \\N[3]."
+    },
+    {
+      "id": "pt-br-28",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Faltam \\V[12] passos até o poço."
+    },
+    {
+      "id": "pt-br-29",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Você pode trocar \\I[64] por um passe antigo."
+    },
+    {
+      "id": "pt-br-30",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Solte a mochila!\\! A ponte está caindo!"
+    },
+    {
+      "id": "pt-br-31",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Passe pela \\C[6]marca azul\\C[0] e pare logo depois."
+    },
+    {
+      "id": "pt-br-32",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Vigília do farol\\}\\FS[22]"
+    },
+    {
+      "id": "pt-br-33",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Segure a corda\\. até ouvir o sinal\\| sem largar."
+    },
+    {
+      "id": "pt-br-34",
+      "source_language": "Português (Brasil)",
+      "category": "control_codes",
+      "text": "Ω-7 deu \\I[64] a \\N[3] em troca de \\V[12] bilhetes.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "fr-01",
+      "source_language": "French",
+      "category": "show_text",
+      "text": "Ω-7\nTraversons le pont du nord avant que la brume envahisse le ravin.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "fr-02",
+      "source_language": "French",
+      "category": "show_text",
+      "text": "Gardien du phare\nQuand la cloche sonnera deux fois, éteins la lampe."
+    },
+    {
+      "id": "fr-03",
+      "source_language": "French",
+      "category": "dialogue",
+      "text": "Ne réveille pas le garde qui somnole."
+    },
+    {
+      "id": "fr-04",
+      "source_language": "French",
+      "category": "dialogue",
+      "text": "Ce soir, on voit les étoiles même du fond du puits."
+    },
+    {
+      "id": "fr-05",
+      "source_language": "French",
+      "category": "menu",
+      "text": "Inventaire"
+    },
+    {
+      "id": "fr-06",
+      "source_language": "French",
+      "category": "menu",
+      "text": "Changer d’équipement"
+    },
+    {
+      "id": "fr-07",
+      "source_language": "French",
+      "category": "menu",
+      "text": "Ouvrir la carte"
+    },
+    {
+      "id": "fr-08",
+      "source_language": "French",
+      "category": "menu",
+      "text": "Carnet de voyage"
+    },
+    {
+      "id": "fr-09",
+      "source_language": "French",
+      "category": "item_name",
+      "text": "Aiguille coud-brume"
+    },
+    {
+      "id": "fr-10",
+      "source_language": "French",
+      "category": "item_description",
+      "text": "Une aiguille d’argent qui rapièce une voile déchirée en une nuit."
+    },
+    {
+      "id": "fr-11",
+      "source_language": "French",
+      "category": "skill_name",
+      "text": "Bouclier d’écho"
+    },
+    {
+      "id": "fr-12",
+      "source_language": "French",
+      "category": "skill_description",
+      "text": "Le prochain coup qu’il arrêtera résonnera à trois pas."
+    },
+    {
+      "id": "fr-13",
+      "source_language": "French",
+      "category": "item_name",
+      "text": "Lampe de puits"
+    },
+    {
+      "id": "fr-14",
+      "source_language": "French",
+      "category": "item_description",
+      "text": "Une petite lampe qui brûle sous l’eau jusqu’à l’aube."
+    },
+    {
+      "id": "fr-15",
+      "source_language": "French",
+      "category": "system",
+      "text": "%1 a déposé %2 à l’entrepôt."
+    },
+    {
+      "id": "fr-16",
+      "source_language": "French",
+      "category": "system",
+      "text": "%2 figure désormais sur la carte de %1."
+    },
+    {
+      "id": "fr-17",
+      "source_language": "French",
+      "category": "system",
+      "text": "Impossible d’enregistrer le carnet de voyage pour le moment."
+    },
+    {
+      "id": "fr-18",
+      "source_language": "French",
+      "category": "system",
+      "text": "La porte ne s’ouvre qu’après deux signaux."
+    },
+    {
+      "id": "fr-19",
+      "source_language": "French",
+      "category": "battle_log",
+      "text": "%1 a deviné l’attaque de %2."
+    },
+    {
+      "id": "fr-20",
+      "source_language": "French",
+      "category": "battle_log",
+      "text": "La bête de sable a bondi sur l’arrière-garde !"
+    },
+    {
+      "id": "fr-21",
+      "source_language": "French",
+      "category": "battle_log",
+      "text": "%1 s’est interposé pour protéger %2."
+    },
+    {
+      "id": "fr-22",
+      "source_language": "French",
+      "category": "battle_log",
+      "text": "%1 s’est préparé à encaisser le prochain coup."
+    },
+    {
+      "id": "fr-23",
+      "source_language": "French",
+      "category": "choice",
+      "text": "Inspecter le pont brisé"
+    },
+    {
+      "id": "fr-24",
+      "source_language": "French",
+      "category": "choice",
+      "text": "Retourner au phare"
+    },
+    {
+      "id": "fr-25",
+      "source_language": "French",
+      "category": "choice",
+      "text": "Attendre l’aube"
+    },
+    {
+      "id": "fr-26",
+      "source_language": "French",
+      "category": "choice",
+      "text": "Prévenir le garde d’abord"
+    },
+    {
+      "id": "fr-27",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Bienvenue au marché des brumes, \\N[3]."
+    },
+    {
+      "id": "fr-28",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Il reste \\V[12] pas jusqu’au puits."
+    },
+    {
+      "id": "fr-29",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Tu peux échanger \\I[64] contre un vieux laissez-passer."
+    },
+    {
+      "id": "fr-30",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Lâche ton sac !\\! Le pont s’effondre !"
+    },
+    {
+      "id": "fr-31",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Dépasse le \\C[6]repère bleu\\C[0], puis arrête-toi."
+    },
+    {
+      "id": "fr-32",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Veille du phare\\}\\FS[22]"
+    },
+    {
+      "id": "fr-33",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Serre la corde\\. jusqu’au signal\\| sans la lâcher."
+    },
+    {
+      "id": "fr-34",
+      "source_language": "French",
+      "category": "control_codes",
+      "text": "Ω-7 a donné \\I[64] à \\N[3] en échange de \\V[12] billets.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "de-01",
+      "source_language": "German",
+      "category": "show_text",
+      "text": "Ω-7\nGehen wir über die Nordbrücke, bevor der Nebel die Schlucht füllt.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "de-02",
+      "source_language": "German",
+      "category": "show_text",
+      "text": "Leuchtturmwärter\nLösch die Lampe, sobald die Glocke zweimal läutet."
+    },
+    {
+      "id": "de-03",
+      "source_language": "German",
+      "category": "dialogue",
+      "text": "Weck die dösende Wache nicht."
+    },
+    {
+      "id": "de-04",
+      "source_language": "German",
+      "category": "dialogue",
+      "text": "Heute Nacht sieht man die Sterne sogar vom Grund des Brunnens aus."
+    },
+    {
+      "id": "de-05",
+      "source_language": "German",
+      "category": "menu",
+      "text": "Inventar"
+    },
+    {
+      "id": "de-06",
+      "source_language": "German",
+      "category": "menu",
+      "text": "Ausrüstung wechseln"
+    },
+    {
+      "id": "de-07",
+      "source_language": "German",
+      "category": "menu",
+      "text": "Karte öffnen"
+    },
+    {
+      "id": "de-08",
+      "source_language": "German",
+      "category": "menu",
+      "text": "Reisetagebuch"
+    },
+    {
+      "id": "de-09",
+      "source_language": "German",
+      "category": "item_name",
+      "text": "Nebelstichnadel"
+    },
+    {
+      "id": "de-10",
+      "source_language": "German",
+      "category": "item_description",
+      "text": "Eine silberne Nadel, die über Nacht ein zerrissenes Segel flickt."
+    },
+    {
+      "id": "de-11",
+      "source_language": "German",
+      "category": "skill_name",
+      "text": "Echoschild"
+    },
+    {
+      "id": "de-12",
+      "source_language": "German",
+      "category": "skill_description",
+      "text": "Der nächste Treffer, den er abwehrt, hallt noch drei Schritte weit."
+    },
+    {
+      "id": "de-13",
+      "source_language": "German",
+      "category": "item_name",
+      "text": "Brunnenlampe"
+    },
+    {
+      "id": "de-14",
+      "source_language": "German",
+      "category": "item_description",
+      "text": "Eine kleine Lampe, die unter Wasser bis zum Morgen brennt."
+    },
+    {
+      "id": "de-15",
+      "source_language": "German",
+      "category": "system",
+      "text": "%1 hat %2 im Lager abgegeben."
+    },
+    {
+      "id": "de-16",
+      "source_language": "German",
+      "category": "system",
+      "text": "Auf der Karte von %1 wurde %2 eingezeichnet."
+    },
+    {
+      "id": "de-17",
+      "source_language": "German",
+      "category": "system",
+      "text": "Das Reisetagebuch kann gerade nicht gespeichert werden."
+    },
+    {
+      "id": "de-18",
+      "source_language": "German",
+      "category": "system",
+      "text": "Diese Tür geht erst nach zwei Signalen auf."
+    },
+    {
+      "id": "de-19",
+      "source_language": "German",
+      "category": "battle_log",
+      "text": "%1 durchschaute den Angriff von %2."
+    },
+    {
+      "id": "de-20",
+      "source_language": "German",
+      "category": "battle_log",
+      "text": "Die Sandbestie sprang in die hintere Reihe!"
+    },
+    {
+      "id": "de-21",
+      "source_language": "German",
+      "category": "battle_log",
+      "text": "%1 stellte sich schützend vor %2."
+    },
+    {
+      "id": "de-22",
+      "source_language": "German",
+      "category": "battle_log",
+      "text": "%1 machte sich für den nächsten Schlag bereit."
+    },
+    {
+      "id": "de-23",
+      "source_language": "German",
+      "category": "choice",
+      "text": "Kaputte Brücke untersuchen"
+    },
+    {
+      "id": "de-24",
+      "source_language": "German",
+      "category": "choice",
+      "text": "Zum Leuchtturm zurückkehren"
+    },
+    {
+      "id": "de-25",
+      "source_language": "German",
+      "category": "choice",
+      "text": "Bis zum Morgen warten"
+    },
+    {
+      "id": "de-26",
+      "source_language": "German",
+      "category": "choice",
+      "text": "Zuerst die Wache warnen"
+    },
+    {
+      "id": "de-27",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Willkommen auf dem Nebelmarkt, \\N[3]."
+    },
+    {
+      "id": "de-28",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Es sind noch \\V[12] Schritte bis zum Brunnen."
+    },
+    {
+      "id": "de-29",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Du kannst \\I[64] gegen einen alten Passierschein tauschen."
+    },
+    {
+      "id": "de-30",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Lass den Rucksack fallen!\\! Die Brücke stürzt ein!"
+    },
+    {
+      "id": "de-31",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Geh an der \\C[6]blauen Markierung\\C[0] vorbei und bleib dann stehen."
+    },
+    {
+      "id": "de-32",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Leuchtturmwache\\}\\FS[22]"
+    },
+    {
+      "id": "de-33",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Halt das Seil fest\\. bis du das Signal hörst\\| und lass es nicht los."
+    },
+    {
+      "id": "de-34",
+      "source_language": "German",
+      "category": "control_codes",
+      "text": "Ω-7 gab \\N[3] den Gegenstand \\I[64] und bekam dafür \\V[12] Karten.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "ru-01",
+      "source_language": "Russian",
+      "category": "show_text",
+      "text": "Ω-7\nДавай перейдём по северному мосту, пока туман не заполнил ущелье.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "ru-02",
+      "source_language": "Russian",
+      "category": "show_text",
+      "text": "Смотритель маяка\nУслышишь два удара колокола — гаси лампу."
+    },
+    {
+      "id": "ru-03",
+      "source_language": "Russian",
+      "category": "dialogue",
+      "text": "Не буди задремавшего стражника."
+    },
+    {
+      "id": "ru-04",
+      "source_language": "Russian",
+      "category": "dialogue",
+      "text": "Сегодня звёзды видны даже со дна колодца."
+    },
+    {
+      "id": "ru-05",
+      "source_language": "Russian",
+      "category": "menu",
+      "text": "Снаряжение"
+    },
+    {
+      "id": "ru-06",
+      "source_language": "Russian",
+      "category": "menu",
+      "text": "Сменить экипировку"
+    },
+    {
+      "id": "ru-07",
+      "source_language": "Russian",
+      "category": "menu",
+      "text": "Открыть карту"
+    },
+    {
+      "id": "ru-08",
+      "source_language": "Russian",
+      "category": "menu",
+      "text": "Путевой дневник"
+    },
+    {
+      "id": "ru-09",
+      "source_language": "Russian",
+      "category": "item_name",
+      "text": "Игла туманной строчки"
+    },
+    {
+      "id": "ru-10",
+      "source_language": "Russian",
+      "category": "item_description",
+      "text": "Серебряная игла, которой можно за ночь зашить рваный парус."
+    },
+    {
+      "id": "ru-11",
+      "source_language": "Russian",
+      "category": "skill_name",
+      "text": "Щит эха"
+    },
+    {
+      "id": "ru-12",
+      "source_language": "Russian",
+      "category": "skill_description",
+      "text": "Следующий отражённый удар отзовётся эхом в трёх шагах."
+    },
+    {
+      "id": "ru-13",
+      "source_language": "Russian",
+      "category": "item_name",
+      "text": "Колодезный фонарь"
+    },
+    {
+      "id": "ru-14",
+      "source_language": "Russian",
+      "category": "item_description",
+      "text": "Фонарик, который горит под водой до рассвета."
+    },
+    {
+      "id": "ru-15",
+      "source_language": "Russian",
+      "category": "system",
+      "text": "%1 сдаёт на хранение предмет %2."
+    },
+    {
+      "id": "ru-16",
+      "source_language": "Russian",
+      "category": "system",
+      "text": "На карте игрока %1 появилась метка %2."
+    },
+    {
+      "id": "ru-17",
+      "source_language": "Russian",
+      "category": "system",
+      "text": "Сейчас путевой дневник сохранить нельзя."
+    },
+    {
+      "id": "ru-18",
+      "source_language": "Russian",
+      "category": "system",
+      "text": "Дверь откроется только после двух сигналов."
+    },
+    {
+      "id": "ru-19",
+      "source_language": "Russian",
+      "category": "battle_log",
+      "text": "%1 предугадывает выпад противника %2."
+    },
+    {
+      "id": "ru-20",
+      "source_language": "Russian",
+      "category": "battle_log",
+      "text": "Песчаный зверь бросился к заднему ряду!"
+    },
+    {
+      "id": "ru-21",
+      "source_language": "Russian",
+      "category": "battle_log",
+      "text": "%1 прикрывает бойца %2."
+    },
+    {
+      "id": "ru-22",
+      "source_language": "Russian",
+      "category": "battle_log",
+      "text": "%1 готовится принять следующий удар."
+    },
+    {
+      "id": "ru-23",
+      "source_language": "Russian",
+      "category": "choice",
+      "text": "Осмотреть сломанный мост"
+    },
+    {
+      "id": "ru-24",
+      "source_language": "Russian",
+      "category": "choice",
+      "text": "Вернуться к маяку"
+    },
+    {
+      "id": "ru-25",
+      "source_language": "Russian",
+      "category": "choice",
+      "text": "Подождать рассвета"
+    },
+    {
+      "id": "ru-26",
+      "source_language": "Russian",
+      "category": "choice",
+      "text": "Сначала предупредить стражника"
+    },
+    {
+      "id": "ru-27",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "\\N[3], добро пожаловать на туманный рынок."
+    },
+    {
+      "id": "ru-28",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "До колодца осталось \\V[12] шагов."
+    },
+    {
+      "id": "ru-29",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "Предмет \\I[64] можно обменять на старый пропуск."
+    },
+    {
+      "id": "ru-30",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "Бросай рюкзак!\\! Мост рушится!"
+    },
+    {
+      "id": "ru-31",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "Пройди мимо \\C[6]синей метки\\C[0] и остановись."
+    },
+    {
+      "id": "ru-32",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Дозор маяка\\}\\FS[22]"
+    },
+    {
+      "id": "ru-33",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "Держи верёвку\\. пока не услышишь сигнал\\| не отпускай."
+    },
+    {
+      "id": "ru-34",
+      "source_language": "Russian",
+      "category": "control_codes",
+      "text": "Ω-7 отдаёт \\N[3] предмет \\I[64] в обмен на \\V[12] билетов.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "vi-01",
+      "source_language": "Vietnamese",
+      "category": "show_text",
+      "text": "Ω-7\nQua cầu phía bắc đi, trước khi sương phủ kín hẻm núi.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "vi-02",
+      "source_language": "Vietnamese",
+      "category": "show_text",
+      "text": "Người gác đèn\nChuông reo hai tiếng thì tắt đèn nhé."
+    },
+    {
+      "id": "vi-03",
+      "source_language": "Vietnamese",
+      "category": "dialogue",
+      "text": "Đừng đánh thức người lính gác đang gà gật."
+    },
+    {
+      "id": "vi-04",
+      "source_language": "Vietnamese",
+      "category": "dialogue",
+      "text": "Đêm nay đứng dưới đáy giếng cũng thấy sao."
+    },
+    {
+      "id": "vi-05",
+      "source_language": "Vietnamese",
+      "category": "menu",
+      "text": "Túi đồ"
+    },
+    {
+      "id": "vi-06",
+      "source_language": "Vietnamese",
+      "category": "menu",
+      "text": "Đổi trang bị"
+    },
+    {
+      "id": "vi-07",
+      "source_language": "Vietnamese",
+      "category": "menu",
+      "text": "Mở bản đồ"
+    },
+    {
+      "id": "vi-08",
+      "source_language": "Vietnamese",
+      "category": "menu",
+      "text": "Nhật ký hành trình"
+    },
+    {
+      "id": "vi-09",
+      "source_language": "Vietnamese",
+      "category": "item_name",
+      "text": "Kim khâu sương"
+    },
+    {
+      "id": "vi-10",
+      "source_language": "Vietnamese",
+      "category": "item_description",
+      "text": "Một cây kim bạc có thể vá cánh buồm rách chỉ trong một đêm."
+    },
+    {
+      "id": "vi-11",
+      "source_language": "Vietnamese",
+      "category": "skill_name",
+      "text": "Khiên vọng âm"
+    },
+    {
+      "id": "vi-12",
+      "source_language": "Vietnamese",
+      "category": "skill_description",
+      "text": "Đòn đánh tiếp theo mà khiên chặn được sẽ vang xa ba bước."
+    },
+    {
+      "id": "vi-13",
+      "source_language": "Vietnamese",
+      "category": "item_name",
+      "text": "Đèn đáy giếng"
+    },
+    {
+      "id": "vi-14",
+      "source_language": "Vietnamese",
+      "category": "item_description",
+      "text": "Chiếc đèn nhỏ cháy dưới nước đến tận bình minh."
+    },
+    {
+      "id": "vi-15",
+      "source_language": "Vietnamese",
+      "category": "system",
+      "text": "%1 đã gửi %2 vào kho."
+    },
+    {
+      "id": "vi-16",
+      "source_language": "Vietnamese",
+      "category": "system",
+      "text": "Bản đồ của %1 vừa được đánh dấu vị trí %2."
+    },
+    {
+      "id": "vi-17",
+      "source_language": "Vietnamese",
+      "category": "system",
+      "text": "Lúc này chưa thể lưu nhật ký hành trình."
+    },
+    {
+      "id": "vi-18",
+      "source_language": "Vietnamese",
+      "category": "system",
+      "text": "Cánh cửa chỉ mở sau khi nhận hai tín hiệu."
+    },
+    {
+      "id": "vi-19",
+      "source_language": "Vietnamese",
+      "category": "battle_log",
+      "text": "%1 đã đoán được đòn tấn công của %2."
+    },
+    {
+      "id": "vi-20",
+      "source_language": "Vietnamese",
+      "category": "battle_log",
+      "text": "Quái thú cát lao vào hàng sau!"
+    },
+    {
+      "id": "vi-21",
+      "source_language": "Vietnamese",
+      "category": "battle_log",
+      "text": "%1 lao ra đỡ đòn cho %2."
+    },
+    {
+      "id": "vi-22",
+      "source_language": "Vietnamese",
+      "category": "battle_log",
+      "text": "%1 thủ thế chờ đòn tiếp theo."
+    },
+    {
+      "id": "vi-23",
+      "source_language": "Vietnamese",
+      "category": "choice",
+      "text": "Kiểm tra cây cầu gãy"
+    },
+    {
+      "id": "vi-24",
+      "source_language": "Vietnamese",
+      "category": "choice",
+      "text": "Quay lại ngọn hải đăng"
+    },
+    {
+      "id": "vi-25",
+      "source_language": "Vietnamese",
+      "category": "choice",
+      "text": "Đợi đến bình minh"
+    },
+    {
+      "id": "vi-26",
+      "source_language": "Vietnamese",
+      "category": "choice",
+      "text": "Báo cho lính gác trước"
+    },
+    {
+      "id": "vi-27",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Chào mừng \\N[3] đến chợ sương mù."
+    },
+    {
+      "id": "vi-28",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Còn \\V[12] bước nữa là tới giếng."
+    },
+    {
+      "id": "vi-29",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Có thể đổi \\I[64] lấy một tấm thẻ thông hành cũ."
+    },
+    {
+      "id": "vi-30",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Bỏ ba lô xuống!\\! Cầu sắp sập rồi!"
+    },
+    {
+      "id": "vi-31",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Bước qua \\C[6]dấu màu xanh\\C[0] rồi dừng lại."
+    },
+    {
+      "id": "vi-32",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Ca gác hải đăng\\}\\FS[22]"
+    },
+    {
+      "id": "vi-33",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Nắm chắc dây\\. cho đến khi nghe tín hiệu\\| đừng buông tay."
+    },
+    {
+      "id": "vi-34",
+      "source_language": "Vietnamese",
+      "category": "control_codes",
+      "text": "Ω-7 đưa \\I[64] cho \\N[3] để đổi lấy \\V[12] tấm vé.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "id-01",
+      "source_language": "Indonesian",
+      "category": "show_text",
+      "text": "Ω-7\nAyo seberangi jembatan utara sebelum kabut memenuhi jurang.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "id-02",
+      "source_language": "Indonesian",
+      "category": "show_text",
+      "text": "Penjaga mercusuar\nKalau lonceng berbunyi dua kali, padamkan lampunya."
+    },
+    {
+      "id": "id-03",
+      "source_language": "Indonesian",
+      "category": "dialogue",
+      "text": "Jangan bangunkan penjaga yang sedang terkantuk."
+    },
+    {
+      "id": "id-04",
+      "source_language": "Indonesian",
+      "category": "dialogue",
+      "text": "Malam ini bintang terlihat bahkan dari dasar sumur."
+    },
+    {
+      "id": "id-05",
+      "source_language": "Indonesian",
+      "category": "menu",
+      "text": "Barang bawaan"
+    },
+    {
+      "id": "id-06",
+      "source_language": "Indonesian",
+      "category": "menu",
+      "text": "Ganti perlengkapan"
+    },
+    {
+      "id": "id-07",
+      "source_language": "Indonesian",
+      "category": "menu",
+      "text": "Buka peta"
+    },
+    {
+      "id": "id-08",
+      "source_language": "Indonesian",
+      "category": "menu",
+      "text": "Jurnal perjalanan"
+    },
+    {
+      "id": "id-09",
+      "source_language": "Indonesian",
+      "category": "item_name",
+      "text": "Jarum Jahit Kabut"
+    },
+    {
+      "id": "id-10",
+      "source_language": "Indonesian",
+      "category": "item_description",
+      "text": "Jarum perak yang bisa menambal layar robek dalam semalam."
+    },
+    {
+      "id": "id-11",
+      "source_language": "Indonesian",
+      "category": "skill_name",
+      "text": "Perisai Gema"
+    },
+    {
+      "id": "id-12",
+      "source_language": "Indonesian",
+      "category": "skill_description",
+      "text": "Pukulan berikutnya yang ditangkis akan bergema sejauh tiga langkah."
+    },
+    {
+      "id": "id-13",
+      "source_language": "Indonesian",
+      "category": "item_name",
+      "text": "Pelita Sumur"
+    },
+    {
+      "id": "id-14",
+      "source_language": "Indonesian",
+      "category": "item_description",
+      "text": "Pelita kecil yang tetap menyala di dalam air sampai fajar."
+    },
+    {
+      "id": "id-15",
+      "source_language": "Indonesian",
+      "category": "system",
+      "text": "%1 menitipkan %2 di gudang."
+    },
+    {
+      "id": "id-16",
+      "source_language": "Indonesian",
+      "category": "system",
+      "text": "Peta %1 telah diberi tanda %2."
+    },
+    {
+      "id": "id-17",
+      "source_language": "Indonesian",
+      "category": "system",
+      "text": "Jurnal perjalanan belum bisa disimpan sekarang."
+    },
+    {
+      "id": "id-18",
+      "source_language": "Indonesian",
+      "category": "system",
+      "text": "Pintu ini baru terbuka setelah dua isyarat."
+    },
+    {
+      "id": "id-19",
+      "source_language": "Indonesian",
+      "category": "battle_log",
+      "text": "%1 berhasil membaca serangan %2."
+    },
+    {
+      "id": "id-20",
+      "source_language": "Indonesian",
+      "category": "battle_log",
+      "text": "Binatang pasir menerjang barisan belakang!"
+    },
+    {
+      "id": "id-21",
+      "source_language": "Indonesian",
+      "category": "battle_log",
+      "text": "%1 melindungi %2 dari hantaman."
+    },
+    {
+      "id": "id-22",
+      "source_language": "Indonesian",
+      "category": "battle_log",
+      "text": "%1 bersiap menghadapi pukulan berikutnya."
+    },
+    {
+      "id": "id-23",
+      "source_language": "Indonesian",
+      "category": "choice",
+      "text": "Periksa jembatan yang rusak"
+    },
+    {
+      "id": "id-24",
+      "source_language": "Indonesian",
+      "category": "choice",
+      "text": "Kembali ke mercusuar"
+    },
+    {
+      "id": "id-25",
+      "source_language": "Indonesian",
+      "category": "choice",
+      "text": "Tunggu sampai fajar"
+    },
+    {
+      "id": "id-26",
+      "source_language": "Indonesian",
+      "category": "choice",
+      "text": "Beri tahu penjaga dulu"
+    },
+    {
+      "id": "id-27",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Selamat datang di pasar kabut, \\N[3]."
+    },
+    {
+      "id": "id-28",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Masih \\V[12] langkah lagi ke sumur."
+    },
+    {
+      "id": "id-29",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Kamu bisa menukar \\I[64] dengan surat jalan lama."
+    },
+    {
+      "id": "id-30",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Jatuhkan tasmu!\\! Jembatannya mau runtuh!"
+    },
+    {
+      "id": "id-31",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Lewati \\C[6]tanda biru\\C[0] lalu berhenti."
+    },
+    {
+      "id": "id-32",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{Jaga Mercusuar\\}\\FS[22]"
+    },
+    {
+      "id": "id-33",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Pegang talinya\\. sampai kamu dengar isyarat\\| jangan lepaskan."
+    },
+    {
+      "id": "id-34",
+      "source_language": "Indonesian",
+      "category": "control_codes",
+      "text": "Ω-7 memberi \\N[3] \\I[64] untuk ditukar dengan \\V[12] tiket.",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "th-01",
+      "source_language": "Thai",
+      "category": "show_text",
+      "text": "Ω-7\nข้ามสะพานเหนือกันเถอะ ก่อนหมอกจะคลุมหุบเขา",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    },
+    {
+      "id": "th-02",
+      "source_language": "Thai",
+      "category": "show_text",
+      "text": "คนเฝ้าประภาคาร\nพอระฆังดังสองครั้งก็ดับตะเกียงเสีย"
+    },
+    {
+      "id": "th-03",
+      "source_language": "Thai",
+      "category": "dialogue",
+      "text": "อย่าปลุกยามที่กำลังสัปหงก"
+    },
+    {
+      "id": "th-04",
+      "source_language": "Thai",
+      "category": "dialogue",
+      "text": "คืนนี้มองเห็นดาวได้แม้จากก้นบ่อ"
+    },
+    {
+      "id": "th-05",
+      "source_language": "Thai",
+      "category": "menu",
+      "text": "สัมภาระ"
+    },
+    {
+      "id": "th-06",
+      "source_language": "Thai",
+      "category": "menu",
+      "text": "เปลี่ยนอุปกรณ์"
+    },
+    {
+      "id": "th-07",
+      "source_language": "Thai",
+      "category": "menu",
+      "text": "เปิดแผนที่"
+    },
+    {
+      "id": "th-08",
+      "source_language": "Thai",
+      "category": "menu",
+      "text": "บันทึกการเดินทาง"
+    },
+    {
+      "id": "th-09",
+      "source_language": "Thai",
+      "category": "item_name",
+      "text": "เข็มเย็บหมอก"
+    },
+    {
+      "id": "th-10",
+      "source_language": "Thai",
+      "category": "item_description",
+      "text": "เข็มเงินที่ชุนใบเรือขาดได้ในคืนเดียว"
+    },
+    {
+      "id": "th-11",
+      "source_language": "Thai",
+      "category": "skill_name",
+      "text": "โล่เสียงสะท้อน"
+    },
+    {
+      "id": "th-12",
+      "source_language": "Thai",
+      "category": "skill_description",
+      "text": "เมื่อรับการโจมตีครั้งถัดไป เสียงจะสะท้อนไปไกลสามก้าว"
+    },
+    {
+      "id": "th-13",
+      "source_language": "Thai",
+      "category": "item_name",
+      "text": "ตะเกียงก้นบ่อ"
+    },
+    {
+      "id": "th-14",
+      "source_language": "Thai",
+      "category": "item_description",
+      "text": "ตะเกียงเล็กที่จุดใต้น้ำได้นานจนถึงรุ่งสาง"
+    },
+    {
+      "id": "th-15",
+      "source_language": "Thai",
+      "category": "system",
+      "text": "%1 ฝาก %2 ไว้ในโกดังแล้ว"
+    },
+    {
+      "id": "th-16",
+      "source_language": "Thai",
+      "category": "system",
+      "text": "แผนที่ของ %1 มีเครื่องหมาย %2 เพิ่มเข้ามา"
+    },
+    {
+      "id": "th-17",
+      "source_language": "Thai",
+      "category": "system",
+      "text": "ตอนนี้ยังบันทึกการเดินทางไม่ได้"
+    },
+    {
+      "id": "th-18",
+      "source_language": "Thai",
+      "category": "system",
+      "text": "ประตูนี้ต้องได้รับสัญญาณสองครั้งจึงจะเปิด"
+    },
+    {
+      "id": "th-19",
+      "source_language": "Thai",
+      "category": "battle_log",
+      "text": "%1 อ่านทางโจมตีของ %2 ออก"
+    },
+    {
+      "id": "th-20",
+      "source_language": "Thai",
+      "category": "battle_log",
+      "text": "อสูรทรายกระโจนใส่แถวหลัง!"
+    },
+    {
+      "id": "th-21",
+      "source_language": "Thai",
+      "category": "battle_log",
+      "text": "%1 เข้าขวางเพื่อปกป้อง %2"
+    },
+    {
+      "id": "th-22",
+      "source_language": "Thai",
+      "category": "battle_log",
+      "text": "%1 ตั้งท่ารับการโจมตีครั้งถัดไป"
+    },
+    {
+      "id": "th-23",
+      "source_language": "Thai",
+      "category": "choice",
+      "text": "ตรวจสะพานที่พัง"
+    },
+    {
+      "id": "th-24",
+      "source_language": "Thai",
+      "category": "choice",
+      "text": "กลับไปที่ประภาคาร"
+    },
+    {
+      "id": "th-25",
+      "source_language": "Thai",
+      "category": "choice",
+      "text": "รอจนฟ้าสาง"
+    },
+    {
+      "id": "th-26",
+      "source_language": "Thai",
+      "category": "choice",
+      "text": "ไปบอกยามก่อน"
+    },
+    {
+      "id": "th-27",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "ยินดีต้อนรับสู่ตลาดหมอก คุณ\\N[3]"
+    },
+    {
+      "id": "th-28",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "เหลืออีก \\V[12] ก้าวก็ถึงบ่อน้ำ"
+    },
+    {
+      "id": "th-29",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "นำ \\I[64] ไปแลกบัตรผ่านเก่าได้"
+    },
+    {
+      "id": "th-30",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "วางกระเป๋าลง!\\! สะพานกำลังจะถล่ม!"
+    },
+    {
+      "id": "th-31",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "เดินผ่าน\\C[6]เครื่องหมายสีฟ้า\\C[0]แล้วค่อยหยุด"
+    },
+    {
+      "id": "th-32",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "\\FS[32]\\{เวรเฝ้าประภาคาร\\}\\FS[22]"
+    },
+    {
+      "id": "th-33",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "จับเชือกไว้\\. จนกว่าจะได้ยินสัญญาณ\\| อย่าปล่อยมือ"
+    },
+    {
+      "id": "th-34",
+      "source_language": "Thai",
+      "category": "control_codes",
+      "text": "Ω-7มอบ \\I[64] ให้\\N[3] เพื่อแลกตั๋ว \\V[12] ใบ",
+      "constraint": "Keep the character name Ω-7 exactly as written.",
+      "keep": [
+        "Ω-7"
+      ]
+    }
+  ]
+}
