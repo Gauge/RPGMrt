@@ -7,6 +7,11 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
+## Unreleased
+
+### Fixed
+- `rpgmrt scan` on Windows shows the game folder without the `\\?\` prefix.
+
 ## 1.0.0 — 2026-11-27
 
 RPGMrt 1.0 is the first release. It is tuned for **Japanese → English**. Other language pairs work;

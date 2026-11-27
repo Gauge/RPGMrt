@@ -1133,7 +1133,7 @@ fn main() -> anyhow::Result<()> {
             let t0 = std::time::Instant::now();
             let ex = extract::extract(&g, cfg.as_ref(), assets.as_ref())?;
             let secs = t0.elapsed().as_secs_f64();
-            println!("Game:    {}", g.path.display());
+            println!("Game:    {}", rpgmrt::platform::shown_path(&g.path));
             println!("Engine:  {}", g.engine);
             println!("Exe:     {}", g.exe.as_deref().unwrap_or("(none)"));
             println!("Title:   {}", g.title);
@@ -1201,7 +1201,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
-            println!("Game:   {}", g.path.display());
+            println!("Game:   {}", rpgmrt::platform::shown_path(&g.path));
             println!(
                 "Literals inside Script commands: {} seen · {} a proven display sink takes · {} \
                  refused · {} in JavaScript this tool could not lex",

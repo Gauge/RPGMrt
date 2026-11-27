@@ -935,6 +935,11 @@ mod timing {
         assert_eq!(model.rows.len(), 60_000);
         assert_eq!(model.scene(1), [0, 1, 2, 3]);
         println!("Open an already scanned 60,000-line game: {elapsed:?}");
-        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+        // Shared CI machines run unoptimised test builds several times slower.
+        let budget = if cfg!(debug_assertions) { 30 } else { 10 };
+        assert!(
+            elapsed < std::time::Duration::from_secs(budget),
+            "{elapsed:?}"
+        );
     }
 }
