@@ -598,8 +598,11 @@ var RPGMrtLoadTime = (function () {
 
     function displayContext(global) {
         var context = global.__rpgmrtDisplayContext;
-        if (context && typeof context.depth === "number") { return context; }
-        context = { depth: 0 };
+        if (context && typeof context.depth === "number") {
+            if (typeof context.convert !== "number") { context.convert = 0; }
+            return context;
+        }
+        context = { depth: 0, convert: 0 };
         try {
             Object.defineProperty(global, "__rpgmrtDisplayContext",
                                   { value: context, configurable: true, writable: true });
@@ -607,11 +610,27 @@ var RPGMrtLoadTime = (function () {
         return context;
     }
 
-    function inContext(context, method) {
-        var wrapped = function () {
+    // `converts`: the engine's own text paths (a text state, a measure, a
+    // message window) also take translated conversions (`context.convert`).
+    // Any other drawing code is only in the display context, with no
+    // translated conversions, also when a message window started it (an item
+    // list for an item choice): a game plugin there that converts text and
+    // keeps the result (writes it back into a data object) gets the engine's
+    // result, as without RPGMrt.
+    function inContext(context, method, converts) {
+        var wrapped = converts ? function () {
             context.depth++;
+            context.convert++;
             try { return method.apply(this, arguments); }
-            finally { context.depth--; }
+            finally { context.depth--; context.convert--; }
+        } : function () {
+            // Another window's drawing, even one a message window started,
+            // is not a text path of its own.
+            var converting = context.convert;
+            context.depth++;
+            context.convert = 0;
+            try { return method.apply(this, arguments); }
+            finally { context.depth--; context.convert = converting; }
         };
         wrapped.__rpgmrtDisplay = true;
         return wrapped;
@@ -630,11 +649,11 @@ var RPGMrtLoadTime = (function () {
     /** Wrap the engine's display paths, and plugins' overrides of them, in the display context. */
     function installDisplayContext(global, state) {
         var context = state.context;
-        function wrap(proto, key) {
+        function wrap(proto, key, converts) {
             var descriptor = Object.getOwnPropertyDescriptor(proto, key);
             if (!descriptor || typeof descriptor.value !== "function" || !descriptor.writable ||
                 descriptor.value.__rpgmrtDisplay) { return; }
-            proto[key] = inContext(context, descriptor.value);
+            proto[key] = inContext(context, descriptor.value, converts);
         }
         var Window_Base = global.Window_Base;
         if (!Window_Base || !Window_Base.prototype) { return; }
@@ -645,11 +664,7 @@ var RPGMrtLoadTime = (function () {
             if (typeof ctor !== "function" || !ctor.prototype ||
                 (ctor !== Window_Base && !(ctor.prototype instanceof Window_Base))) { return; }
             var proto = ctor.prototype;
-            DISPLAY_METHODS.forEach(function (key) { wrap(proto, key); });
-            // A window's own drawing: `refresh` and its `draw...` methods.
-            Object.getOwnPropertyNames(proto).forEach(function (key) {
-                if (key === "refresh" || /^draw[A-Z]/.test(key)) { wrap(proto, key); }
-            });
+            DISPLAY_METHODS.forEach(function (key) { wrap(proto, key, key !== "drawText"); });
             var windowLike = DISPLAY_WINDOWS.some(function (base) {
                 var baseCtor = global[base];
                 return typeof baseCtor === "function" &&
@@ -657,9 +672,13 @@ var RPGMrtLoadTime = (function () {
             });
             if (windowLike) {
                 Object.getOwnPropertyNames(proto).forEach(function (key) {
-                    if (key !== "constructor") { wrap(proto, key); }
+                    if (key !== "constructor") { wrap(proto, key, true); }
                 });
             }
+            // A window's own drawing: `refresh` and its `draw...` methods.
+            Object.getOwnPropertyNames(proto).forEach(function (key) {
+                if (key === "refresh" || /^draw[A-Z]/.test(key)) { wrap(proto, key); }
+            });
             (DISPLAY_ENTRIES[name] || []).forEach(function (key) { wrap(proto, key); });
         });
     }
@@ -1112,7 +1131,7 @@ var RPGMrtLoadTime = (function () {
             var wrapped = function (raw) {
                 // Outside the display context the caller is the game's own
                 // code: it gets the engine's result, untouched.
-                if (!context.depth) { return convert.apply(this, arguments); }
+                if (!context.convert) { return convert.apply(this, arguments); }
                 if (before && typeof raw === "string") { arguments[0] = before(raw); }
                 var text = convert.apply(this, arguments);
                 return typeof text === "string" ? swap(text) : text;
@@ -1937,7 +1956,7 @@ var RPGMrtLoadTime = (function () {
             if (typeof allText === "function") {
                 Message.prototype.allText = timed(function () {
                     var text = allText.apply(this, arguments);
-                    if (!context.depth || typeof text !== "string" || !Array.isArray(this._texts) ||
+                    if (!context.convert || typeof text !== "string" || !Array.isArray(this._texts) ||
                         text !== this._texts.join("\n")) { return text; }
                     return display.message(text, located(TEXT));
                 });
@@ -1946,14 +1965,14 @@ var RPGMrtLoadTime = (function () {
             if (typeof choices === "function") {
                 Message.prototype.choices = timed(function () {
                     var list = choices.apply(this, arguments);
-                    return (context.depth && Array.isArray(list)) ? display.choices(list, located(CHOICES)) : list;
+                    return (context.convert && Array.isArray(list)) ? display.choices(list, located(CHOICES)) : list;
                 });
             }
             var speakerName = Message.prototype.speakerName;
             if (typeof speakerName === "function") {
                 Message.prototype.speakerName = timed(function () {
                     var name = speakerName.apply(this, arguments);
-                    return context.depth ? display.display(name) : name;
+                    return context.convert ? display.display(name) : name;
                 });
             }
         }

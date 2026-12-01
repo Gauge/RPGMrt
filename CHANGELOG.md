@@ -7,6 +7,20 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
+## 1.2.5 — 2026-11-30
+
+### Fixed
+- **Game actions that look an item up by its name work again in Translate
+  on screen only and Translate when loading:** a game plugin that resolves
+  escape codes in an item's name while the item list is drawn, and keeps
+  the result in the game's database, got RPGMrt's translation back and
+  stored it. Every event that later finds the item by its original name
+  (an action menu, an item reward) then failed, and refused with the
+  game's own "can't use" message. Only the engine's text paths (text
+  states, measuring and the message windows) now get translated text from
+  the converter; any other drawing code gets what the engine returns, and
+  the name is still translated where it is drawn.
+
 ## 1.2.4 — 2026-11-30
 
 ### Fixed

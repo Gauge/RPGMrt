@@ -4,7 +4,9 @@
 // Window_Base.prototype.convertEscapeCharacters, or through a helper that
 // converts with a window of its own) and compares the result with a fixed
 // value gets exactly what the engine returns. The same strings drawn in a
-// window come out translated. Synthetic text only.
+// window come out translated. A plugin that converts an item name while a
+// list is drawn and writes it back into the database keeps the original.
+// Synthetic text only.
 "use strict";
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -81,6 +83,7 @@ function makeEngine(kind) {
             return text.replace(/\x1bN\[(\d+)\]/gi, (_, id) => actors[id] || "");
         }
         drawText(text) { this.contents.drawText(text); }
+        drawItemName(item) { if (item) { this.drawText(item.name); } }
     }
     if (kind === "MZ") {
         Window_Base.prototype.createTextState = function (text) {
@@ -106,6 +109,7 @@ function makeEngine(kind) {
         };
     }
     class Window_Message extends Window_Base {
+        startItemChoice(items) { new Window_ItemList(items).refresh(); }
         startMessage() {
             this.shown = kind === "MZ" ? this.createTextState(g.$gameMessage.allText()).text :
                 this.convertEscapeCharacters(g.$gameMessage.allText());
@@ -121,10 +125,15 @@ function makeEngine(kind) {
         refresh() { this._lines.forEach((_, i) => this.drawLineText(i)); }
         drawLineText(index) { this.drawTextEx(this._lines[index]); }
     }
+    class Window_ItemList extends Window_Base {
+        constructor(items) { super(); this._data = items; }
+        drawItem(index) { this.drawItemName(this._data[index]); }
+        refresh() { this._data.forEach((_, i) => this.drawItem(i)); }
+    }
     // The engine boots, then the plugins aliased onto its start run.
     class Scene_Boot { start() { this.started = true; } }
     Object.assign(g, { Game_Message, Game_Interpreter, Bitmap, Window_Base, Window_Message, Window_Help,
-                       Window_BattleLog, Scene_Boot });
+                       Window_BattleLog, Window_ItemList, Scene_Boot });
     g.$gameMessage = new Game_Message();
     return { g, drawn };
 }
@@ -139,6 +148,14 @@ function installBootPlugin(g) {
             if (!this._window) { this._window = new g.Window_Base(); }
             return this._window.convertEscapeCharacters(text);
         },
+    };
+    // A plugin that resolves escape codes in an item's name as it is drawn
+    // and keeps the result in the database object; event scripts later find
+    // the item by its name.
+    const drawItemName = g.Window_Base.prototype.drawItemName;
+    g.Window_Base.prototype.drawItemName = function (item) {
+        if (item) { item.name = this.convertEscapeCharacters(item.name); }
+        drawItemName.call(this, item);
     };
     const start = g.Scene_Boot.prototype.start;
     g.Scene_Boot.prototype.start = function () {
@@ -230,6 +247,14 @@ for (const kind of ["MV", "MZ"]) {
         log.addText("\\N[1]");
         assert.equal(drawn[drawn.length - 1], "Harold", at);
         assert.deepEqual(log._lines, ["\\N[1]"], at);
+        // ---- A plugin keeping what it converts while a list is drawn ----
+        new g.Window_ItemList([g.$dataItems[1]]).refresh();
+        // The same list started by a message window (an item choice).
+        new g.Window_Message().startItemChoice([g.$dataItems[1]]);
+        assert.equal(drawn[drawn.length - 1], "Potion", `${at}: the item list is drawn translated`);
+        assert.equal(g.$dataItems[1].name, "ポーション", `${at}: the name the plugin kept is the engine's`);
+        assert.equal(g.$dataItems.findIndex((item) => item && item.name === "ポーション"), 1,
+            `${at}: a lookup by the original name still finds the item`);
         // Data and labels in memory as the mode leaves them.
         assert.equal(g.$dataItems[1].name, "ポーション", at);
         assert.equal(g.$dataItems[1].description, mode === "draw_time" ? "体力を回復する" : "Restores health.", at);
