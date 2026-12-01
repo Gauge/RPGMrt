@@ -677,12 +677,108 @@ pub(super) fn app_dir() -> PathBuf {
 pub(super) const FOLDER_OPENER: &str = "xdg-open";
 
 pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    place_file(from, to, false).map(drop)
+}
+
+/// Create `to` from `from`: a reflink when the file system can share the
+/// extents, else a hard link when `may_link`, else a byte copy.
+pub(super) fn place_file(from: &Path, to: &Path, may_link: bool) -> std::io::Result<super::Placed> {
     let source = fs::File::open(from)?;
     let mut dest = fs::File::options().write(true).create_new(true).open(to)?;
-    if rustix::fs::ioctl_ficlone(&dest, &source).is_err() {
-        std::io::copy(&mut &source, &mut dest)?;
+    if rustix::fs::ioctl_ficlone(&dest, &source).is_ok() {
+        return Ok(super::Placed::Cloned);
     }
-    Ok(())
+    if may_link {
+        drop(dest);
+        fs::remove_file(to)?;
+        if fs::hard_link(from, to).is_ok() {
+            return Ok(super::Placed::Linked);
+        }
+        dest = fs::File::options().write(true).create_new(true).open(to)?;
+    }
+    std::io::copy(&mut &source, &mut dest)?;
+    Ok(super::Placed::Copied)
+}
+
+/// How many directory entries name this file's inode.
+pub(super) fn link_count(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::symlink_metadata(path)?.nlink())
+}
+
+/// Whether two existing paths sit on the same file system.
+pub(super) fn same_volume(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::metadata(a)?.dev() == fs::metadata(b)?.dev())
+}
+
+/// The inode identity of a regular file, without following a link.
+pub(super) fn inode(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// Bytes of the file's extents that no other file shares, read with FIEMAP.
+/// `None` when the file system cannot say (FUSE, tmpfs).
+pub(super) fn unshared_bytes(path: &Path) -> Option<u64> {
+    const FS_IOC_FIEMAP: libc::c_ulong = 0xC020_660B;
+    const FIEMAP_FLAG_SYNC: u32 = 1;
+    const FIEMAP_EXTENT_LAST: u32 = 1;
+    const FIEMAP_EXTENT_SHARED: u32 = 0x2000;
+    const BATCH: usize = 64;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Extent {
+        logical: u64,
+        physical: u64,
+        length: u64,
+        reserved64: [u64; 2],
+        flags: u32,
+        reserved: [u32; 3],
+    }
+    #[repr(C)]
+    struct Request {
+        start: u64,
+        length: u64,
+        flags: u32,
+        mapped_extents: u32,
+        extent_count: u32,
+        reserved: u32,
+        extents: [Extent; BATCH],
+    }
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path).ok()?;
+    let mut total = 0u64;
+    let mut start = 0u64;
+    loop {
+        let mut request = Request {
+            start,
+            length: u64::MAX - start,
+            flags: FIEMAP_FLAG_SYNC,
+            mapped_extents: 0,
+            extent_count: BATCH as u32,
+            reserved: 0,
+            extents: [Extent::default(); BATCH],
+        };
+        // The descriptor and the request buffer stay live for this synchronous call.
+        if unsafe { libc::ioctl(file.as_raw_fd(), FS_IOC_FIEMAP as _, &raw mut request) } != 0 {
+            return None;
+        }
+        let mapped = request.mapped_extents as usize;
+        if mapped == 0 {
+            return Some(total);
+        }
+        for extent in &request.extents[..mapped.min(BATCH)] {
+            if extent.flags & FIEMAP_EXTENT_SHARED == 0 {
+                total += extent.length;
+            }
+            if extent.flags & FIEMAP_EXTENT_LAST != 0 {
+                return Some(total);
+            }
+            start = extent.logical + extent.length;
+        }
+    }
 }
 
 pub(super) fn copy_link(from: &Path, to: &Path, root: &Path) -> Result<()> {

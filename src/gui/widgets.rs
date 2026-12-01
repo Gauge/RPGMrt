@@ -385,6 +385,20 @@ pub(super) fn popup_menu(
     );
 }
 
+/// A settings switch whose word follows its state: "Enabled" or "Disabled".
+pub(super) fn state_toggle(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
+    let word = state_word(*value);
+    toggle(ui, value, word)
+}
+
+pub(super) fn state_word(on: bool) -> &'static str {
+    if on {
+        "Enabled"
+    } else {
+        "Disabled"
+    }
+}
+
 pub(super) fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
     let text =
         ui.painter()

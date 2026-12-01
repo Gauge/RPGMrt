@@ -232,8 +232,15 @@ fn auto_fix_child() {
         .track_activity(&game, &cfg, "Japanese", "English")
         .unwrap();
     collector.coverage_started();
-    let mut session =
-        Session::start(&game, &copy, "Japanese", "English", &collector, &mut log).unwrap();
+    let mut session = Session::start(
+        &game,
+        &copy,
+        ("Japanese", "English"),
+        false,
+        &collector,
+        &mut log,
+    )
+    .unwrap();
     let events = copy.join(play_events::EVENTS_FILE);
     assert!(events.is_file(), "the events file exists for the session");
 
@@ -249,12 +256,9 @@ fn auto_fix_child() {
     ctl.live_copy = Some(copy.clone());
     let run = |session: &mut Session, log: &mut dyn FnMut(&str)| {
         assert!(session.queue.ready(Instant::now() + BATCH_WAIT));
-        let batch: Vec<String> = session
-            .queue
-            .take_batch()
-            .into_iter()
-            .map(|item| item.text)
-            .collect();
+        let batch = session.queue.take_batch();
+        let mut ctl = ctl.clone();
+        ctl.scan = Some(session.scan.clone());
         let result = run_batch(
             &game,
             &cfg,
@@ -265,7 +269,8 @@ fn auto_fix_child() {
             log,
         )
         .unwrap();
-        session.queue.finish(&result.fixed, &result.failed);
+        session.queue.finish(&result);
+        let batch: Vec<String> = batch.into_iter().map(|item| item.text).collect();
         (batch, result)
     };
     let (batch, result) = run(&mut session, &mut log);
@@ -428,7 +433,7 @@ fn auto_fix_child() {
 
     // The session's end removes the events file; the cache holds the answers
     // for the next inject.
-    let summary = session.end(false);
+    let summary = session.end(false, &mut |_| {});
     assert_eq!(summary.fixed, 6);
     assert!(!events.exists());
     small.finish();
@@ -548,8 +553,15 @@ fn measure_delay() {
         .track_activity(&game, &cfg, "Japanese", "English")
         .unwrap();
     collector.coverage_started();
-    let mut session =
-        Session::start(&game, &copy, "Japanese", "English", &collector, &mut log).unwrap();
+    let mut session = Session::start(
+        &game,
+        &copy,
+        ("Japanese", "English"),
+        false,
+        &collector,
+        &mut log,
+    )
+    .unwrap();
     let events = copy.join(play_events::EVENTS_FILE);
     let live = copy.join(crate::engine::mvmz::textfit::LIVE_TABLE);
     let mut ctl = Ctl::default();
@@ -561,12 +573,9 @@ fn measure_delay() {
         while !session.queue.ready(Instant::now()) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let batch: Vec<String> = session
-            .queue
-            .take_batch()
-            .into_iter()
-            .map(|item| item.text)
-            .collect();
+        let batch = session.queue.take_batch();
+        let mut ctl = ctl.clone();
+        ctl.scan = Some(session.scan.clone());
         let result = run_batch(
             &game,
             &cfg,
@@ -581,7 +590,7 @@ fn measure_delay() {
             },
         )
         .unwrap();
-        session.queue.finish(&result.fixed, &result.failed);
+        session.queue.finish(&result);
         let rows = fs::read_to_string(&live).unwrap_or_default();
         let found = rows
             .lines()
@@ -625,7 +634,7 @@ fn measure_delay() {
         writeln!(file, "{}", json!({"v": 1, "line": OTHER_MAP})).unwrap();
     }
     measure(&mut session, OTHER_MAP, "extracted line, next map (warm)");
-    session.end(false);
+    session.end(false, &mut |_| {});
     if managed.is_some() {
         managed_session.stop().unwrap();
     }

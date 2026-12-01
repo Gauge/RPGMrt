@@ -365,6 +365,89 @@ pub(super) fn write_bytes(wd: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// What a load-time injection keeps in memory instead of writing to the copy.
+#[derive(Default, Debug)]
+pub(crate) struct Captured {
+    /// The translated value of every changed `data/*.json`, keyed by its
+    /// name under the data folder.
+    pub data: BTreeMap<String, Value>,
+    /// The translated plugin list, indexed like the original `plugins.js`.
+    pub plugins: Option<Vec<Value>>,
+    /// Plugin text files the injector edited, keyed by their path under the
+    /// data folder.
+    pub texts: BTreeMap<String, TextCapture>,
+}
+
+/// One edited plugin text file: the edited cells as spans of the decoded
+/// original, and the bytes copy mode would have written.
+#[derive(Debug, Clone)]
+pub(crate) struct TextCapture {
+    /// Decoded original text (a leading byte-order mark included).
+    pub source: String,
+    /// The original file's bytes.
+    pub original: Vec<u8>,
+    pub bytes: Vec<u8>,
+    /// `utf-8`, `utf-16le`, `utf-16be`, `us-ascii` or `shift_jis`.
+    pub charset: &'static str,
+    pub cells: Vec<TextCell>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TextCell {
+    pub row: usize,
+    pub col: usize,
+    /// The cell's raw span in the decoded `source`.
+    pub span: std::ops::Range<usize>,
+    /// The same span in the original file's bytes.
+    pub bytes: std::ops::Range<usize>,
+    /// The cell's value before and after the edit.
+    pub value: String,
+    pub translated: String,
+    /// The raw replacement for `span`, quotes included, and its bytes in
+    /// the file's encoding.
+    pub to: String,
+    pub raw: Vec<u8>,
+}
+
+thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<Captured>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run an injection with its results kept in memory instead of written to
+/// the copy: `data/*.json`, plugin parameters and plugin text files.
+pub(crate) fn capture_data_files<T>(run: impl FnOnce() -> Result<T>) -> Result<(T, Captured)> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURE.with(|capture| capture.borrow_mut().take());
+        }
+    }
+    CAPTURE.with(|capture| *capture.borrow_mut() = Some(Captured::default()));
+    let reset = Reset;
+    let result = run()?;
+    let files = CAPTURE.with(|capture| capture.borrow_mut().take().unwrap_or_default());
+    drop(reset);
+    Ok((result, files))
+}
+
+/// Whether a load-time injection is capturing on this thread: data files
+/// are then kept in memory, not written.
+pub(crate) fn capturing() -> bool {
+    CAPTURE.with(|capture| capture.borrow().is_some())
+}
+
+/// Keep a result in the capture when a load-time injection is running.
+/// Returns false (and drops nothing) in copy mode.
+pub(super) fn capture(keep: impl FnOnce(&mut Captured)) -> bool {
+    CAPTURE.with(|capture| {
+        capture.borrow_mut().as_mut().is_some_and(|files| {
+            keep(files);
+            true
+        })
+    })
+}
+
 /// MV/MZ JSON data, or custom MV data wrapped in a JS variable assignment.
 /// The original is parsed, patched, and re-serialized with the same wrapper.
 fn apply_data_file(
@@ -407,7 +490,17 @@ fn apply_data_file(
                     .count()
             })
     };
-    if body != before || restored > 0 {
+    let captured = var_name.is_none()
+        && fname.ends_with(".json")
+        && capture(|files| {
+            if body != before {
+                files.data.insert(fname.to_owned(), data.clone());
+            }
+        });
+    if captured {
+        // Load-time mode: the copy keeps the original file and the
+        // difference becomes operations in the translation file.
+    } else if body != before || restored > 0 {
         let text = match &var_name {
             Some(v) => format!("var {v} = {body};"),
             None => body,
@@ -849,7 +942,7 @@ pub fn dump_plugins_js(entries: &[Value]) -> String {
     out
 }
 
-fn write_value_compact(v: &Value, out: &mut String) {
+pub(super) fn write_value_compact(v: &Value, out: &mut String) {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),

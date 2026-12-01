@@ -140,6 +140,16 @@ impl App {
     }
 
     pub(super) fn reset_managed_session(&mut self) {
+        // Lines that failed once get their one more try with the new model.
+        if let Some(state) = self.auto_fix.as_mut() {
+            let retried = state.session.retry_failed();
+            if retried > 0 {
+                self.push_log(&format!(
+                    "Auto fix: {} lines that failed get one more try with the new model",
+                    format_count(retried)
+                ));
+            }
+        }
         self.translator.last_speed = None;
         self.translator.speed_data = None;
         self.translator.tested = false;

@@ -123,9 +123,11 @@ fn set_plugin_status(js: &Path, enabled: bool) -> Result<()> {
         }
     }
     if enabled && !found {
+        // Inside the load-time plugin's draw hooks, so the observer records
+        // labels as they are drawn, translated.
         let position = list
             .iter()
-            .position(super::local_patches::is_local_patch)
+            .position(|entry| entry["name"] == super::loadtime::PLUGIN_NAME)
             .unwrap_or(list.len());
         list.insert(
             position,

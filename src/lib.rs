@@ -7,7 +7,7 @@
 //! depending on which door you came in through.
 
 pub mod activity;
-pub(crate) mod autofix;
+pub mod autofix;
 pub mod cache;
 pub mod characters;
 pub mod codes;
@@ -18,6 +18,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod extract;
 pub mod flow;
+pub mod game_mode;
 pub mod gui;
 pub mod harness;
 pub mod improve;
@@ -28,7 +29,6 @@ pub mod library;
 pub mod llm;
 pub mod observe;
 pub mod pack;
-pub mod patches;
 pub mod pipeline;
 pub mod platform;
 pub mod provider;

@@ -102,8 +102,10 @@ The running game's data files, variables, switches and message queues stay
 as they were at launch.
 
 After translation, the game page waits for the working copy to close before
-applying the cache to the data files. The next launch then loads the
-translations from those files. The live table stays in the copy until the
+updating it. With load-time translation (the default) or **Translate on screen only** that
+rewrites the [translation file](translation-file.md); for a game set to **Write
+translations into a game copy** it applies the cache to the copy's data
+files. The next launch then loads the translations. The live table stays in the copy until the
 update succeeds. If applying fails, **Retry** applies the saved answers
 again. If RPGMrt closes before it can apply them, run **Translate** again
 after the game closes. Accepted answers are already in the cache.
@@ -119,7 +121,16 @@ the play session. It reads two signals:
 - the plugin's `line` and `map` rows (see [Game events](#game-events)), which
   are written for the whole play session while Auto fix is on;
 - runtime-only text from the monitor: source-language text drawn that matches
-  no extracted line, such as plugin text or text a script builds.
+  no extracted line, such as plugin text or text a script builds. Window text
+  counts too, with its colour and icon codes removed (a custom menu list, a
+  log window).
+
+**Which line it is.** The plugin reports every message line it draws without
+a live row, so a copy that already shows English reports English lines;
+those are never queued (they are counted as not in the source language). A
+drawn line that is an extracted line with its codes resolved (`\N[1]` drawn
+as the actor's name, `\V[3]` as a number, colours gone) is asked as that
+extracted line. Text that matches nothing extracted is a runtime-only line.
 
 **What it queues,** each line once per play session:
 - the line itself;
@@ -135,18 +146,35 @@ below). On the desktop RTX 5080 Index-Translate 2B is ready about 20 s after
 launch, usually before the first map.
 
 **How it translates.** One background job at a time, in batches of about two
-seconds or eight lines, with the selected model. Lines that failed before (a
+seconds or eight lines, with the selected model. A line is judged answered
+by the same checks Translate uses for that line; every other queued line is
+asked. Lines that failed before (a
 partial or unusable answer in the cache, or a recorded failure) are asked
 again with it too; choosing a larger model helps those. Every answer passes
-the normal checks. While **Translate** runs, Auto fix moves
+the normal checks. A line counts as **couldn't** only when its answer failed
+them. The game is read once per play session (the screen monitor's own scan
+at launch) and every batch reuses it until the game's files change, so a
+batch takes the model's time plus a fraction of a second. While **Translate** runs, Auto fix moves
 what you see, and the rest of that map or menu, to the front of Translate's
 queue instead; runtime-only lines wait until Translate ends.
 
 **How answers reach the screen.** Extracted lines go to the live table and
-are built into the data files when the game closes, as above. Runtime-only
+are built into the data files when the game closes, as above. A line the
+cache already answers gets its live row too. Runtime-only
 lines become live [backstop](text-fit.md#runtime-backstop) rows (exact, or a
-pattern with number or code slots), so the draw switches within one poll. At
+pattern with number or code slots), so the draw switches within one poll. A
+runtime-only line whose answer keeps each of its numbers (a log entry built
+from a template) also gets a numeric row, so the next entry with other
+numbers swaps without asking. A line is counted as **fixed** only once its
+row is written; an answer no row can show is listed in Activity with the
+reason `no_live_row`. At
 the next inject they are written into the working copy's backstop table.
+With load-time translation (the default), each answer also goes straight into
+the translation file's live section, and the plugin applies it to the text
+already in memory, so nothing waits for the game to close. With **Translate
+on screen only** the answer goes into the same live section, and the plugin
+adds it to what it translates on screen; the game's memory still keeps the
+original.
 Text that is already on screen when its answer arrives is redrawn as
 described at the top of this page.
 
@@ -167,6 +195,37 @@ that drew it, in the local issue log
 `runtime-only`). An answer that arrived for a draw the plugin could not
 redraw is recorded there too, kind `not-redrawn`, with the window class or
 `bitmap`. That log holds game text and stays on this PC.
+
+**Lines it does not ask** are neither fixed nor couldn't. Each batch's
+Activity entry counts them by reason: `not_source_language` (already in
+English, or a symbol), `not_display_text`, `backstop_off` (plugin text is
+off in Settings), `no_live_row`, `kept_original` (the answer keeps the
+original on purpose, such as a kept name), and `not_sent` (handed to the translation
+run but never sent, which would be a bug).
+
+**Explaining a session.** `rpgmrt autofix-explain <game> [--session latest]`
+replays a play session's saved screen monitor feed through the same
+mapping, queue, checks and live rows, against the cache and working copy as
+they are now. It prints counts and reason codes per stage and never game
+text, so its output can be shared. On the synthetic game of
+`src/autofix/tests/batch.rs`, after its batches:
+
+```
+monitor untranslated 4
+queue lines 4
+window Window_CustomMenuDataList 1
+window Window_Message 1
+window Window_USKLOG 2
+mapping resolved_codes 1
+mapping runtime_only 3
+answer answered_live_row 4
+rows exact 3
+rows numeric 1
+rows pattern 1
+rows rich 1
+outcome distinct_sources_asked 0
+outcome row_already_live 4
+```
 
 **When it is on.** Each game remembers its own choice. A game without a
 choice starts with Auto fix on once it has any translation, following

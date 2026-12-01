@@ -3,6 +3,7 @@
 mod activity_drawer;
 pub mod editor;
 mod first_run;
+mod frame_time;
 mod game_page;
 mod jobs;
 mod library_panel;
@@ -53,8 +54,6 @@ pub enum JobKind {
     Launch,
     Diagnose,
     ClearCache,
-    ExportPack,
-    ImportPack,
     Probe,
     /// Ask only for the model list — cheaper than a probe, and the Settings menu
     /// needs it on its own.
@@ -62,6 +61,8 @@ pub enum JobKind {
     Download,
     /// Check and add a GGUF file of the user's own.
     AddModel,
+    /// Switch a game between load-time translation and a game copy.
+    Switch,
 }
 
 impl JobKind {
@@ -75,12 +76,11 @@ impl JobKind {
             JobKind::Launch => "Launching",
             JobKind::Diagnose => "Running diagnostics",
             JobKind::ClearCache => "Clearing the cache",
-            JobKind::ExportPack => "Exporting a translation pack",
-            JobKind::ImportPack => "Importing a translation pack",
             JobKind::Probe => "Checking the endpoint",
             JobKind::Models => "Listing models",
             JobKind::Download => "Downloading a model",
             JobKind::AddModel => "Checking a model file",
+            JobKind::Switch => "Switching how the game is translated",
         }
     }
 
@@ -102,12 +102,11 @@ impl JobKind {
             JobKind::Launch => "launch",
             JobKind::Diagnose => "diagnostics",
             JobKind::ClearCache => "cache",
-            JobKind::ExportPack => "pack export",
-            JobKind::ImportPack => "pack import",
             JobKind::Probe => "endpoint",
             JobKind::Models => "models",
             JobKind::Download => "download",
             JobKind::AddModel => "model file check",
+            JobKind::Switch => "switch",
         }
     }
 }
@@ -130,10 +129,13 @@ enum Msg {
     /// The lines a finished Translate left untranslated, for the report.
     Untranslated(PairKey, Vec<String>),
     Scan(ScanInfo),
-    ConfirmPack(Box<crate::pack::PendingImport>, Map<String, Value>),
-    PackReport(String),
+    /// Inject's one-line game-page notice for a game, or none.
+    TranslationNotice(PathBuf, Option<String>),
     TranslationReady(Box<flow::PendingInjection>),
     AutoFix(Box<Result<crate::autofix::BatchResult, String>>),
+    /// How many of the lines Auto fix handed to a running Translate it has
+    /// answered.
+    HandedDone(PathBuf, usize),
     DiagnosticProgress(crate::diagnostics::Stage),
     DiagnosticFinished(crate::diagnostics::Finished),
     DiagnosticReveal(PathBuf, Result<(), String>),
@@ -196,8 +198,9 @@ struct WatchLaunch {
     /// Auto fix's choice for this launch, decided when Play was pressed.
     auto_fix: bool,
     capture: observe::Capture,
-    feed: PathBuf,
-    dir: PathBuf,
+    /// The collector, started on the launch worker: starting it reads the
+    /// whole game, which the window must not wait for.
+    session: Result<observe::Session, String>,
     src: String,
     tgt: String,
 }
@@ -236,6 +239,19 @@ pub struct App {
     game_jobs: std::collections::HashMap<PathBuf, GameJob>,
     launch_jobs: std::collections::HashMap<PathBuf, GameJob>,
     pending_injections: std::collections::HashMap<PathBuf, flow::PendingInjection>,
+    /// The last Inject's notice per game (the translation file kept in the
+    /// working copy because the game folder can't be written).
+    translation_notices: std::collections::HashMap<PathBuf, String>,
+    /// Games switching mode: the choice before the switch, put back if the
+    /// switch fails.
+    switching: std::collections::HashMap<PathBuf, bool>,
+    /// Play was pressed during a switch: start the game when it ends.
+    play_after_switch: std::collections::HashSet<PathBuf>,
+    /// Games whose mode was looked up from their working copy this session.
+    mode_checked: std::collections::HashSet<PathBuf>,
+    /// Switching to load-time translation would replace data files changed
+    /// outside RPGMrt: the game and those files, until the player answers.
+    confirm_switch: Option<(PathBuf, Vec<String>)>,
     retry_injections: std::collections::HashMap<PathBuf, flow::PendingInjection>,
     game_errors: std::collections::HashMap<PathBuf, (String, JobKind)>,
     diagnostic_reports: std::collections::HashMap<PathBuf, game_page::DiagnosticReport>,
@@ -263,6 +279,15 @@ pub struct App {
     auto_fix: Option<AutoFixState>,
     /// The last session's summary per game ("Last session").
     auto_fix_last: std::collections::HashMap<PathBuf, crate::autofix::Summary>,
+    /// "Forget these lines" waits for its confirmation.
+    confirm_forget: bool,
+    /// Games whose Translate was stopped together with Auto fix: Continue
+    /// starts both again.
+    stopped_translate: std::collections::HashSet<PathBuf>,
+    /// The handed lines a running Translate has answered, and when that was
+    /// last counted (a count is out while the time is set and the count old).
+    handed_done: Option<(PathBuf, usize)>,
+    handed_check: Option<std::time::Instant>,
 
     /// The window geometry worth saving.
     window: window_state::Tracker,
@@ -271,7 +296,6 @@ pub struct App {
     activity: activity_drawer::Drawer,
     error: Option<(String, JobKind)>,
     confirm_clear: bool,
-    pack_dialog: Option<game_page::PackDialog>,
     editor: Option<editor::Editor>,
     editor_undo: std::collections::HashMap<PairKey, editor::UndoHistory>,
 
@@ -317,6 +341,7 @@ pub struct App {
     fit_enabled: bool,
     fit_min_font: String,
     tracer: bool,
+    frame_times: frame_time::FrameTimes,
     #[cfg(all(debug_assertions, not(test)))]
     screenshot: Option<screenshots::Capture>,
 }
@@ -345,6 +370,11 @@ impl Default for App {
             game_jobs: Default::default(),
             launch_jobs: Default::default(),
             pending_injections: Default::default(),
+            translation_notices: Default::default(),
+            switching: Default::default(),
+            play_after_switch: Default::default(),
+            mode_checked: Default::default(),
+            confirm_switch: None,
             retry_injections: Default::default(),
             game_errors: Default::default(),
             diagnostic_reports: Default::default(),
@@ -365,11 +395,14 @@ impl Default for App {
             watch: None,
             auto_fix: None,
             auto_fix_last: Default::default(),
+            confirm_forget: false,
+            stopped_translate: Default::default(),
+            handed_done: None,
+            handed_check: None,
             window: window_state::Tracker::default(),
             activity: activity_drawer::Drawer::default(),
             error: None,
             confirm_clear: false,
-            pack_dialog: None,
             editor: None,
             editor_undo: std::collections::HashMap::new(),
             folder_input: String::new(),
@@ -403,6 +436,7 @@ impl Default for App {
             fit_enabled: true,
             fit_min_font: String::new(),
             tracer: false,
+            frame_times: Default::default(),
             #[cfg(all(debug_assertions, not(test)))]
             screenshot: None,
         }
@@ -543,6 +577,12 @@ impl App {
                 "Wait for the working copy to finish updating."
             });
         }
+        if self
+            .selected_entry()
+            .is_some_and(|entry| self.auto_fix_finishing(&entry.path))
+        {
+            return Some("Wait for Auto fix to finish the seen lines, or press Stop.");
+        }
         self.visible_job().map(job_wait_reason).or_else(|| {
             self.editor_working()
                 .then_some("Wait for the editor to finish.")
@@ -585,7 +625,8 @@ impl App {
 
     fn visible_job(&self) -> Option<JobKind> {
         #[cfg(all(debug_assertions, not(test)))]
-        if self.screenshot_scene("autofix-translating") {
+        if self.screenshot_scene("autofix-translating") || self.screenshot_scene("autofix-together")
+        {
             return Some(JobKind::Translate);
         }
         self.active_game_job().map(|job| job.kind).or(self.job)
@@ -593,7 +634,8 @@ impl App {
 
     fn visible_phase(&self) -> JobKind {
         #[cfg(all(debug_assertions, not(test)))]
-        if self.screenshot_scene("autofix-translating") {
+        if self.screenshot_scene("autofix-translating") || self.screenshot_scene("autofix-together")
+        {
             return JobKind::Translate;
         }
         self.active_game_job().map_or(self.phase, |job| job.kind)
@@ -618,7 +660,15 @@ impl App {
 
     fn playing(&self, path: &std::path::Path) -> bool {
         #[cfg(all(debug_assertions, not(test)))]
-        if self.screenshot_scene("autofix-translating") || self.screenshot_scene("autofix-playing")
+        if [
+            "autofix-translating",
+            "autofix-playing",
+            "autofix-working",
+            "autofix-stopped",
+            "autofix-together",
+        ]
+        .iter()
+        .any(|scene| self.screenshot_scene(scene))
         {
             return self
                 .selected_entry()
@@ -639,7 +689,49 @@ impl App {
         ] {
             cfg.insert(k.into(), v.into());
         }
+        // Jobs run in the selected game's own mode.
+        if let Some(entry) = self.selected_entry() {
+            let copy = self.game_copy(entry);
+            let draw_time =
+                match crate::engine::mvmz::loadtime::TranslationMode::explicit(&self.cfg) {
+                    Ok(Some(mode)) => {
+                        mode == crate::engine::mvmz::loadtime::TranslationMode::DrawTime
+                    }
+                    _ => crate::game_mode::recorded_draw_time(&self.cfg, &entry.path),
+                };
+            let file_mode = if draw_time { "draw_time" } else { "load_time" };
+            cfg.insert(
+                "translation_mode".into(),
+                if copy { "copy" } else { file_mode }.into(),
+            );
+            if !self.cfg.contains_key("working_copy") {
+                cfg.insert(
+                    "working_copy".into(),
+                    if copy { "full" } else { "thin" }.into(),
+                );
+            }
+        }
         cfg
+    }
+
+    /// Whether this game is written into a game copy ("Write translations
+    /// into a game copy"), rather than translated as it loads.
+    fn game_copy(&self, entry: &library::Entry) -> bool {
+        if !crate::game_mode::supports_load_time(&entry.engine) {
+            return true;
+        }
+        if let Ok(Some(mode)) = crate::engine::mvmz::loadtime::TranslationMode::explicit(&self.cfg)
+        {
+            return mode == crate::engine::mvmz::loadtime::TranslationMode::Copy;
+        }
+        crate::game_mode::recorded(&self.cfg, &entry.path)
+            .unwrap_or_else(|| crate::game_mode::default_copy(&self.cfg))
+    }
+
+    /// Whether the selected game is translated as it loads.
+    fn load_time_mode(&self) -> bool {
+        self.selected_entry()
+            .is_some_and(|entry| !self.game_copy(entry))
     }
 }
 
@@ -648,6 +740,7 @@ fn job_wait_reason(kind: JobKind) -> &'static str {
         JobKind::Translate => "Wait for translation to finish or press Stop on the game page.",
         JobKind::Inject => "Wait for the working copy to finish updating.",
         JobKind::Launch => "Wait for the game to start.",
+        JobKind::Switch => "Wait for the working copy to finish switching.",
         JobKind::Diagnose => "Wait for diagnostics to finish or press Stop on the game page.",
         JobKind::Download => "Wait for the download to finish or press Cancel.",
         _ => "Wait for the current operation to finish.",

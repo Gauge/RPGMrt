@@ -1,4 +1,41 @@
 // RPGMrt boot guard v5. Installed first in the MV/MZ plugin list.
+// Bitmap.prototype.drawText is shared by every RPGMrt script and replaced
+// here, before the game's plugins load (see rpgmrtDrawTextHooks).
+(function () {
+    "use strict";
+    /**
+     * Bitmap.prototype.drawText, replaced once for every RPGMrt script (the
+     * same function in BootGuard, LoadTime, TextFit and the observer). The first
+     * RPGMrt script in the plugin list replaces it before the game's plugins
+     * load, so a plugin that keeps the function it found at load and compares
+     * it later still finds the same one. `use(make)` adds a hook, `make(draw)`
+     * returning a function around `draw`: inside the shared replacement while
+     * no game plugin has replaced it since (each hook added later runs outside
+     * the ones before it), otherwise on top, as a wrapper of its own.
+     */
+    function rpgmrtDrawTextHooks(Bitmap) {
+        if (typeof Bitmap !== "function" || !Bitmap.prototype || typeof Bitmap.prototype.drawText !== "function") { return null; }
+        var hub = Bitmap.__rpgmrtDrawText;
+        if (hub && hub.version === 1) { return hub; }
+        var current = Bitmap.prototype.drawText;
+        var dispatch = function () { return current.apply(this, arguments); };
+        hub = {
+            version: 1,
+            dispatch: dispatch,
+            use: function (make) {
+                var proto = Bitmap.prototype;
+                if (proto.drawText === dispatch) { current = make(current); }
+                else { proto.drawText = make(proto.drawText); }
+            },
+        };
+        Bitmap.prototype.drawText = dispatch;
+        try {
+            Object.defineProperty(Bitmap, "__rpgmrtDrawText", { value: hub, configurable: true, writable: true });
+        } catch (e) { Bitmap.__rpgmrtDrawText = hub; }
+        return hub;
+    }
+    try { if (typeof Bitmap !== "undefined") { rpgmrtDrawTextHooks(Bitmap); } } catch (e) { /* No Bitmap here. */ }
+})();
 (function () {
     "use strict";
     try {

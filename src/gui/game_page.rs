@@ -28,12 +28,6 @@ fn warning_preference(confirmed: bool, suppress: bool) -> Option<bool> {
     (confirmed && suppress).then_some(false)
 }
 
-pub(super) enum PackDialog {
-    Path { kind: JobKind, text: String },
-    Confirm(Box<crate::pack::PendingImport>, Map<String, Value>),
-    Report(String),
-}
-
 #[derive(Clone)]
 struct CoverageReport {
     original: std::path::PathBuf,
@@ -47,6 +41,41 @@ fn coverage_report_id() -> egui::Id {
 }
 
 const QUEUED_HELP: &str = "Lines waiting for Auto fix right now, while the game runs. Untranslated text you see goes into the queue and is fixed seconds later.";
+const QUEUED_LATER_HELP: &str = "Lines Auto fix still has to do. Continue, or play: they go first.";
+
+/// What the Translate slot does for Auto fix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AutoFixSlot {
+    /// Nothing to do, or nothing for this game.
+    Idle,
+    /// Auto fix has lines and is asking for them: the slot is Stop.
+    Working,
+    /// Stopped with lines left, or lines left from before: the slot is
+    /// Continue.
+    Stopped,
+}
+
+/// Auto fix on the game page: the slot, the card and the Queued tile.
+#[derive(Clone, Debug)]
+pub(super) struct AutoFixView {
+    pub slot: AutoFixSlot,
+    pub progress: Option<crate::autofix::Progress>,
+    /// The Queued tile: the live queue, or the seen list when no session runs.
+    pub queued: usize,
+    /// No session is running; the numbers come from the seen list on disk.
+    pub from_disk: bool,
+}
+
+impl Default for AutoFixView {
+    fn default() -> Self {
+        Self {
+            slot: AutoFixSlot::Idle,
+            progress: None,
+            queued: 0,
+            from_disk: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -54,8 +83,10 @@ pub(super) enum Action {
     CloseGame,
     Translate,
     Stop,
+    Continue,
     TranslateAgain,
     Diagnose,
+    ForgetSeen,
 }
 
 /// The ▾ menu beside Translate.
@@ -68,8 +99,10 @@ impl Action {
             Self::CloseGame => "■ Close game",
             Self::Translate => "Translate",
             Self::Stop => "Stop",
+            Self::Continue => "Continue",
             Self::TranslateAgain => "Translate everything again",
             Self::Diagnose => "Run Diagnostics",
+            Self::ForgetSeen => "Forget these lines",
         }
     }
 
@@ -85,6 +118,12 @@ impl Action {
                 "Closes the game. This session's translations are built into the game afterwards."
             }
             Self::Stop => "Stops after the current batch and keeps completed translations.",
+            Self::Continue => {
+                "Auto fix picks up the lines it still has to do. Playing does too: they go first."
+            }
+            Self::ForgetSeen => {
+                "Empties the list of lines Auto fix still has to do. Text you see again is queued again."
+            }
             Self::TranslateAgain => "Translates every line again and keeps reviewed translations.",
             Self::Diagnose => diagnostics::TOOLTIP,
         }
@@ -151,6 +190,18 @@ const SPLIT_WIDTH: f32 = 120.0;
 /// exactly the digit the user is watching. The test
 /// `the_play_button_never_cuts_the_percentage` keeps the longest thing this can
 /// return inside the button.
+/// The tooltip of the ⋯ menu's "Write translations into a game copy".
+const GAME_COPY_HELP: &str = "Off: the game is translated as it loads, from the translation file \
+     beside Game.exe, using a thin working copy.\nOn: a full working copy with edited data \
+     files, like Inject. It runs without RPGMrt's plugin. Switching keeps your translations and \
+     saves.";
+
+/// The tooltip of the ⋯ menu's "Translate on screen only".
+const DRAW_TIME_HELP: &str = "On: nothing in the game's memory is translated. Messages, choices, \
+     names, help text and battle lines are translated as they appear, from the same translation \
+     file. Text a plugin builds from pieces may stay untranslated; Auto fix catches it on \
+     screen.\nOff: translated as it loads (the default).";
+
 pub(super) fn launch_label(snapshot: &pipeline::Snapshot) -> String {
     if snapshot.stage == flow::STARTING_GAME {
         return "Starting…".into();
@@ -166,9 +217,37 @@ pub(super) fn launch_label(snapshot: &pipeline::Snapshot) -> String {
 
 impl App {
     /// The selected game's launch job, for the Play button to report on.
-    fn launching(&self) -> Option<pipeline::Snapshot> {
+    pub(super) fn launching(&self) -> Option<pipeline::Snapshot> {
         let path = &self.selected_entry()?.path;
-        self.launch_jobs.get(path).map(|job| job.ctl.snapshot())
+        #[cfg(all(debug_assertions, not(test)))]
+        if self.screenshot_scene("mode-switching") {
+            let ctl = pipeline::Ctl::default();
+            ctl.stage(flow::PREPARING_COPY);
+            ctl.set_progress(42, 104);
+            return Some(ctl.snapshot());
+        }
+        // A mode switch rebuilds the working copy: the Play button says
+        // "Copying… N%" for it as it does when Play builds a copy.
+        self.launch_jobs
+            .get(path)
+            .or_else(|| {
+                self.game_jobs
+                    .get(path)
+                    .filter(|job| job.kind == JobKind::Switch)
+            })
+            .map(|job| job.ctl.snapshot())
+    }
+
+    /// The selected game is switching mode: which way, to a game copy or not.
+    fn switching_to(&self) -> Option<bool> {
+        let entry = self.selected_entry()?;
+        #[cfg(all(debug_assertions, not(test)))]
+        if self.screenshot_scene("mode-switching") {
+            return Some(true);
+        }
+        self.switching
+            .contains_key(&entry.path)
+            .then(|| self.game_copy(entry))
     }
 }
 
@@ -203,14 +282,40 @@ impl App {
             _ => Ok(false),
         };
         let translated = recorded_copy.as_ref().is_ok_and(|recorded| *recorded);
+        if has_copy {
+            self.remember_mode(&entry, &target, translated);
+        }
         #[cfg(all(debug_assertions, not(test)))]
         let translated = translated
-            || ["autofix-translating", "autofix-playing", "autofix-done"]
-                .iter()
-                .any(|scene| self.screenshot_scene(scene));
+            || [
+                "autofix-translating",
+                "autofix-playing",
+                "autofix-done",
+                "autofix-working",
+                "autofix-stopped",
+                "autofix-finishing",
+                "autofix-later",
+                "autofix-together",
+                "autofix-finished",
+                "mode-menu",
+                "mode-menu-draw-time",
+                "mode-menu-copy",
+                "mode-load-time",
+                "mode-draw-time",
+                "mode-copy",
+                "mode-read-only",
+                "mode-switching",
+                "mode-switch-confirm",
+            ]
+            .iter()
+            .any(|scene| self.screenshot_scene(scene));
         self.header(ui, &entry, progress.as_ref());
         ui.separator();
         let translating = matches!(self.visible_job(), Some(JobKind::Translate));
+        let auto_fix = pair
+            .as_ref()
+            .map(|pair| self.auto_fix_view(ui, pair))
+            .unwrap_or_default();
         self.action_bar(
             ui,
             &entry,
@@ -221,7 +326,11 @@ impl App {
             translated,
             source.as_deref(),
             &target,
+            &auto_fix,
         );
+        if let Some(pair) = &pair {
+            self.translation_file_note(ui, pair);
+        }
         if let Err(error) = recorded_copy {
             ui.colored_label(
                 ERROR,
@@ -229,22 +338,40 @@ impl App {
             );
         }
         self.proton_note(ui, &entry.path);
+        // One card for the job on this game: Translate's (with Auto fix's
+        // lines at the front of it), or Auto fix's own.
+        if self.visible_job().is_some_and(|kind| {
+            !matches!(kind, JobKind::AutoFix | JobKind::Diagnose | JobKind::Launch)
+        }) {
+            // A launch has no panel of its own: the Play button
+            // says "Copying… N%", then "Starting…", then "Close game".
+            self.progress_box(ui);
+        } else if let Some(progress) = auto_fix
+            .progress
+            .as_ref()
+            .filter(|_| auto_fix.slot != AutoFixSlot::Idle)
+        {
+            auto_fix_card(ui, progress, auto_fix.from_disk);
+        }
         ui.add_space(11.0);
         let auto_fixed = pair
             .as_ref()
             .map(|pair| self.auto_fixed(ui, pair))
             .unwrap_or_default();
-        // Queued is what Auto fix is holding for this game right now, so it is
-        // a live number or nothing: no session, no queue.
-        let queued = self
-            .auto_fix
-            .as_ref()
-            .filter(|state| {
-                pair.as_ref()
-                    .is_some_and(|pair| pair.path == state.session.game)
-            })
-            .map_or(0, |state| state.session.queue.counts().queued);
-        stats_strip(ui, progress.as_ref(), &auto_fixed, queued);
+        // Queued is what Auto fix still has for this game: the live queue
+        // while a session runs, else the seen list kept on disk.
+        let queued_help = if auto_fix.from_disk {
+            QUEUED_LATER_HELP
+        } else {
+            QUEUED_HELP
+        };
+        stats_strip(
+            ui,
+            progress.as_ref(),
+            &auto_fixed,
+            auto_fix.queued,
+            queued_help,
+        );
         if !translating {
             if let Some(left) = pair.as_ref().and_then(|p| self.untranslated.get(p)) {
                 let left = left.clone();
@@ -279,13 +406,6 @@ impl App {
                     ui.label(auto_fixed.help());
                 },
             );
-        }
-        if self.visible_job().is_some_and(|kind| {
-            !matches!(kind, JobKind::AutoFix | JobKind::Diagnose | JobKind::Launch)
-        }) {
-            // A launch has no panel of its own: the Play button
-            // says "Copying… N%", then "Starting…", then "Close game".
-            self.progress_box(ui);
         }
         self.diagnostic_card(ui, &entry.path);
         self.diagnostic_confirmation(ui.ctx());
@@ -335,6 +455,22 @@ impl App {
             } else {
                 "the game as it is, from a working copy"
             };
+            let load_time = !self.game_copy(&entry);
+            let thin = match workdir::recorded_layout(&copy) {
+                Some(layout) if has_copy => layout == workdir::Layout::Thin,
+                _ => load_time && !self.cfg.contains_key("working_copy"),
+            };
+            let play = if load_time && translated && self.draw_time(&entry) {
+                format!("{play}, translated on screen only")
+            } else if load_time && translated {
+                format!("{play}, translated as it loads")
+            } else {
+                play.to_owned()
+            };
+            let file = source
+                .as_deref()
+                .filter(|_| load_time)
+                .map(|source| self.translation_file_path(&entry.path, source, &target));
             egui::Grid::new("game_details").num_columns(2).spacing([22.0, 9.0]).show(ui, |ui| {
                 ui.label(dim("Play runs"));
                 if crate::platform::native_linux_executable(&entry.path).is_some() {
@@ -343,20 +479,37 @@ impl App {
                     ui.label(play);
                 }
                 ui.end_row();
-                for (label, path) in [("Working copy", &copy), ("Original", &entry.path)] {
-                    ui.label(dim(label));
-                    let path = crate::platform::shown_path(path);
-                    ui.add(egui::Label::new(mono(&path)).wrap()).on_hover_text(path);
+                ui.label(dim("Working copy"));
+                let shown = crate::platform::shown_path(&copy);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::Label::new(mono(&shown)).wrap()).on_hover_text(&shown);
+                    if thin {
+                        ui.label(dim("(thin)")).on_hover_text(
+                            "Shares the original's files instead of copying them. Saves and \
+                             what the game writes are its own.",
+                        );
+                    }
+                });
+                ui.end_row();
+                ui.label(dim("Original"));
+                let shown = crate::platform::shown_path(&entry.path);
+                ui.add(egui::Label::new(mono(&shown)).wrap()).on_hover_text(shown);
+                ui.end_row();
+                if let Some(file) = &file {
+                    ui.label(dim("Translation file"));
+                    let shown = crate::platform::shown_path(file);
+                    ui.add(egui::Label::new(mono(&shown)).wrap()).on_hover_text(
+                        if file.starts_with(&copy) {
+                            "The game folder can't be written, so the translation file is kept \
+                             in the working copy."
+                        } else {
+                            "The one file RPGMrt writes in the game's own folder. It holds \
+                             every translation for this pair; copy it to share them."
+                        },
+                    );
                     ui.end_row();
                 }
             });
-            if let Ok(patches) = crate::patches::Store::for_game(&entry.path)
-                .and_then(|store| store.list())
-            {
-                if patches.enabled {
-                    ui.label(format!("Local patches: {} (enabled)", patches.files.len()));
-                }
-            }
             if let Some(progress) = &progress {
                 if progress.refused > 0 {
                     ui.label(dim(&format!("{} script literals left unchanged because their role could not be verified.", format_count(progress.refused))));
@@ -366,7 +519,7 @@ impl App {
         if self.watch.as_ref().is_some_and(|w| w.path == entry.path) {
             self.monitor_details(ui);
         }
-        self.confirmations(ui.ctx(), &entry, source.as_deref(), &target);
+        self.confirmations(ui.ctx(), source.as_deref(), &target);
     }
 
     pub(super) fn selected_progress(&self, entry: &Entry) -> Option<library::Progress> {
@@ -412,7 +565,7 @@ impl App {
                 }))
     }
 
-    fn selected_source(&self, entry: &Entry) -> Option<String> {
+    pub(super) fn selected_source(&self, entry: &Entry) -> Option<String> {
         if !self.source.is_empty() && !self.source.eq_ignore_ascii_case("auto") {
             return Some(crate::lang::lang_normalize(&self.source));
         }
@@ -500,6 +653,7 @@ impl App {
         translated: bool,
         source: Option<&str>,
         target: &str,
+        auto_fix: &AutoFixView,
     ) {
         let already_in_language = source.is_some_and(|source| flow::same_language(source, target));
         let playing = self.playing_this();
@@ -510,14 +664,31 @@ impl App {
             translating,
             playing,
         );
+        // Auto fix uses the Translate slot as Translate does: Stop while it
+        // works, Continue (filled) while lines wait.
+        let (translate_action, translate_filled, play_filled) = match auto_fix.slot {
+            _ if translating => (
+                state.translate,
+                state.filled == Filled::Translate,
+                state.filled == Filled::Play,
+            ),
+            AutoFixSlot::Working => (Action::Stop, false, state.filled == Filled::Play),
+            AutoFixSlot::Stopped => (Action::Continue, true, playing),
+            AutoFixSlot::Idle => (
+                state.translate,
+                state.filled == Filled::Translate,
+                state.filled == Filled::Play,
+            ),
+        };
+        let forget = auto_fix.queued > 0 || auto_fix.slot != AutoFixSlot::Idle;
         ui.horizontal(|ui| {
             // Tight spacing keeps the ▾ flush with Translate; the gaps
             // between the other controls are explicit.
             ui.spacing_mut().item_spacing.x = 1.0;
             let launching = self.launching();
             for (action, filled) in [
-                (state.play, state.filled == Filled::Play),
-                (state.translate, state.filled == Filled::Translate),
+                (state.play, play_filled),
+                (translate_action, translate_filled),
             ] {
                 let reason = self.action_reason(action, already_in_language);
                 // The launching panel is gone: the Play button is what
@@ -526,7 +697,7 @@ impl App {
                     (Some(snapshot), Action::Play) => launch_label(snapshot),
                     _ => action.label().to_owned(),
                 };
-                let split = matches!(action, Action::Translate | Action::Stop);
+                let split = matches!(action, Action::Translate | Action::Stop | Action::Continue);
                 let width = if split { SPLIT_WIDTH } else { PLAY_WIDTH };
                 let clicked = ui
                     .allocate_ui_with_layout(
@@ -564,7 +735,7 @@ impl App {
                     self.perform(action);
                 }
                 if split {
-                    self.translate_menu(ui, filled, already_in_language, translated);
+                    self.translate_menu(ui, filled, already_in_language, translated, forget);
                 } else {
                     ui.add_space(13.0);
                 }
@@ -582,9 +753,14 @@ impl App {
                 p.percent()
             )
         });
+        let finished = self.auto_fix_finished_hint(&entry.path);
         let auto_fix = self.auto_fix_on(entry, translated);
-        let help = if self.injection_waiting() {
+        let help = if let Some(to_copy) = self.switching_to() {
+            crate::game_mode::switch_hint(to_copy)
+        } else if self.injection_waiting() {
             flow::LIVE_PENDING
+        } else if let Some(finished) = finished.as_deref().filter(|_| !translating && !playing) {
+            finished
         } else if translating && playing {
             "New lines appear as they're translated."
         } else if translating && self.action_reason(Action::Play, false).is_none() {
@@ -607,7 +783,10 @@ impl App {
             return;
         }
         match (self.model_pending(), self.managed_fit_issue()) {
-            _ if state.filled == Filled::Play => {
+            _ if state.filled == Filled::Play
+                || finished.is_some()
+                || self.switching_to().is_some() =>
+            {
                 ui.label(dim(help));
             }
             (_, Some(reason)) if !translating => {
@@ -657,6 +836,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(super) fn perform_for_test(&mut self, action: Action) {
+        self.perform(action);
+    }
+
+    #[cfg(test)]
     pub(super) fn action_available(&self, action: Action) -> bool {
         self.action_reason(action, false).is_none()
     }
@@ -683,12 +867,48 @@ impl App {
                     })
                     .map(str::to_owned)
             }
-            Action::Stop => (!matches!(self.visible_job(), Some(JobKind::Translate)))
-                .then(|| "Start a translation first.".into()),
+            Action::Stop => (!matches!(self.visible_job(), Some(JobKind::Translate))
+                && !self
+                    .selected_entry()
+                    .is_some_and(|entry| self.auto_fix_working(&entry.path)))
+            .then(|| "Start a translation first.".into()),
+            Action::Continue => {
+                let path = &self.selected_entry()?.path;
+                if self
+                    .auto_fix
+                    .as_ref()
+                    .is_some_and(|state| state.session.game != *path)
+                {
+                    return Some("Auto fix is working on another game.".into());
+                }
+                if self.editor_working() {
+                    return Some("Wait for the editor to finish.".into());
+                }
+                let target = flow::target_language(&self.cfg);
+                #[cfg(all(debug_assertions, not(test)))]
+                let preview = self.screenshot_scene("autofix-later");
+                #[cfg(not(all(debug_assertions, not(test))))]
+                let preview = false;
+                if self.auto_fix_for(path).is_none()
+                    && !preview
+                    && !workdir::copy_path_for(path, &target).is_dir()
+                {
+                    return Some("Play once to make a working copy first.".into());
+                }
+                self.job.map(|kind| super::job_wait_reason(kind).into())
+            }
+            Action::ForgetSeen => {
+                let path = &self.selected_entry()?.path;
+                self.auto_fix_working(path)
+                    .then(|| "Stop Auto fix first.".into())
+            }
             Action::CloseGame => (!self.playing_this()).then(|| "The game is not running.".into()),
             Action::Play => {
                 if self.playing_this() {
                     return Some("Close the game before starting it again.".into());
+                }
+                if self.switching_to().is_some() {
+                    return None;
                 }
                 if let Some(reason) = self
                     .selected_entry()
@@ -706,6 +926,15 @@ impl App {
                     return Some("Wait for the editor to finish.".into());
                 }
                 if self.visible_job() == Some(JobKind::Translate) && self.job.is_none() {
+                    return None;
+                }
+                // Auto fix finishing the seen lines never holds the game up.
+                if self
+                    .visible_job()
+                    .is_none_or(|kind| kind == JobKind::AutoFix)
+                    && self.job.is_none()
+                    && !self.injection_waiting()
+                {
                     return None;
                 }
                 self.game_busy_reason().map(str::to_owned)
@@ -739,8 +968,26 @@ impl App {
     }
 
     fn perform(&mut self, action: Action) {
+        if matches!(
+            action,
+            Action::Play | Action::Translate | Action::TranslateAgain
+        ) {
+            // The finished line stays until the next Play or Translate.
+            if let Some(path) = self.selected_entry().map(|entry| entry.path.clone()) {
+                if let Some(last) = self.auto_fix_last.get_mut(&path) {
+                    last.finished = false;
+                }
+            }
+        }
         match action {
             Action::Stop => self.stop(),
+            Action::Continue => self.continue_auto_fix(),
+            Action::ForgetSeen => self.confirm_forget = true,
+            Action::Play if self.switching_to().is_some() => {
+                if let Some(entry) = self.selected_entry() {
+                    self.play_after_switch.insert(entry.path.clone());
+                }
+            }
             Action::Play => self.play_selected(),
             Action::CloseGame => self.close_selected_game(),
             Action::Diagnose => self.request_diagnostics(),
@@ -749,6 +996,329 @@ impl App {
                 self.translate_selected();
             }
         }
+    }
+
+    /// "Auto fix finished 61 lines from the last session. Activity lists the
+    /// 2 it couldn't do." after a session that finished with the game closed.
+    fn auto_fix_finished_hint(&self, path: &Path) -> Option<String> {
+        let last = self.auto_fix_last.get(path).filter(|last| last.finished)?;
+        let lines = last.fixed + last.couldnt.len();
+        let mut hint = format!(
+            "Auto fix finished {} lines from the last session.",
+            format_count(lines)
+        );
+        if !last.couldnt.is_empty() {
+            hint.push_str(&format!(
+                " Activity lists the {} it couldn't do.",
+                format_count(last.couldnt.len())
+            ));
+        }
+        Some(hint)
+    }
+
+    /// Auto fix for this game and pair: a running session, or the seen list
+    /// left on disk.
+    pub(super) fn auto_fix_view(&self, ui: &mut egui::Ui, pair: &PairKey) -> AutoFixView {
+        let now = std::time::Instant::now();
+        if let Some(session) = self.auto_fix_for(&pair.path) {
+            let progress = session.progress(now);
+            let slot = if !session.has_lines() {
+                AutoFixSlot::Idle
+            } else if session.stopped {
+                AutoFixSlot::Stopped
+            } else {
+                AutoFixSlot::Working
+            };
+            // Handed lines a running Translate has answered are done.
+            let answered = self
+                .handed_done
+                .as_ref()
+                .filter(|(path, _)| *path == pair.path)
+                .map_or(0, |(_, done)| (*done).min(session.queue.handed().len()));
+            return AutoFixView {
+                slot,
+                queued: session.queue.counts().queued - answered,
+                progress: Some(progress),
+                from_disk: false,
+            };
+        }
+        #[cfg(all(debug_assertions, not(test)))]
+        let peeked = if self.screenshot_scene("autofix-later") {
+            Ok((
+                38,
+                crate::autofix::seen::Stretch {
+                    done: 23,
+                    total: 61,
+                },
+            ))
+        } else {
+            self.peek_seen(pair)
+        };
+        #[cfg(not(all(debug_assertions, not(test))))]
+        let peeked = self.peek_seen(pair);
+        match peeked {
+            Ok((0, _)) => AutoFixView::default(),
+            Ok((left, stretch)) => AutoFixView {
+                slot: AutoFixSlot::Stopped,
+                queued: left,
+                progress: Some(crate::autofix::Progress {
+                    done: stretch.done,
+                    total: stretch.total,
+                    fixed: 0,
+                    couldnt: 0,
+                    left,
+                    finishing: true,
+                    stopped: true,
+                    elapsed: std::time::Duration::ZERO,
+                    areas: String::new(),
+                }),
+                from_disk: true,
+            },
+            Err(error) => {
+                ui.colored_label(
+                    WARN,
+                    format!("Could not read the lines Auto fix still has: {error:#}"),
+                );
+                AutoFixView::default()
+            }
+        }
+    }
+
+    /// Where the game's translation file is, or will be: beside the launch
+    /// executable, or in the working copy's root when the game folder can't
+    /// be written.
+    fn translation_file_path(&self, game: &Path, source: &str, target: &str) -> PathBuf {
+        let place = crate::engine::mvmz::translation_file::Place::for_path(game, source, target);
+        #[cfg(all(debug_assertions, not(test)))]
+        if self.screenshot_scene("mode-read-only") {
+            return place.copy.join(&place.name);
+        }
+        place
+            .existing()
+            .unwrap_or_else(|| place.dir.join(&place.name))
+    }
+
+    /// Record the game's mode the first time this version sees its working
+    /// copy: a copy an earlier version wrote translations into stays a game
+    /// copy, so nothing changes under a player mid-game, and a translated
+    /// game keeps its mode when the Settings default changes later.
+    fn remember_mode(&mut self, entry: &Entry, target: &str, translated: bool) {
+        if !crate::game_mode::supports_load_time(&entry.engine)
+            || crate::game_mode::recorded(&self.cfg, &entry.path).is_some()
+            || !self.mode_checked.insert(entry.path.clone())
+        {
+            return;
+        }
+        let Ok(game) = crate::detect::Game::detect(&entry.path.to_string_lossy()) else {
+            return;
+        };
+        let choice = crate::game_mode::existing_mode(&game, target)
+            .or_else(|| translated.then(|| self.game_copy(entry)));
+        if let Some(copy) = choice {
+            self.save_game_copy(&entry.path, copy);
+        }
+    }
+
+    pub(super) fn save_game_copy(&mut self, game: &Path, copy: bool) -> bool {
+        // Ticking either toggle unticks the other; unticking the game copy
+        // goes back to load-time.
+        if crate::game_mode::recorded_draw_time(&self.cfg, game)
+            && !self.save_draw_time(game, false)
+        {
+            return false;
+        }
+        match crate::game_mode::record(&self.cfg, game, copy) {
+            Ok(games) => self.set_setting(crate::game_mode::GAMES_KEY, games),
+            Err(error) => {
+                self.report_problem(
+                    self.selected_entry(),
+                    &format!("could not record how the game is translated: {error:#}"),
+                );
+                false
+            }
+        }
+    }
+
+    /// Record "Translate on screen only" for a game, on or off.
+    pub(super) fn save_draw_time(&mut self, game: &Path, on: bool) -> bool {
+        let mode = if on { "draw_time" } else { "load_time" };
+        match crate::game_mode::record_mode_named(&self.cfg, game, mode) {
+            Ok(changes) => changes
+                .get(crate::game_mode::DRAW_TIME_KEY)
+                .cloned()
+                .is_none_or(|value| self.set_setting(crate::game_mode::DRAW_TIME_KEY, value)),
+            Err(error) => {
+                self.report_problem(
+                    self.selected_entry(),
+                    &format!("could not record how the game is translated: {error:#}"),
+                );
+                false
+            }
+        }
+    }
+
+    /// Whether the game is translated on screen only: not a game copy, and
+    /// `translation_mode` set by hand, or else the game's own choice.
+    pub(super) fn draw_time(&self, entry: &Entry) -> bool {
+        use crate::engine::mvmz::loadtime::TranslationMode;
+        if self.game_copy(entry) {
+            return false;
+        }
+        match TranslationMode::explicit(&self.cfg) {
+            Ok(Some(mode)) => mode == TranslationMode::DrawTime,
+            _ => crate::game_mode::recorded_draw_time(&self.cfg, &entry.path),
+        }
+    }
+
+    /// Why the ⋯ menu's "Translate on screen only" can't change.
+    pub(super) fn draw_time_reason(&self, entry: &Entry) -> Option<&'static str> {
+        self.game_copy_reason(entry)
+            .or_else(|| self.game_copy(entry).then_some("Not used in a game copy."))
+    }
+
+    /// The ⋯ menu's "Translate on screen only". Between the two thin modes
+    /// only the plugin's mode in the working copy's plugin list changes:
+    /// nothing is copied or rebuilt, and saves are untouched.
+    pub(super) fn set_draw_time(&mut self, entry: &Entry, on: bool, has_copy: bool) {
+        if self.draw_time(entry) == on || self.draw_time_reason(entry).is_some() {
+            return;
+        }
+        if !self.save_draw_time(&entry.path, on) {
+            return;
+        }
+        if !has_copy {
+            return;
+        }
+        let mut cfg = self.cfg_form();
+        cfg.insert(
+            "translation_mode".into(),
+            if on { "draw_time" } else { "load_time" }.into(),
+        );
+        let target = flow::target_language(&cfg);
+        let switched =
+            crate::detect::Game::detect(&entry.path.to_string_lossy()).and_then(|game| {
+                let copy = workdir::copy_path_for(&entry.path, &target);
+                let source = flow::game_source_language(&cfg, None, &game.path)?;
+                crate::engine::mvmz::loadtime::install_for_play(
+                    &game,
+                    &copy,
+                    &cfg,
+                    source.as_deref(),
+                    &target,
+                )
+            });
+        if let Err(error) = switched {
+            // The toggle goes back.
+            self.save_draw_time(&entry.path, !on);
+            self.report_problem(
+                Some(entry),
+                &format!("could not switch the working copy's translation mode: {error:#}"),
+            );
+        }
+    }
+
+    /// Why the ⋯ menu's "Write translations into a game copy" can't change.
+    fn game_copy_reason(&self, entry: &Entry) -> Option<&'static str> {
+        if !crate::game_mode::supports_load_time(&entry.engine) {
+            return Some("This engine is always translated in a game copy.");
+        }
+        if crate::engine::mvmz::loadtime::TranslationMode::explicit(&self.cfg)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return Some("translation_mode is set in the settings file for every game.");
+        }
+        self.rebuild_reason()
+    }
+
+    /// The ⋯ menu toggle. A game with a working copy switches straight away,
+    /// except when going back to load-time translation would replace data
+    /// files changed outside RPGMrt: then it asks once.
+    pub(super) fn set_game_copy(&mut self, entry: &Entry, on: bool, has_copy: bool) {
+        if self.game_copy(entry) == on || self.game_copy_reason(entry).is_some() {
+            return;
+        }
+        let target = flow::target_language(&self.cfg_form());
+        if has_copy && !on {
+            let game = crate::detect::Game::detect(&entry.path.to_string_lossy());
+            let copy = workdir::copy_path_for(&entry.path, &target);
+            match game.and_then(|game| crate::game_mode::outside_changes(&game, &copy)) {
+                Ok(changes) if !changes.outside.is_empty() => {
+                    self.confirm_switch = Some((entry.path.clone(), changes.outside));
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.report_problem(
+                        Some(entry),
+                        &format!("could not check the working copy's data files: {error:#}"),
+                    );
+                    return;
+                }
+            }
+        }
+        self.start_switch(entry.path.clone(), on, has_copy);
+    }
+
+    /// Record the new choice (the toggle shows it straight away) and, for a
+    /// game with a working copy, switch the copy.
+    pub(super) fn start_switch(&mut self, game: PathBuf, on: bool, has_copy: bool) {
+        let before = self
+            .entries
+            .iter()
+            .find(|entry| entry.path == game)
+            .map(|entry| self.game_copy(entry))
+            .unwrap_or(!on);
+        if !self.save_game_copy(&game, on) {
+            return;
+        }
+        if has_copy {
+            self.switching.insert(game.clone(), before);
+            self.switch_selected(game, on);
+        }
+    }
+
+    /// Load-time mode with the translation file kept in the working copy
+    /// (the game folder can't be written): Inject's notice, in one line.
+    fn translation_file_note(&self, ui: &mut egui::Ui, pair: &PairKey) {
+        if !self.load_time_mode() || !pair.path.is_dir() {
+            return;
+        }
+        let place = crate::engine::mvmz::translation_file::Place::for_path(
+            &pair.path,
+            &pair.source,
+            &pair.target,
+        );
+        let in_copy = place
+            .existing()
+            .is_some_and(|file| file.parent() == Some(place.copy.as_path()));
+        #[cfg(all(debug_assertions, not(test)))]
+        let in_copy = in_copy || self.screenshot_scene("mode-read-only");
+        if !in_copy {
+            return;
+        }
+        let note = self.translation_notices.get(&pair.path).map_or(
+            crate::engine::mvmz::translation_file::IN_COPY,
+            String::as_str,
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(WARN, "!");
+            ui.label(note);
+        });
+    }
+
+    fn peek_seen(&self, pair: &PairKey) -> anyhow::Result<(usize, crate::autofix::seen::Stretch)> {
+        // The preview rows of the library are folder names, not folders.
+        if !pair.path.is_dir() {
+            return Ok((0, Default::default()));
+        }
+        crate::autofix::seen::SeenList::peek(
+            &pair.path,
+            &pair.source,
+            &pair.target,
+            self.load_time_mode(),
+        )
     }
 
     pub(super) fn warn_visible_diagnostics(&self) -> bool {
@@ -942,6 +1512,7 @@ impl App {
         filled: bool,
         already_in_language: bool,
         translated: bool,
+        forget: bool,
     ) {
         #[cfg(all(debug_assertions, not(test)))]
         let open_split = self.screenshot_scene("split-menu");
@@ -961,7 +1532,8 @@ impl App {
             se: 7,
         });
         popup_menu(ui, menu, open_split, 280.0, |ui| {
-            for option in MENU_ACTIONS {
+            let forget = forget.then_some(Action::ForgetSeen);
+            for option in MENU_ACTIONS.into_iter().chain(forget) {
                 let reason = self.action_reason(option, already_in_language);
                 let button = egui::Button::new(egui::RichText::new(option.label()))
                     .fill(theme::SURFACE)
@@ -1044,8 +1616,11 @@ impl App {
         target: &str,
     ) {
         #[cfg(all(debug_assertions, not(test)))]
-        let open_more =
-            self.screenshot_scene("more-menu") || self.screenshot_scene("disabled-copy");
+        let open_more = self.screenshot_scene("more-menu")
+            || self.screenshot_scene("disabled-copy")
+            || self.screenshot_scene("mode-menu")
+            || self.screenshot_scene("mode-menu-draw-time")
+            || self.screenshot_scene("mode-menu-copy");
         #[cfg(not(all(debug_assertions, not(test))))]
         let open_more = false;
         popup_menu(ui, egui::Button::new("⋯"), open_more, 295.0, |ui| {
@@ -1091,27 +1666,6 @@ impl App {
                     self.open_editor(ui.ctx(), entry, source, target);
                 }
                 ui.memory_mut(|memory| memory.close_popup());
-            }
-            for (kind, label, enabled) in [
-                (
-                    JobKind::ExportPack,
-                    "Export translation pack",
-                    source.is_some(),
-                ),
-                (JobKind::ImportPack, "Import translation pack", true),
-            ] {
-                if available(
-                    ui,
-                    (!enabled)
-                        .then_some("Choose a source language before exporting.")
-                        .or_else(|| self.busy_reason()),
-                    egui::Button::new(label),
-                )
-                .clicked()
-                {
-                    self.open_pack_dialog(kind);
-                    ui.memory_mut(|memory| memory.close_popup());
-                }
             }
             if available(
                 ui,
@@ -1172,17 +1726,97 @@ impl App {
                 self.confirm_clear = true;
                 ui.memory_mut(|memory| memory.close_popup());
             }
+            ui.separator();
+            let switching = self
+                .switching
+                .contains_key(&entry.path)
+                .then_some("Wait for the working copy to finish switching.");
+            let mut on_screen = self.draw_time(entry);
+            let reason = self.draw_time_reason(entry).or(switching);
+            let response = available_ui(ui, reason, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut on_screen, "");
+                    ui.vertical(|ui| {
+                        ui.set_max_width(250.0);
+                        ui.label(egui::RichText::new("Translate on screen only").strong());
+                        ui.add(
+                            egui::Label::new(dim(
+                                "Keeps the game's own text in memory and translates it only on \
+                                 screen, for games that check their own text.",
+                            ))
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+            response.response.on_hover_text(DRAW_TIME_HELP);
+            if on_screen != self.draw_time(entry) {
+                self.set_draw_time(entry, on_screen, has_copy);
+                ui.memory_mut(|memory| memory.close_popup());
+            }
+            let mut on = self.game_copy(entry);
+            let reason = self.game_copy_reason(entry).or_else(|| {
+                self.switching
+                    .contains_key(&entry.path)
+                    .then_some("Wait for the working copy to finish switching.")
+            });
+            let response = available_ui(ui, reason, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut on, "");
+                    ui.vertical(|ui| {
+                        ui.set_max_width(250.0);
+                        ui.label(
+                            egui::RichText::new("Write translations into a game copy").strong(),
+                        );
+                        ui.add(
+                            egui::Label::new(dim(
+                                "A full copy with the translations written into its files. It runs \
+                                 on its own, for games whose loaders load-time translation misses.",
+                            ))
+                            .wrap(),
+                        );
+                    });
+                });
+            });
+            let response = response.response.on_hover_text(GAME_COPY_HELP);
+            #[cfg(all(debug_assertions, not(test)))]
+            if self.screenshot_scene("mode-menu") {
+                egui::show_tooltip_at(
+                    ui.ctx(),
+                    ui.layer_id(),
+                    ui.id().with("preview_game_copy_tooltip"),
+                    response.rect.left_top() - egui::vec2(310.0, 0.0),
+                    |ui| {
+                        ui.set_max_width(290.0);
+                        ui.label(GAME_COPY_HELP);
+                    },
+                );
+            }
+            let _ = &response;
+            if on != self.game_copy(entry) {
+                self.set_game_copy(entry, on, has_copy);
+                ui.memory_mut(|memory| memory.close_popup());
+            }
         });
     }
 
-    fn confirmations(
-        &mut self,
-        ctx: &egui::Context,
-        entry: &Entry,
-        source: Option<&str>,
-        target: &str,
-    ) {
-        self.pack_confirmation(ctx, entry, source, target);
+    fn confirmations(&mut self, ctx: &egui::Context, source: Option<&str>, target: &str) {
+        if self.confirm_forget {
+            egui::Modal::new(egui::Id::new("forget_confirm")).show(ctx, |ui| {
+                ui.heading("Forget the lines Auto fix still has to do?");
+                ui.set_max_width(510.0);
+                ui.label("They leave the seen list and Queued goes to 0. Answers already on screen are kept, and untranslated text you see again is queued again.");
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_forget = false;
+                    }
+                    let reason = self.action_reason(Action::ForgetSeen, false);
+                    if available(ui, reason.as_deref(), egui::Button::new(egui::RichText::new("Forget these lines").color(ERROR))).clicked() {
+                        self.forget_seen_lines();
+                    }
+                });
+            });
+        }
         if self.confirm_clear {
             if let Some(source) = source {
                 egui::Modal::new(egui::Id::new("clear_confirm")).show(ctx, |ui| {
@@ -1200,6 +1834,44 @@ impl App {
                 });
             }
         }
+        if let Some((game, files)) = self.confirm_switch.clone() {
+            egui::Modal::new(egui::Id::new("switch_confirm")).show(ctx, |ui| {
+                ui.heading("Switch to load-time translation?");
+                ui.set_max_width(510.0);
+                let shown: Vec<_> = files.iter().take(6).map(String::as_str).collect();
+                let more = files.len().saturating_sub(shown.len());
+                let mut list = shown.join(", ");
+                if more > 0 {
+                    list.push_str(&format!(" and {more} more"));
+                }
+                ui.add(
+                    egui::Label::new(format!(
+                        "{} data file{} in the working copy {} changed outside RPGMrt: {list}.",
+                        files.len(),
+                        if files.len() == 1 { "" } else { "s" },
+                        if files.len() == 1 { "was" } else { "were" },
+                    ))
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(dim(&format!(
+                        "Switching puts the original files back. Your changes are backed up in \
+                         the working copy under {}/. Translations and saves are kept.",
+                        crate::game_mode::BACKUP_DIR
+                    )))
+                    .wrap(),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_switch = None;
+                    }
+                    if available(ui, self.rebuild_reason(), egui::Button::new("Switch")).clicked() {
+                        self.confirm_switch = None;
+                        self.start_switch(game.clone(), false, true);
+                    }
+                });
+            });
+        }
         if self.confirm_rebuild {
             egui::Modal::new(egui::Id::new("rebuild_confirm")).show(ctx, |ui| {
                 ui.heading("Rebuild working copy?");
@@ -1216,103 +1888,6 @@ impl App {
                     }
                 });
             });
-        }
-    }
-
-    pub(super) fn open_pack_dialog(&mut self, kind: JobKind) {
-        self.pack_dialog = Some(PackDialog::Path {
-            kind,
-            text: String::new(),
-        });
-    }
-
-    pub(super) fn pack_confirmation(
-        &mut self,
-        ctx: &egui::Context,
-        entry: &Entry,
-        source: Option<&str>,
-        target: &str,
-    ) {
-        let Some(mut dialog) = self.pack_dialog.take() else {
-            return;
-        };
-        let mut import_mismatch = false;
-        let keep = egui::Modal::new(egui::Id::new("pack_dialog")).show(ctx, |ui| {
-            ui.set_max_width(510.0);
-            match &mut dialog {
-                PackDialog::Path { kind, text } => {
-                    let export = *kind == JobKind::ExportPack;
-                    ui.heading(if export {
-                        "Export translation pack"
-                    } else {
-                        "Import translation pack"
-                    });
-                    ui.label("Path to the .rpgmrt file");
-                    ui.add_sized([500.0, TOUCH], egui::TextEdit::singleline(text));
-                    ui.horizontal(|ui| {
-                        let cancel = ui.button("Cancel").clicked();
-                        let submit = available(
-                            ui,
-                            text.trim()
-                                .is_empty()
-                                .then_some("Enter a path to the translation pack.")
-                                .or_else(|| {
-                                    (export && source.is_none())
-                                        .then_some("Choose a source language first.")
-                                })
-                                .or_else(|| self.busy_reason()),
-                            egui::Button::new(if export { "Export" } else { "Import" }),
-                        )
-                        .clicked();
-                        if submit {
-                            let file = library::expand_tilde(text.trim());
-                            if export {
-                                let Some(source) = source else { return true };
-                                self.export_pack(
-                                    entry.path.clone(),
-                                    file,
-                                    source.into(),
-                                    target.into(),
-                                );
-                            } else {
-                                self.open_pack(entry.path.clone(), file);
-                            }
-                        }
-                        !cancel && !submit
-                    })
-                    .inner
-                }
-                PackDialog::Confirm(pending, _) => {
-                    ui.heading("Import a pack for a different game version?");
-                    ui.colored_label(WARN, crate::pack::FINGERPRINT_WARNING);
-                    ui.label(pending.game_path().display().to_string());
-                    let (source, target) = pending.pair();
-                    ui.label(format!("{source} → {target}"));
-                    ui.horizontal(|ui| {
-                        let cancel = ui.button("Cancel").clicked();
-                        import_mismatch = available(
-                            ui,
-                            self.busy_reason(),
-                            egui::Button::new("Import matching lines"),
-                        )
-                        .clicked();
-                        !cancel && !import_mismatch
-                    })
-                    .inner
-                }
-                PackDialog::Report(report) => {
-                    ui.heading("Translation pack");
-                    ui.label(report.as_str());
-                    !ui.button("Close").clicked()
-                }
-            }
-        });
-        if import_mismatch {
-            if let PackDialog::Confirm(pending, cfg) = dialog {
-                self.confirm_pack(pending, cfg);
-            }
-        } else if keep.inner && !keep.should_close() {
-            self.pack_dialog = Some(dialog);
         }
     }
 
@@ -1341,6 +1916,20 @@ impl App {
         #[cfg(all(debug_assertions, not(test)))]
         if self.screenshot_scene("autofix-playing") || self.screenshot_scene("autofix-done") {
             return tile(132);
+        }
+        #[cfg(all(debug_assertions, not(test)))]
+        if [
+            "autofix-working",
+            "autofix-stopped",
+            "autofix-finishing",
+            "autofix-later",
+            "autofix-together",
+            "autofix-finished",
+        ]
+        .iter()
+        .any(|scene| self.screenshot_scene(scene))
+        {
+            return tile(132 + session);
         }
         // The preview rows of the library are folder names, not folders.
         if !pair.path.is_dir() {
@@ -1503,11 +2092,10 @@ impl App {
             JobKind::Rebuild => "The working copy could not be rebuilt.",
             JobKind::Scan => "The game could not be scanned.",
             JobKind::ClearCache => "The translations could not be cleared.",
-            JobKind::ExportPack => "The translation pack could not be exported.",
-            JobKind::ImportPack => "The translation pack could not be imported.",
             JobKind::Probe | JobKind::Models => "The endpoint could not be reached.",
             JobKind::Download => "The model could not be downloaded.",
             JobKind::AddModel => "The model file could not be added.",
+            JobKind::Switch => "The working copy could not be switched.",
         };
         theme::card()
             .fill(egui::Color32::from_rgb(53, 29, 34))
@@ -1615,6 +2203,7 @@ fn stats_strip(
     progress: Option<&library::Progress>,
     auto_fixed: &AutoFixed,
     queued: usize,
+    queued_help: &str,
 ) {
     let percent = progress.map_or("—".into(), |p| format!("{}%", format_count(p.percent())));
     let left = progress.map_or("—".into(), |p| {
@@ -1640,7 +2229,7 @@ fn stats_strip(
                 "Queued",
                 format_count(queued),
                 if queued > 0 { WARN } else { theme::INK },
-                Some(QUEUED_HELP),
+                Some(queued_help),
             ),
         ] {
             let rect = ui
@@ -1670,6 +2259,88 @@ fn stats_strip(
                 tile.on_hover_text(help);
             }
         }
+    });
+}
+
+/// The grey of a bar that is not moving.
+const PAUSED_BAR: egui::Color32 = egui::Color32::from_rgb(0x5b, 0x64, 0x70);
+
+/// "Auto fix · 0:48 · 12 / 40 lines", or its stopped and finishing forms.
+pub(super) fn auto_fix_job_line(progress: &crate::autofix::Progress) -> String {
+    let count = if progress.finishing {
+        format!(
+            "Finishing seen lines {} / {}",
+            format_count(progress.done),
+            format_count(progress.total)
+        )
+    } else {
+        format!(
+            "{} / {} lines",
+            format_count(progress.done),
+            format_count(progress.total)
+        )
+    };
+    if progress.stopped {
+        format!("Auto fix stopped · {count}")
+    } else {
+        let seconds = progress.elapsed.as_secs();
+        format!("Auto fix · {}:{:02} · {count}", seconds / 60, seconds % 60)
+    }
+}
+
+/// The line under the bar.
+pub(super) fn auto_fix_detail(progress: &crate::autofix::Progress, from_disk: bool) -> String {
+    if progress.stopped {
+        return if progress.finishing || from_disk {
+            format!(
+                "{} lines left from the last session · Continue, or Play: they go first either way",
+                format_count(progress.left)
+            )
+        } else {
+            format!(
+                "{} lines left · still collecting what you see",
+                format_count(progress.left)
+            )
+        };
+    }
+    let mut detail = format!(
+        "{} fixed · {} couldn't",
+        format_count(progress.fixed),
+        format_count(progress.couldnt)
+    );
+    if progress.finishing {
+        detail.push_str(" · answers are written into the working copy");
+    } else if !progress.areas.is_empty() {
+        detail.push_str(" · ");
+        detail.push_str(&progress.areas);
+    }
+    detail
+}
+
+/// Auto fix's progress card: Translate's card with Auto fix's own line.
+fn auto_fix_card(ui: &mut egui::Ui, progress: &crate::autofix::Progress, from_disk: bool) {
+    ui.add_space(10.0);
+    theme::card().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.strong(auto_fix_job_line(progress));
+            if let Some(estimate) = progress.estimate() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(mono(&estimate));
+                });
+            }
+        });
+        let frac = if progress.total == 0 {
+            0.0
+        } else {
+            progress.done as f32 / progress.total as f32
+        };
+        ui.add(
+            egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                .show_percentage()
+                .fill(if progress.stopped { PAUSED_BAR } else { ACCENT }),
+        );
+        ui.label(dim(&auto_fix_detail(progress, from_disk)));
     });
 }
 

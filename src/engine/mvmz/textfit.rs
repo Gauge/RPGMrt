@@ -354,6 +354,63 @@ pub(crate) fn live_rows(source: &str, answer: &str) -> impl Iterator<Item = Valu
     exact.into_iter().chain(rich).chain(pattern).chain(numeric)
 }
 
+/// The rows for a line only seen on screen (Auto fix). Such a line is often
+/// built from a template, a log entry or a counter, and shows other numbers
+/// the next time. Where the answer keeps each number of the source exactly
+/// once, the numbers become numeric slots, anchored by the literal text.
+pub(crate) fn runtime_rows(source: &str, answer: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = live_rows(source, answer).collect();
+    if let Some(row) = template_numbers(source, answer) {
+        let row = json!({"v": 1, "numeric": row});
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn template_numbers(source: &str, answer: &str) -> Option<Value> {
+    if !runtime_answer(source, answer) || source.contains('\n') || answer.contains('\n') {
+        return None;
+    }
+    let from: Vec<_> = number_runs(source).collect();
+    let to: Vec<_> = number_runs(answer).collect();
+    // The plugin's numeric rows hold one or two slots.
+    if from.is_empty() || from.len() > 2 || from.len() != to.len() {
+        return None;
+    }
+    if from.iter().any(|number| number.len() > 9)
+        || (from.len() == 2 && from[0].as_str() == from[1].as_str())
+    {
+        return None;
+    }
+    let slot = |number: &regex::Match<'_>| {
+        from.iter()
+            .position(|source| source.as_str() == number.as_str())
+    };
+    let slots: Vec<usize> = to.iter().map(slot).collect::<Option<_>>()?;
+    if slots.len() == 2 && slots[0] == slots[1] {
+        return None;
+    }
+    let parts = |text: &str, numbers: &[regex::Match<'_>], ids: &[usize]| {
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for (number, id) in numbers.iter().zip(ids) {
+            parts.extend([json!(&text[start..number.start()]), json!(id)]);
+            start = number.end();
+        }
+        parts.push(json!(&text[start..]));
+        parts
+    };
+    let from_parts = parts(source, &from, &[0, 1][..from.len()]);
+    // An anchor of real text keeps the row to this template.
+    let anchored = from_parts
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|part| part.chars().any(char::is_alphabetic));
+    anchored.then(|| json!([from_parts, parts(answer, &to, &slots)]))
+}
+
 pub(crate) fn append_live(game: &Game, copy: &Path, rows: &[Value]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
@@ -742,15 +799,11 @@ fn install(js_dir: &Path, plugins_js: &Path, parameters: &Value, active: bool) -
     };
 
     let mut updated = strip_entry(&entries);
-    let position = updated
-        .iter()
-        .position(super::local_patches::is_local_patch)
-        .unwrap_or(updated.len());
-    updated.insert(position, build_entry(parameters));
+    updated.push(build_entry(parameters));
     let written = (|| -> Result<()> {
         std::fs::create_dir_all(js_dir)?;
         let script = js_dir.join(PLUGIN_FILE);
-        if crate::patches::read_regular(&script)?.as_deref() != Some(PLUGIN_SOURCE.as_bytes()) {
+        if crate::config::read_regular(&script)?.as_deref() != Some(PLUGIN_SOURCE.as_bytes()) {
             crate::config::atomic_write(&script, PLUGIN_SOURCE.as_bytes())?;
         }
         if updated != entries {

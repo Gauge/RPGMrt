@@ -543,7 +543,7 @@ pub fn export(
     }
     resources.validate()?;
     // Construct the portable payload from the allowed data sections. In
-    // particular, neither the local patch store nor working-copy files are input.
+    // particular, working-copy files are not input.
     let mut pack = Pack {
         manifest: Manifest {
             version: PACK_VERSION,

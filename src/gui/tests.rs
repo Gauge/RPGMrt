@@ -264,11 +264,11 @@ fn the_game_tiles_are_auto_fixed_and_queued() {
     });
     let out = draw(&mut app);
     assert_eq!(tile_value(&out, "Queued"), "12");
-    // No Auto fix panel while playing; the tiles carry the numbers.
+    // No separate Auto fix panel: Translate's progress card carries it.
     let labels = said(&out);
     assert!(
-        !labels.contains("12 queued") && !labels.contains("1 couldn't"),
-        "the Auto fix panel is still on the page: {labels}"
+        !labels.contains("12 queued") && labels.contains("Auto fix · 0:00 · 10 / 22 lines"),
+        "the Auto fix card is wrong: {labels}"
     );
 
     // The session ended: its lines are history, not a queue.
@@ -276,9 +276,11 @@ fn the_game_tiles_are_auto_fixed_and_queued() {
     app.auto_fix_last.insert(
         path.clone(),
         crate::autofix::Summary {
+            skipped: Default::default(),
             fixed: 9,
             couldnt: vec!["preview failed 0".into(), "preview failed 1".into()],
             left: 0,
+            ..Default::default()
         },
     );
     let out = draw(&mut app);
@@ -626,7 +628,11 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
 
     let mut app = App {
-        cfg: Map::from_iter([("library_paths".into(), serde_json::json!([library]))]),
+        // Checks the copy's own files: copy mode.
+        cfg: Map::from_iter([
+            ("library_paths".into(), serde_json::json!([library])),
+            ("translation_mode".into(), "copy".into()),
+        ]),
         entries: library::list_dir(&library),
         selected: Some(0),
         source: "Japanese".into(),
@@ -637,7 +643,7 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
     };
     let ctx = egui::Context::default();
     let wait = |app: &mut App, done: &dyn Fn(&App) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             app.pump(&ctx);
             if done(app) {
@@ -712,6 +718,9 @@ for unused in $(seq 50); do
     sleep 0.2
 done
 "#).unwrap();
+    // Everything below runs the window's frames on this thread while the
+    // game plays with Auto fix on: none of them may walk the game folder.
+    let walks = crate::pipeline::scan_memo::walks_on_this_thread();
     app.play_selected();
     wait(&mut app, &|app| {
         app.watch.as_ref().is_some_and(|w| {
@@ -778,6 +787,11 @@ done
     wait(&mut app, &|app| app.running.is_empty() && !app.busy());
     assert!(app.watch.is_none() && !app.playing_this());
     assert!(app.auto_fix.is_none() && app.auto_fix_last.contains_key(&game));
+    assert_eq!(
+        crate::pipeline::scan_memo::walks_on_this_thread(),
+        walks,
+        "a frame walked the game folder while it played"
+    );
     assert!(
         !events.exists(),
         "the session's end removes the events file"
@@ -1438,9 +1452,11 @@ fn workbench_fits_the_minimum_viewport_in_every_primary_state() {
     app.auto_fix_last.insert(
         game.clone(),
         crate::autofix::Summary {
+            skipped: Default::default(),
             fixed: 36,
             couldnt: vec!["preview failed 0".into()],
             left: 0,
+            ..Default::default()
         },
     );
     assert_visible(&mut app, &["Auto fixed", "Queued", "Original"]);
@@ -2110,7 +2126,8 @@ mod live_translation {
             "connections":[{"id":"fixture", "name":"Fixture", "address":server.url(), "model":MODEL}],
             "active_connection":"fixture",
             "source_language":"Japanese",
-            "target_language":"English"
+            "target_language":"English",
+            "translation_mode":"copy"
         }).as_object().unwrap().clone();
         let game = Game::detect(folder.to_str().unwrap()).unwrap();
         let mut log = |line: &str| println!("{line}");
@@ -2300,7 +2317,8 @@ mod live_translation {
             "connections":[{"id":"fixture", "name":"Fixture", "address":server.url(), "model":MODEL}],
             "active_connection":"fixture",
             "source_language":"Japanese",
-            "target_language":"English"
+            "target_language":"English",
+            "translation_mode":"copy"
         }).as_object().unwrap().clone();
         let game = Game::detect(folder.to_str().unwrap()).unwrap();
         let mut log = |line: &str| println!("{line}");
@@ -2642,4 +2660,784 @@ fn choosing_a_model_while_translating_switches_the_running_job() {
     assert!(app.switch_reason().is_some());
     app.job = None;
     finish.send(()).unwrap();
+}
+
+/// Auto fix's card, the Translate slot and the Queued tile through the
+/// states of the approved mockup: working, stopped, finishing with the game
+/// closed, lines left from before (read off disk), and forgotten.
+#[test]
+fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
+    crate::activity::with_test_session(|log| {
+        let game =
+            std::env::temp_dir().join(format!("rpgmrt-autofix-states-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(&game).unwrap();
+        let mut row = entry("States fixture", Status::NeedTranslate);
+        row.path = game.clone();
+        let mut app = App {
+            entries: vec![row],
+            selected: Some(0),
+            ..App::default()
+        };
+        app.read_settings();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let draw = |app: &mut App| ctx.run(screen(), |ctx| app.draw(ctx));
+        let pair = PairKey::new(
+            game.clone(),
+            "Japanese",
+            &flow::target_language(&app.cfg_form()),
+        );
+        let seen =
+            crate::autofix::seen::SeenList::for_game(&pair.path, &pair.source, &pair.target, false);
+        seen.unwrap().clear().unwrap();
+
+        // 1 · Working: Translate's card with Auto fix's line, Stop in the slot.
+        let mut session = crate::autofix::Session::preview(game.clone(), 28, 12, 0);
+        session.preview_state(
+            false,
+            false,
+            (0, 0, 0),
+            std::time::Duration::from_secs(48),
+            &[crate::engine::mvmz::areas::Area::Map(2)],
+        );
+        app.auto_fix = Some(AutoFixState { session });
+        let out = draw(&mut app);
+        let labels = said(&out);
+        assert!(
+            labels.contains("Auto fix · 0:48 · 12 / 40 lines"),
+            "{labels}"
+        );
+        assert!(
+            labels.contains("12 fixed · 0 couldn't · this map"),
+            "{labels}"
+        );
+        assert!(
+            labels.contains("Stop") && !labels.contains("Continue"),
+            "{labels}"
+        );
+        assert_eq!(tile_value(&out, "Queued"), "28");
+        assert!(app.action_available(game_page::Action::Stop));
+
+        // 2 · Stopped: Continue takes Stop's place; the card stays still while
+        // the monitor keeps adding lines.
+        app.stop();
+        let state = app.auto_fix.as_mut().unwrap();
+        assert!(state.session.stopped);
+        state.session.preview_offer(3);
+        let out = draw(&mut app);
+        let labels = said(&out);
+        assert!(
+            labels.contains("Auto fix stopped · 12 / 40 lines"),
+            "{labels}"
+        );
+        assert!(
+            labels.contains("28 lines left · still collecting what you see"),
+            "{labels}"
+        );
+        assert!(
+            labels.contains("Continue") && !labels.contains("Stop "),
+            "{labels}"
+        );
+        assert_eq!(tile_value(&out, "Queued"), "31");
+        assert!(app.action_available(game_page::Action::Continue));
+        let stopped = log.query(&crate::activity::Filter {
+            category: None,
+            game: Some(&game),
+            text: "Auto fix stopped (28 left)",
+        });
+        assert_eq!(stopped.len(), 1);
+
+        // Continue picks it up again.
+        app.continue_auto_fix();
+        assert!(!app.auto_fix.as_ref().unwrap().session.stopped);
+        let continued = log.query(&crate::activity::Filter {
+            category: None,
+            game: Some(&game),
+            text: "Auto fix continued",
+        });
+        assert_eq!(continued.len(), 1);
+
+        // 3 · The game closed: the seen lines are finished without it.
+        app.auto_fix.as_mut().unwrap().session.game_closed(false);
+        let out = draw(&mut app);
+        let labels = said(&out);
+        assert!(labels.contains("Finishing seen lines 0 / 31"), "{labels}");
+        assert!(
+            labels.contains("answers are written into the working copy"),
+            "{labels}"
+        );
+        assert_eq!(tile_value(&out, "Queued"), "31");
+        assert!(app.auto_fix_finishing(&game));
+
+        // 4 · Later, even after a restart: the seen list on disk keeps the
+        // count, and the slot offers Continue.
+        app.auto_fix = None;
+        let mut seen =
+            crate::autofix::seen::SeenList::for_game(&pair.path, &pair.source, &pair.target, false)
+                .unwrap();
+        seen.add(&[
+            crate::autofix::Item {
+                text: "left one".into(),
+                source: None,
+                runtime_only: false,
+                seen: true,
+            },
+            crate::autofix::Item {
+                text: "left two".into(),
+                source: None,
+                runtime_only: false,
+                seen: false,
+            },
+        ])
+        .unwrap();
+        seen.flush();
+        let out = draw(&mut app);
+        let labels = said(&out);
+        assert_eq!(tile_value(&out, "Queued"), "2");
+        assert!(labels.contains("Continue"), "{labels}");
+        assert!(
+            labels.contains("Auto fix stopped · Finishing seen lines 0 / 2"),
+            "{labels}"
+        );
+        assert!(
+            labels.contains("2 lines left from the last session"),
+            "{labels}"
+        );
+
+        // "Forget these lines" asks first, then empties the list.
+        assert!(app.action_available(game_page::Action::ForgetSeen));
+        app.perform_for_test(game_page::Action::ForgetSeen);
+        assert!(app.confirm_forget);
+        draw(&mut app);
+        let labels = said(&draw(&mut app));
+        assert!(
+            labels.contains("Forget the lines Auto fix still has to do?"),
+            "{labels}"
+        );
+        app.forget_seen_lines();
+        assert!(!app.confirm_forget);
+        let out = draw(&mut app);
+        let labels = said(&out);
+        assert_eq!(tile_value(&out, "Queued"), "0");
+        assert!(
+            !labels.contains("Continue") && labels.contains("Translate"),
+            "{labels}"
+        );
+        std::fs::remove_dir_all(&game).unwrap();
+    });
+}
+
+/// Translate and Auto fix together: one card whose line names Auto fix's
+/// lines first, and Stop stops both.
+#[test]
+fn stop_stops_translate_and_auto_fix_together() {
+    let mut app = App {
+        entries: vec![entry("Joint fixture", Status::NeedTranslate)],
+        selected: Some(0),
+        ..App::default()
+    };
+    let path = app.entries[0].path.clone();
+    let (_tx, messages) = channel();
+    let ctl = Ctl::default();
+    app.game_jobs.insert(
+        path.clone(),
+        GameJob {
+            kind: JobKind::Translate,
+            ctl: ctl.clone(),
+            started: std::time::Instant::now(),
+            progress: progress::RunProgress::default(),
+            diagnostic: None,
+            messages,
+        },
+    );
+    let mut session = crate::autofix::Session::preview(path.clone(), 14, 0, 0);
+    session.preview_handed();
+    app.auto_fix = Some(AutoFixState { session });
+    app.handed_done = Some((path.clone(), 6));
+    let line = app.job_line(&app.snapshot());
+    assert!(
+        line.contains("Auto fix 6 / 14 lines first, then game data"),
+        "{line}"
+    );
+    let pair = PairKey::new(path.clone(), "Japanese", "English");
+    let ctx = egui::Context::default();
+    let mut queued = 0;
+    let _ = ctx.run(screen(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            queued = app.auto_fix_view(ui, &pair).queued;
+        });
+    });
+    assert_eq!(queued, 8, "Queued is 14 handed less the 6 answered");
+    assert!(app.action_available(game_page::Action::Stop));
+    app.stop();
+    assert!(ctl.cancelled(), "Translate stops");
+    assert!(
+        app.auto_fix.as_ref().unwrap().session.stopped,
+        "Auto fix stops"
+    );
+    assert!(app.stopped_translate.contains(&path));
+}
+
+/// Load-time translation is the default, "Write translations into a game
+/// copy" in the ⋯ menu switches a translated game both ways keeping saves,
+/// an older full copy is recorded as copy mode, and data files changed
+/// outside RPGMrt are asked about once and backed up.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    let Ok(root) = std::env::var("RPGMRT_GUI_TEST_ROOT") else {
+        let root = std::env::temp_dir().join(format!("rpgmrt-gui-mode-{}", std::process::id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gui::tests::the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes",
+            ])
+            .env("RPGMRT_GUI_TEST_ROOT", &root)
+            .env("RPGMRT_HOME", root.join("home"))
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    };
+    let root = PathBuf::from(root);
+    let library = root.join("library");
+    let make = |name: &str| {
+        let game = library.join(name);
+        fs::create_dir_all(game.join("data")).unwrap();
+        fs::create_dir_all(game.join("js")).unwrap();
+        fs::create_dir_all(game.join("save")).unwrap();
+        fs::write(game.join("js/rmmz_core.js"), "// MZ").unwrap();
+        fs::write(game.join("js/plugins.js"), "var $plugins =\n[\n];\n").unwrap();
+        fs::write(game.join("Game.exe"), "MZ stub").unwrap();
+        fs::write(
+            game.join("data/System.json"),
+            r#"{"gameTitle":"テストゲーム"}"#,
+        )
+        .unwrap();
+        fs::write(game.join("data/Map001.json"), r#"{"events":[]}"#).unwrap();
+        game
+    };
+    let game = make("Fixture");
+    let older = make("Older");
+    config::ensure_dirs().unwrap();
+    let mut cache = cache::TranslationCache::new("Japanese", "English").unwrap();
+    cache.put("テストゲーム", "Test game");
+    cache.flush().unwrap();
+
+    // An earlier version's full copy with written data files.
+    let older_game = crate::detect::Game::detect(older.to_str().unwrap()).unwrap();
+    let mut copy_cfg = config::defaults();
+    copy_cfg.insert("translation_mode".into(), "copy".into());
+    copy_cfg.insert("working_copy".into(), "full".into());
+    copy_cfg.insert("target_language".into(), "English".into());
+    flow::inject_game_with_mode(
+        &older_game,
+        &copy_cfg,
+        "Japanese",
+        "English",
+        workdir::CopyMode::Reuse,
+        &mut |_| {},
+        &Ctl::silent(),
+    )
+    .unwrap();
+
+    let mut app = App {
+        cfg: Map::from_iter([("library_paths".into(), serde_json::json!([library]))]),
+        entries: library::list_dir(&library),
+        source: "Japanese".into(),
+        target: "English".into(),
+        ..App::default()
+    };
+    let at = |app: &App, path: &Path| app.entries.iter().position(|e| e.path == path).unwrap();
+    for entry in &mut app.entries {
+        entry.source = Some("Japanese".into());
+        entry.progress = Some(library::Progress {
+            total: 1,
+            translated: 1,
+            ..Default::default()
+        });
+    }
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let page = |app: &mut App| {
+        said(&ctx.run(screen(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.game_tab(ui));
+        }))
+    };
+    let wait = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.busy() || !app.game_jobs.is_empty() || !app.pending_injections.is_empty() {
+            app.pump(&ctx);
+            assert!(
+                Instant::now() < deadline,
+                "GUI job timed out: {:?}",
+                app.error
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.pump(&ctx);
+    };
+
+    // The older copy is recorded as copy mode the first time it is seen.
+    app.selected = Some(at(&app, &older));
+    assert_eq!(crate::game_mode::recorded(&app.cfg, &older), None);
+    page(&mut app);
+    assert_eq!(crate::game_mode::recorded(&app.cfg, &older), Some(true));
+    let text = page(&mut app);
+    assert!(!text.contains("Translation file"), "{text}");
+
+    // A new game: load-time translation with a thin copy.
+    app.selected = Some(at(&app, &game));
+    let entry = app.selected_entry().unwrap().clone();
+    assert!(!app.game_copy(&entry));
+    app.translate_selected();
+    wait(&mut app);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let copy = workdir::copy_path_for(&game, "English");
+    let plugins = || fs::read_to_string(copy.join("js/plugins.js")).unwrap();
+    assert!(plugins().contains("RPGMrtLoadTime"), "{}", plugins());
+    assert!(game
+        .join("rpgmrt-translation.japanese-english.json")
+        .is_file());
+    let text = page(&mut app);
+    assert_eq!(crate::game_mode::recorded(&app.cfg, &game), Some(false));
+    for row in ["translated as it loads", "(thin)", "Translation file"] {
+        assert!(text.contains(row), "{row} missing from {text}");
+    }
+    fs::write(copy.join("save/file1.rmmzsave"), "a save").unwrap();
+
+    // Tick: a full copy with the translations written into its files.
+    app.set_game_copy(&entry, true, true);
+    assert_eq!(crate::game_mode::recorded(&app.cfg, &game), Some(true));
+    assert!(app.switching.contains_key(&game));
+    let text = page(&mut app);
+    assert!(text.contains("Copying…"), "{text}");
+    assert!(
+        text.contains("Writing translations into the game copy…"),
+        "{text}"
+    );
+    wait(&mut app);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(app.switching.is_empty());
+    assert!(fs::read_to_string(copy.join("data/System.json"))
+        .unwrap()
+        .contains("Test game"));
+    assert!(!plugins().contains("RPGMrtLoadTime"));
+    assert_eq!(workdir::recorded_layout(&copy), Some(workdir::Layout::Full));
+    let text = page(&mut app);
+    assert!(
+        !text.contains("Translation file") && !text.contains("(thin)"),
+        "{text}"
+    );
+
+    // A data file changed outside RPGMrt: unticking asks once, starts nothing.
+    let by_hand = r#"{"gameTitle":"Changed by hand"}"#;
+    fs::write(copy.join("data/System.json"), by_hand).unwrap();
+    app.set_game_copy(&entry, false, true);
+    assert_eq!(
+        app.confirm_switch,
+        Some((game.clone(), vec!["data/System.json".to_owned()]))
+    );
+    assert!(app.game_jobs.is_empty());
+    assert_eq!(crate::game_mode::recorded(&app.cfg, &game), Some(true));
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(text.contains("Switch to load-time translation?"), "{text}");
+    assert!(text.contains(".rpgmrt-backup/"), "{text}");
+    // The dialog's Switch.
+    app.confirm_switch = None;
+    app.start_switch(game.clone(), false, true);
+    wait(&mut app);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert_eq!(crate::game_mode::recorded(&app.cfg, &game), Some(false));
+    assert!(plugins().contains("RPGMrtLoadTime"));
+    assert_eq!(
+        fs::read(copy.join("data/System.json")).unwrap(),
+        fs::read(game.join("data/System.json")).unwrap()
+    );
+    let backups: Vec<_> = fs::read_dir(copy.join(".rpgmrt-backup"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("data-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(
+        fs::read_to_string(backups[0].join("data/System.json")).unwrap(),
+        by_hand
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join("save/file1.rmmzsave")).unwrap(),
+        "a save"
+    );
+    assert_eq!(workdir::recorded_layout(&copy), Some(workdir::Layout::Thin));
+
+    // The Settings default only reaches games without a choice.
+    let mut fresh = entry.clone();
+    fresh.path = library.join("Unseen");
+    fs::create_dir_all(&fresh.path).unwrap();
+    assert!(!app.game_copy(&fresh));
+    app.cfg
+        .insert(crate::game_mode::DEFAULT_KEY.into(), true.into());
+    assert!(app.game_copy(&fresh));
+    assert!(!app.game_copy(&entry), "a game with a choice keeps it");
+}
+
+/// The word beside each Settings switch says its state, never a fixed
+/// "Enabled" beside a switch that is off.
+#[test]
+fn settings_switches_say_their_own_state() {
+    let word_beside = |app: &mut App, caption: &str| {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let out = ctx.run(screen(), |ctx| app.draw(ctx));
+        let at = text_center(&out, caption);
+        out.shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) if matches!(text.galley.text(), "Enabled" | "Disabled") => {
+                    let center = text.pos + text.galley.rect.center().to_vec2();
+                    (center.x > at.x && (center.y - at.y).abs() < 30.0)
+                        .then(|| (center.x, text.galley.text().to_owned()))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, word)| word)
+            .unwrap_or_else(|| panic!("no state word beside {caption:?}"))
+    };
+    for on in [false, true] {
+        let mut app = App {
+            tab: Tab::Settings,
+            ..Default::default()
+        };
+        app.cfg
+            .insert(crate::game_mode::DEFAULT_KEY.into(), on.into());
+        app.cfg
+            .insert(crate::autofix::DEFAULT_KEY.into(), on.into());
+        app.read_settings();
+        let want = if on { "Enabled" } else { "Disabled" };
+        for caption in ["Write new games into a game copy", "Auto fix by default"] {
+            assert_eq!(word_beside(&mut app, caption), want, "{caption}, on = {on}");
+        }
+    }
+}
+
+/// Sharing is the translation file beside Game.exe: the ⋯ menu has no pack
+/// export or import, in either mode.
+#[test]
+fn the_more_menu_has_no_pack_export_or_import() {
+    for copy_mode in [false, true] {
+        let mut app = App {
+            entries: vec![entry("Menu fixture", Status::NeedTranslate)],
+            selected: Some(0),
+            ..Default::default()
+        };
+        app.cfg.insert(
+            "translation_mode".into(),
+            if copy_mode { "copy" } else { "load_time" }.into(),
+        );
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let draw = |app: &mut App, events| {
+            ctx.run(egui::RawInput { events, ..screen() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.game_tab(ui));
+            })
+        };
+        let at = text_center(&draw(&mut app, vec![]), "⋯");
+        activate_at(at, |events| {
+            draw(&mut app, events);
+        });
+        let text = said(&draw(&mut app, vec![]));
+        assert!(
+            text.contains("Rebuild working copy…"),
+            "the menu is open: {text}"
+        );
+        assert!(
+            text.contains("Write translations into a game copy"),
+            "{text}"
+        );
+        for gone in [
+            "translation pack",
+            "Export translation",
+            "Import translation",
+        ] {
+            assert!(!text.contains(gone), "{gone} in {text}");
+        }
+    }
+}
+
+/// "Translate on screen only" and "Write translations into a game copy"
+/// can't both be on, and say why when they can't change.
+#[test]
+fn the_on_screen_toggle_excludes_the_game_copy_and_says_why_it_cannot_change() {
+    let menu_text = |app: &mut App| {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let draw = |app: &mut App, events| {
+            ctx.run(egui::RawInput { events, ..screen() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.game_tab(ui));
+            })
+        };
+        let at = text_center(&draw(app, vec![]), "⋯");
+        activate_at(at, |events| {
+            draw(app, events);
+        });
+        said(&draw(app, vec![]))
+    };
+    // A real folder: a game's choice is recorded by its key.
+    let folder = std::env::temp_dir().join(format!("rpgmrt-on-screen-menu-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let fixture = || {
+        let mut shown = entry("Menu fixture", Status::NeedTranslate);
+        shown.path = folder.clone();
+        App {
+            entries: vec![shown],
+            selected: Some(0),
+            ..Default::default()
+        }
+    };
+    // Load-time: both unticked, the new toggle first in the group.
+    let mut app = fixture();
+    let shown = entry_of(&app);
+    let text = menu_text(&mut app);
+    let on_screen = text.find("Translate on screen only").expect(&text);
+    let game_copy = text
+        .find("Write translations into a game copy")
+        .expect(&text);
+    assert!(on_screen < game_copy, "{text}");
+    assert!(
+        text.contains("Keeps the game's own text in memory and translates it only on screen"),
+        "{text}"
+    );
+    assert!(!app.draw_time(&shown) && !app.game_copy(&shown));
+    assert_eq!(app.draw_time_reason(&shown), None);
+
+    // A game copy: the on-screen toggle is greyed out.
+    let mut app = fixture();
+    app.cfg.insert(
+        crate::game_mode::GAMES_KEY.into(),
+        crate::game_mode::record(&app.cfg, &shown.path, true).unwrap(),
+    );
+    assert!(app.game_copy(&shown) && !app.draw_time(&shown));
+    assert_eq!(
+        app.draw_time_reason(&shown),
+        Some("Not used in a game copy.")
+    );
+    app.set_draw_time(&shown, true, false);
+    assert!(
+        !app.draw_time(&shown),
+        "a game copy is never on screen only"
+    );
+
+    // Set by hand for every game: neither toggle changes.
+    for mode in ["load_time", "draw_time", "copy"] {
+        let mut app = fixture();
+        app.cfg.insert("translation_mode".into(), mode.into());
+        let reason = Some("translation_mode is set in the settings file for every game.");
+        assert_eq!(app.draw_time_reason(&shown), reason, "{mode}");
+        assert_eq!(app.draw_time(&shown), mode == "draw_time", "{mode}");
+    }
+
+    // Other engines are always a game copy.
+    let mut other = fixture();
+    other.entries[0].engine = "VXAce".into();
+    let vx = entry_of(&other);
+    assert_eq!(
+        other.draw_time_reason(&vx),
+        Some("This engine is always translated in a game copy.")
+    );
+
+    // Busy: the game's job reason, as for the game copy toggle.
+    let mut app = fixture();
+    app.switching.insert(shown.path.clone(), false);
+    assert!(menu_text(&mut app).contains("Translate on screen only"));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+fn entry_of(app: &App) -> library::Entry {
+    app.selected_entry().unwrap().clone()
+}
+
+/// Between "as it loads" and "on screen only" only the plugin's mode in the
+/// working copy's plugin list changes: no job, nothing rebuilt, saves kept.
+/// Ticking the game copy unticks "on screen only"; unticking it is load-time.
+#[test]
+fn the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves() {
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    let Ok(root) = std::env::var("RPGMRT_GUI_TEST_ROOT") else {
+        let root = std::env::temp_dir().join(format!("rpgmrt-gui-draw-{}", std::process::id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gui::tests::the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves",
+            ])
+            .env("RPGMRT_GUI_TEST_ROOT", &root)
+            .env("RPGMRT_HOME", root.join("home"))
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    };
+    let root = PathBuf::from(root);
+    let library = root.join("library");
+    let game = library.join("Fixture");
+    fs::create_dir_all(game.join("data")).unwrap();
+    fs::create_dir_all(game.join("js")).unwrap();
+    fs::create_dir_all(game.join("save")).unwrap();
+    fs::write(game.join("js/rmmz_core.js"), "// MZ").unwrap();
+    fs::write(game.join("js/plugins.js"), "var $plugins =\n[\n];\n").unwrap();
+    fs::write(game.join("Game.exe"), "MZ stub").unwrap();
+    fs::write(
+        game.join("data/System.json"),
+        r#"{"gameTitle":"テストゲーム"}"#,
+    )
+    .unwrap();
+    fs::write(game.join("data/Map001.json"), r#"{"events":[]}"#).unwrap();
+    config::ensure_dirs().unwrap();
+    let mut cache = cache::TranslationCache::new("Japanese", "English").unwrap();
+    cache.put("テストゲーム", "Test game");
+    cache.flush().unwrap();
+
+    let mut app = App {
+        cfg: Map::from_iter([("library_paths".into(), serde_json::json!([library]))]),
+        entries: library::list_dir(&library),
+        source: "Japanese".into(),
+        target: "English".into(),
+        selected: Some(0),
+        ..App::default()
+    };
+    for entry in &mut app.entries {
+        entry.source = Some("Japanese".into());
+        entry.progress = Some(library::Progress {
+            total: 1,
+            translated: 1,
+            ..Default::default()
+        });
+    }
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let page = |app: &mut App| {
+        said(&ctx.run(screen(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.game_tab(ui));
+        }))
+    };
+    let wait = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.busy() || !app.game_jobs.is_empty() || !app.pending_injections.is_empty() {
+            app.pump(&ctx);
+            assert!(
+                Instant::now() < deadline,
+                "GUI job timed out: {:?}",
+                app.error
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.pump(&ctx);
+    };
+    let entry = app.selected_entry().unwrap().clone();
+    app.translate_selected();
+    wait(&mut app);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let copy = workdir::copy_path_for(&game, "English");
+    let plugins = || fs::read_to_string(copy.join("js/plugins.js")).unwrap();
+    let detected = crate::detect::Game::detect(game.to_str().unwrap()).unwrap();
+    let mode = |app: &App| crate::game_mode::mode(&app.cfg, &detected);
+    assert!(page(&mut app).contains("translated as it loads"));
+    fs::write(copy.join("save/file1.rmmzsave"), "a save").unwrap();
+    // Every file in the copy but the plugin list, with its time and size.
+    let files = || {
+        let mut found = Vec::new();
+        let mut stack = vec![copy.clone()];
+        while let Some(dir) = stack.pop() {
+            for item in fs::read_dir(&dir).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if !path.ends_with("js/plugins.js") {
+                    let meta = fs::metadata(&path).unwrap();
+                    found.push((path, meta.modified().unwrap(), meta.len()));
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    let before = files();
+
+    for on in [true, false, true] {
+        app.set_draw_time(&entry, on, true);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(
+            app.game_jobs.is_empty() && app.switching.is_empty(),
+            "no job, no rebuild"
+        );
+        assert!(app.launching().is_none(), "Play shows no copying");
+        assert_eq!(app.draw_time(&entry), on);
+        assert_eq!(plugins().contains("\"draw_time\""), on, "{}", plugins());
+        assert!(plugins().contains("RPGMrtLoadTime"));
+        let want = if on {
+            crate::engine::mvmz::loadtime::TranslationMode::DrawTime
+        } else {
+            crate::engine::mvmz::loadtime::TranslationMode::LoadTime
+        };
+        assert_eq!(mode(&app), want);
+        let text = page(&mut app);
+        let row = if on {
+            "translated on screen only"
+        } else {
+            "translated as it loads"
+        };
+        assert!(text.contains(row), "{row} missing from {text}");
+        for same in ["(thin)", "Translation file"] {
+            assert!(text.contains(same), "{same} missing from {text}");
+        }
+        assert_eq!(files(), before, "nothing but the plugin list changed");
+    }
+
+    // Ticking the game copy unticks "on screen only".
+    app.set_game_copy(&entry, true, true);
+    assert!(!app.draw_time(&entry));
+    assert!(!crate::game_mode::recorded_draw_time(&app.cfg, &game));
+    wait(&mut app);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(!plugins().contains("RPGMrtLoadTime"));
+    assert_eq!(
+        app.draw_time_reason(&entry),
+        Some("Not used in a game copy.")
+    );
+    // Unticking it: both unticked is load-time.
+    app.set_game_copy(&entry, false, true);
+    wait(&mut app);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert_eq!(
+        mode(&app),
+        crate::engine::mvmz::loadtime::TranslationMode::LoadTime
+    );
+    assert!(plugins().contains("RPGMrtLoadTime") && !plugins().contains("\"draw_time\""));
+    assert_eq!(
+        fs::read_to_string(copy.join("save/file1.rmmzsave")).unwrap(),
+        "a save"
+    );
 }

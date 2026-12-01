@@ -222,7 +222,7 @@ impl App {
                 ui.horizontal(|ui| {
                     caption(ui, "Text fitting", "Fix text that doesn’t fit");
                     let old = self.fit_enabled;
-                    toggle(ui, &mut self.fit_enabled, "Enabled");
+                    state_toggle(ui, &mut self.fit_enabled);
                     if self.fit_enabled != old
                         && !self.set_setting("text_fit_enabled", self.fit_enabled.into())
                     {
@@ -307,7 +307,7 @@ impl App {
         ui.horizontal(|ui| {
             caption(ui, MONITORING_LABEL, MONITORING_NOTE);
             let before = self.monitor;
-            toggle(ui, &mut self.monitor, "Enabled").on_hover_text(MONITORING_HELP);
+            state_toggle(ui, &mut self.monitor).on_hover_text(MONITORING_HELP);
             if self.monitor != before && !self.set_setting("measure_coverage", self.monitor.into())
             {
                 self.monitor = before;
@@ -316,9 +316,19 @@ impl App {
             caption(ui, "Auto fix by default", AUTO_FIX_NOTE);
             let before = config::get_bool(&self.cfg, crate::autofix::DEFAULT_KEY, true);
             let mut on = before;
-            toggle(ui, &mut on, "Enabled").on_hover_text(AUTO_FIX_HELP);
+            state_toggle(ui, &mut on).on_hover_text(AUTO_FIX_HELP);
             if on != before {
                 self.set_setting(crate::autofix::DEFAULT_KEY, on.into());
+            }
+            // Beside Auto fix's default, the other choice new games start
+            // with: the page has to fit the smallest window without scrolling.
+            ui.add_space(24.0);
+            caption(ui, "Write new games into a game copy", GAME_COPY_NOTE);
+            let before = crate::game_mode::default_copy(&self.cfg);
+            let mut on = before;
+            state_toggle(ui, &mut on).on_hover_text(GAME_COPY_HELP);
+            if on != before {
+                self.set_setting(crate::game_mode::DEFAULT_KEY, on.into());
             }
         });
     }
@@ -345,10 +355,11 @@ impl App {
             #[cfg(target_os = "linux")]
             {
                 let mut gamescope = self.gamescope && installed;
+                let gamescope_word = state_word(gamescope);
                 if available(
                     ui,
                     (!installed).then_some(MISSING),
-                    egui::Checkbox::new(&mut gamescope, "Enabled"),
+                    egui::Checkbox::new(&mut gamescope, gamescope_word),
                 )
                 .changed()
                     && self.set_setting("gamescope", gamescope.into())
@@ -567,7 +578,7 @@ impl App {
                     "Keep the activity log between sessions",
                     "Save Activity locally",
                 );
-                toggle(ui, &mut keep, "Enabled");
+                state_toggle(ui, &mut keep);
             });
             if old != keep && self.set_setting(KEEP_KEY, keep.into()) {
                 if let Some(log) = session() {
@@ -675,6 +686,8 @@ fn save_field(
 pub(super) const MONITORING_LABEL: &str = "Active Translation Monitoring";
 const MONITORING_NOTE: &str = "Watches game text for coverage and Auto fix";
 const AUTO_FIX_NOTE: &str = "New games start with Auto fix on";
+const GAME_COPY_NOTE: &str = "New games start in a full game copy";
+const GAME_COPY_HELP: &str = "Each game remembers its own choice. Change one game from its ⋯ menu.";
 const MONITORING_HELP: &str = "Watches the text the game draws, to measure coverage and to let Auto fix find untranslated text.";
 const AUTO_FIX_HELP: &str = "New games start with Auto fix on. Each game remembers its own choice. Needs Active Translation Monitoring.";
 

@@ -202,6 +202,26 @@ impl Encoding {
         Ok((Self::Ascii, std::str::from_utf8(bytes)?.to_owned()))
     }
 
+    /// The name a decoder in the game's runtime knows this encoding by.
+    pub fn charset(&self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16Le => "utf-16le",
+            Self::Utf16Be => "utf-16be",
+            Self::Ascii => "us-ascii",
+            Self::ShiftJis(_) => "shift_jis",
+        }
+    }
+
+    /// The original file's byte offset of a boundary in the decoded text.
+    pub fn byte_offset(&self, source: &str, at: usize) -> usize {
+        match self {
+            Self::Utf8 | Self::Ascii => at,
+            Self::Utf16Le | Self::Utf16Be => source[..at].encode_utf16().count() * 2,
+            Self::ShiftJis(offsets) => offsets[at],
+        }
+    }
+
     pub fn encode(&self, text: &str) -> Result<Vec<u8>> {
         match self {
             Self::Ascii => {

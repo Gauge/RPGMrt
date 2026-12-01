@@ -181,6 +181,31 @@
                 !SceneManager.isSceneChanging();
         }
 
+        // Scene_Map.stop (MV and MZ) closes windows that onMapLoaded creates,
+        // so SceneManager.goto from a map scene whose map has not loaded yet
+        // throws in the game's own code. That scene can be waiting on its own
+        // map (no transfer) as well as on a transfer.
+        function unloadedMap(scene) {
+            return scene instanceof Scene_Map && scene._mapLoaded === false;
+        }
+
+        // Go to a fresh map scene, or, while the current one is still
+        // loading, load the reserved transfer into it. Without a reserved
+        // transfer it is left to finish loading its own map.
+        function gotoMap(target) {
+            var scene = SceneManager._scene;
+            if (!unloadedMap(scene)) {
+                SceneManager.goto(Scene_Map);
+                return;
+            }
+            var map = target || ($gamePlayer.isTransferring() && $gamePlayer.newMapId && $gamePlayer.newMapId());
+            if (map && typeof DataManager !== "undefined" && DataManager.loadMapData) {
+                // onMapLoaded performs the transfer only on a transfer scene.
+                scene._transfer = true;
+                DataManager.loadMapData(map);
+            }
+        }
+
         function recover(reason, scene, error) {
             // An event or common event can start its own transfer before an
             // operation times out. The active scene can still be loading.
@@ -199,7 +224,7 @@
             clearMapWork();
             if (!(scene instanceof Scene_Map) || SceneManager.isSceneChanging()) {
                 SceneManager.clearStack();
-                SceneManager.goto(Scene_Map);
+                gotoMap();
             }
         }
 
@@ -262,14 +287,7 @@
             recoveryDeadline = clock() + config.eventMs;
             $gamePlayer.reserveTransfer(recoveryMap, 0, 0, 2, 2);
             SceneManager.clearStack();
-            if (loadingTransfer(scene) && typeof DataManager !== "undefined") {
-                // MZ 1.7 SceneManager.goto calls stop on the current map,
-                // which needs windows that onMapLoaded has not created yet.
-                // Restart the pending load on that same scene instead.
-                DataManager.loadMapData(recoveryMap);
-            } else {
-                SceneManager.goto(Scene_Map);
-            }
+            gotoMap(recoveryMap);
             if (phase === "menus") {
                 menuTasks = menuTasks.filter(function (task) { return !task.symbol && !task.closeMain; });
             }
@@ -305,7 +323,7 @@
             recoveryDeadline = clock() + config.eventMs;
             $gamePlayer.reserveTransfer(map, $gamePlayer.x, $gamePlayer.y, $gamePlayer.direction(), 2);
             $gamePlayer.requestMapReload();
-            SceneManager.goto(Scene_Map);
+            gotoMap();
             return true;
         }
 

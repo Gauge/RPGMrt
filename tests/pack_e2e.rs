@@ -1,3 +1,4 @@
+mod pin;
 use rpgmrt::cache::{location_key, TranslationCache};
 use rpgmrt::extract::Seg;
 use rpgmrt::rpgmaker::text_key;
@@ -79,6 +80,7 @@ fn read_json(path: &Path) -> Value {
 }
 
 fn cli(home: &Path, action: &[&str], game: &Path, file: Option<&Path>, input: &str) -> Output {
+    pin::copy_mode(home);
     let mut command = Command::new(env!("CARGO_BIN_EXE_rpgmrt"));
     command
         .env("RPGMRT_HOME", home)
@@ -415,6 +417,11 @@ fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned();
+                // The translation file is written in both modes; the
+                // comparison is about what the pack carries.
+                if rel.starts_with("rpgmrt-translation.") || rel == ".rpgmrt-copy.json" {
+                    continue;
+                }
                 files.insert(rel, fs::read(&path).unwrap());
             }
         }

@@ -78,13 +78,53 @@ translation progress. **Auto** detects the source language. If it can't,
 choose it yourself.
 
 Press **Translate**. RPGMrt translates every missing line, checks each answer
-and saves it in its cache, then applies the cache to a separate working copy
-of the game. The original game folder is only read, never written. You can
-stop at any time: **Translate** carries on from where it stopped.
+and saves it in its cache, then writes the game's **translation file**
+(`rpgmrt-translation.<source>-<target>.json`) beside the game's `Game.exe`.
+That file is the only thing RPGMrt writes in the game's folder; everything
+else there is only read. You can stop at any time: **Translate** carries on
+from where it stopped.
+
+The game runs from a **working copy** that RPGMrt keeps in its own data
+folder. For MV and MZ games the copy is *thin*: it shares the original's files
+instead of duplicating them, and a small plugin applies the translation file
+as the game loads its text. This is **load-time translation**, the default.
+
+### Write translations into a game copy
+
+Some games load their text in ways load-time translation misses, and
+sometimes you want a copy that runs on its own, without RPGMrt's plugin.
+For those, tick **Write translations into a game copy** in the game page's
+**⋯** menu. The game then gets a full working copy with the translations
+written into its files. Untick it to go back. Switching keeps your
+translations and your saves; the **Play** button shows **Copying… N%** while
+it works. If you changed data files in the copy yourself, RPGMrt asks once
+before going back to load-time translation and keeps your files in the copy's
+`.rpgmrt-backup/` folder.
+
+### Translate on screen only
+
+A few games check their own text in code, and misbehave when it changes as
+they load. For those, tick **Translate on screen only** in the same **⋯**
+menu, just above the game copy choice. The game then keeps all of its
+original text in memory, and RPGMrt translates text only as it appears on
+screen. It uses the same translation file and thin working copy, and Auto fix
+works as usual. Switching to or from it is instant: nothing is copied or
+rebuilt, and your saves stay as they are. It can't be on together with
+**Write translations into a game copy** (ticking one unticks the other, and
+it's greyed out with "Not used in a game copy" while the game copy is on).
+With neither ticked, the game is translated as it loads.
+
+To start every new game in a game copy, turn on **Write new games into a game
+copy** under **Settings → Playing games**. Each game remembers its own choice.
+Games translated before RPGMrt 1.1 keep their full copy until you change them.
+Engines other than MV and MZ always use a game copy.
 
 ## 5. Play
 
-Press **▶ Play** to run the working copy. You don't have to wait for the
+Press **▶ Play** to run the working copy. The game page's details show what
+**Play runs** (ending in *translated as it loads* or *translated on screen
+only*), the **Working copy** (marked *thin* for both), the **Original** and,
+for both, the **Translation file**. You don't have to wait for the
 translation to finish: **Play** stays available while **Translate** runs
 (Translate becomes **Stop**), and while the game runs Play becomes **Close
 game**. The button keeps you told while it works: **Copying… N%**
@@ -128,14 +168,18 @@ runs; see [Switching models](live-translation.md#switching-models).
 
 A reviewed or hand-edited line is never replaced by a later Translate.
 
-## 7. Share a translation pack
+## 7. Share your translation
 
-Choose **Export translation pack** from the game page's **⋯** menu. The
-`.rpgmrt` file holds your translations, edits, glossary and per-game settings.
-It holds no game files and no source text. Anyone with their own copy of the
-game can choose **Import translation pack**, then press **Translate** to apply
-it to their working copy.
-See [Translation cache and packs](cache-format.md).
+To share your translation, copy the translation file
+(`rpgmrt-translation.<source>-<target>.json`) from beside your `Game.exe`
+into the other copy of the game, next to its `Game.exe`. That file is the
+whole translation, in both modes; it holds no game files. When RPGMrt next
+scans or opens that game, it takes the file in: its lines go into the cache
+(Activity says *"Translation file found beside the game: N lines taken in"*),
+and any line you edited or reviewed yourself is kept.
+
+Older `.rpgmrt` packs can still be read with `rpgmrt pack import` for one
+more release. See [The translation file](translation-file.md).
 
 ## If something goes wrong
 

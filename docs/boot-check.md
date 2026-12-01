@@ -81,6 +81,8 @@ tools/boot-check.sh --seconds 5 /path/to/sample-one /path/to/sample-two
 Pass `--bin` to use a different binary, `--proton` for a specific installed
 Proton, `--jobs` to run several games concurrently, and `--source` for games
 in another source language. Use `--report` to save separate comparisons.
+Pass `--mode load_time` to translate with the
+[translation file](translation-file.md) instead of the copy's data files.
 The Linux script needs Python 3, gamescope,
 unshare with user and network namespaces, and a local Proton installation
 for Windows builds. Proton builds that import `typing.Self` need Python
@@ -114,6 +116,25 @@ by the guard.
 
 Select MV and MZ games, including encrypted assets, the `www/` layout, a
 game with many plugins, and a native Linux build.
+
+### Load-time parity
+
+`tools/loadtime-parity.sh` checks that load-time mode gives the game the same
+data as copy mode. For each sample it translates with the marker service,
+adds `tests/loadtime_parity_dump.js` to the working copy as a plugin after
+each inject, and boots the copy twice: in copy mode, then in `load_time`
+mode. In each boot the probe loads
+the database and every map through `DataManager.loadDataFile` and dumps them.
+The two dumps must be equal, except label fields, which must hold the
+original in load-time mode and its answer in copy mode. It also reports:
+- the same comparison against the injected files;
+- whether the original folder changed beyond the translation file;
+- the translation file's size and per-file load timings from the plugin's
+  log.
+
+```sh
+tools/loadtime-parity.sh --source Japanese --source Korean --report out.json /path/to/a /path/to/b
+```
 
 To boot a working copy that already contains translations, pass its app
 directory and the copy path. The same headless isolation applies. The tool

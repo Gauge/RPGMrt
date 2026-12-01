@@ -14,7 +14,7 @@ use anyhow::Result;
 use serde_json::{Map, Value};
 use std::path::Path;
 
-pub trait AssetIndex {
+pub trait AssetIndex: Send + Sync {
     fn is_asset(&self, value: &str) -> bool;
     /// True when `value` starts the base name of a file under `img/`, so a
     /// plugin that matches image names by prefix would lose the match.

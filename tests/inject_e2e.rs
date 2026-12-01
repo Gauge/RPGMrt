@@ -3,6 +3,7 @@
 //! a temp directory — so the user's cache, config and game library are never
 //! touched, and the assertions run on the files the tool actually wrote.
 
+mod pin;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -62,6 +63,7 @@ fn synthetic_game(root: &Path) {
 }
 
 fn rpgmrt(home: &Path, args: &[&str]) -> String {
+    pin::copy_mode(home);
     let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .args(args)
         .env("RPGMRT_HOME", home)
@@ -1117,6 +1119,7 @@ fn inject_with_browser_source(
     profile_root: &Path,
     args: &[&str],
 ) -> String {
+    pin::copy_mode(home);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .env("RPGMRT_HOME", home)
         .env("WINEPREFIX", profile_root)

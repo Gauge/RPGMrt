@@ -7,10 +7,165 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
-## Unreleased
+## 1.2.4 — 2026-11-30
 
 ### Fixed
+- **RPGMrt no longer stops responding while a game plays with Auto fix
+  on:** the window could freeze for as long as Auto fix read the whole game
+  again. RPGMrt's own writes during play (the translation file, its backup
+  and the other files it keeps beside the game) made Auto fix think the
+  game had changed, so it read the game again after every batch, and the
+  window waited for that read to finish. Auto fix now ignores the files
+  RPGMrt writes, reads the game once per session, and the window never
+  waits for it. Saving the list of lines Auto fix still has and checking
+  the load-time log also moved off the window.
+- **Re-reading the screen monitor's records is faster:** a long play
+  session's records are read once; a later read only goes through what was
+  added since.
+
+### Added
+- With `RPGMRT_DEBUG` set, the debug log records how long the window's
+  frames take (p50, p99 and the slowest) and any frame slower than a
+  quarter of a second.
+
+## 1.2.3 — 2026-11-30
+
+### Fixed
+- **Games that check their own text drawing no longer react to RPGMrt:**
+  a game that keeps the engine's text-drawing function when it starts and
+  checks later that it is unchanged could decide it had been tampered with
+  and change its own screens (for example, adding a notice to every line).
+  RPGMrt now sets up its text drawing once, before the game's plugins load,
+  so the game finds the function it kept. This applies in every mode and
+  with the screen monitor on.
+
+## 1.2.2 — 2026-11-30
+
+### Fixed
+- **No more warning popup from a dialogue plugin in Translate on screen
+  only:** a plugin that takes over the game's message command and checks
+  at startup and on load that it still owns it no longer finds it replaced.
+  RPGMrt now reads where the running event is when a message, scrolling
+  text or a choice list is shown, instead of replacing the event commands
+  that show them. Messages and choices that need a different translation in
+  different places still get the right one.
+
+## 1.2.1 — 2026-11-30
+
+### Fixed
+- **Translate on screen only now really leaves the game's own text
+  untouched:** RPGMrt changes text only as it is drawn, never when the
+  game's code reads it. A plugin that resolved a name or a line at startup
+  and compared it with its original could see English and take the wrong
+  branch. The same fix applies when a game is translated as it loads: names
+  inserted into text are swapped only on screen.
+
+## 1.2.0 — 2026-11-30
+
+### Added
+- **Translate on screen only.** A new choice in the game page's **⋯** menu,
+  above **Write translations into a game copy**, for games that check their
+  own text in code. The game keeps every one of its original texts in
+  memory, and RPGMrt translates text only as it appears on screen:
+  messages, choices, names, scrolling text, help and descriptions, and
+  battle messages, laid out in English. It uses the same translation file,
+  thin working copy and Auto fix. The two choices can't both be on; with
+  neither, the game is translated as it loads, as before. Switching between
+  translating as it loads and on screen only is instant: nothing is copied
+  or rebuilt, and saves stay as they are. On the command line it's
+  `--mode draw_time` on `translate`, `inject` and `launch`.
+
+## 1.1.1 — 2026-11-30
+
+### Removed
+- **Local patches are removed:** RPGMrt no longer installs user-supplied
+  JavaScript into games. Patches installed earlier are taken out of working
+  copies the next time the game is played or injected.
+
+## 1.1.0 — 2026-11-30
+
+### Changed
+- **Games are translated as they load.** For MV and MZ games, Translate now
+  keeps the whole translation in one file,
+  `rpgmrt-translation.<source>-<target>.json`, beside the game's `Game.exe`,
+  and a small plugin applies it as the game loads its text. The game's own
+  files stay as they are: the translation file is the only thing RPGMrt
+  writes in the game's folder. If that folder can't be written, the file is
+  kept in the working copy and the game page says so.
+- **Thin working copies.** A new game's working copy shares the original's
+  files instead of duplicating them (cloned where the file system can, else
+  hard-linked), so it takes little extra space. Saves, and anything RPGMrt
+  or the game writes, stay the copy's own.
+- **Sharing a translation is copying one file.** The translation file is
+  written beside `Game.exe` in both modes. Copy it next to another copy's
+  `Game.exe`: RPGMrt takes it in when it scans that game ("Translation file
+  found beside the game: N lines taken in" in Activity), and never replaces
+  a line edited there.
+- **Translation packs are gone from the game page and the editor.** The
+  ⋯ menu's Export and Import translation pack items are removed;
+  `rpgmrt pack export` and `pack import` stay on the command line,
+  deprecated, for one more release.
+- **Existing games are unchanged by the upgrade.** A game already
+  translated into a full working copy keeps it, so nothing changes under a
+  player mid-game. Switch it from the ⋯ menu when you like.
+
+### Added
+- **Write translations into a game copy**, per game, in the game page's **⋯**
+  menu: a full working copy with the translations written into its files,
+  for games whose loaders load-time translation misses, or for a copy that
+  runs on its own. Switching either way keeps translations and saves; the
+  Play button shows **Copying… N%** while it works. If data files in the copy
+  were changed outside RPGMrt, it asks once and backs them up first.
+- **Write new games into a game copy** under Settings → Playing games, off by
+  default. Each game remembers its own choice.
+- The game page shows what **Play runs**, marks a thin **Working copy**, and
+  shows where the **Translation file** is.
+- **Auto fix shows its progress like Translate:** a progress card while it
+  works, during play and after the game closes, with **Stop** at any point
+  and **Continue** later. The lines it has seen are kept in a seen list, so
+  nothing is lost if the game or RPGMrt closes, and Continue picks up where it
+  left off.
+- **Plugin parameters and plugin text files** (CSV, TXT and JSON files that
+  plugins read) are translated as they load too, and menu labels drawn by
+  plugins (PIXI text and canvas text) are swapped as they are drawn.
+
+### Fixed
+- Diagnostics: the content explorer no longer leaves a map before the map
+  has finished loading, which made some games throw an error in their own
+  code.
+
+## 1.0.1 — 2026-11-29
+
+### Fixed
+- **Auto fix asks the model again.** In 1.0.0 it queued what it saw but
+  could skip every line without a request: message lines the copy already
+  shows in English were queued and then counted as couldn't, and lines the
+  cache answered were counted as fixed while the screen still showed the
+  original. Now every queued line with no usable answer is sent to the
+  model, judged by the same checks Translate uses.
+- **"Fixed" means it changed on screen.** A line answered from the cache,
+  or by the batch, gets its live row written, so the screen switches within
+  one poll. Only lines with a row count as fixed.
+- **Text built while the game runs.** A message drawn with a name or number
+  filled in is asked as its line from the game's data. Text a plugin
+  assembles (a custom menu list, a battle log) is asked as an on-screen
+  line, and a line built from a template with a number becomes a row that
+  also fits the next number.
+- **Lines coloured inside swap.** A line with a colour code in the middle
+  (a highlighted name) now switches to its translation in messages and in
+  plugin windows; before, its row never matched the draw.
+- **Faster batches.** The game is read once per play session instead of
+  once per batch (about 30 s each on a large game). A batch now takes the
+  model's time plus a fraction of a second.
+- Text Auto fix can't ask (not in the original language) is no longer
+  counted as couldn't. Activity names it in each batch's entry, with the
+  reason, and shows how many lines were sent to the model.
 - `rpgmrt scan` on Windows shows the game folder without the `\\?\` prefix.
+
+### Added
+- `rpgmrt autofix-explain <game> [--session latest]` replays a play
+  session's screen monitor feed through Auto fix and prints counts and
+  reason codes per stage, never game text, so the result can be shared.
 
 ## 1.0.0 — 2026-11-27
 

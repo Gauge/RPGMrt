@@ -10,7 +10,7 @@ game is never modified.
 > - **Works today:** RPG Maker MV/MZ on Linux, any OpenAI-compatible endpoint,
 >   the GUI and CLI, managed local models, safe Script-command
 >   text, supported plugin dialogue CSVs, plugin text prepared before play,
->   the overflow plugin, translation packs, **Auto fix** while playing,
+>   the overflow plugin, the shareable translation file, **Auto fix** while playing,
 >   Active Translation Monitoring, Run Diagnostics, the System check and
 >   saved Activity history.
 > - **Windows:** native launch, working copies, managed local models on the
@@ -187,8 +187,6 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   properties. The working copy uses target-script fallback fonts. The drawing
   plugin supports RTL runs; RTL game pairs remain outside the tested set.
 
-- **Local patches**: the game owner can enable their own JavaScript in
-  working copies through the CLI. See [Local patches](docs/local-patches.md).
 - **Game popups and errors** appear in Activity and the game page's Details.
   See [game diagnostics](docs/boot-check.md).
 
@@ -203,14 +201,15 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   See [`docs/saves.md`](docs/saves.md).
 
 ### Sharing
-- **Export and import a translation as one `.rpgmrt` file**: **today**.
-  - The file holds translations, overrides, the glossary and the per-game
-    settings, never game files or source text.
-  - On import it reports how much of your copy of the game it covers.
-  - Open **Export translation pack** or **Import translation pack** in the
-    game page’s **⋯** menu. See [Translation cache and packs](docs/cache-format.md)
-    for merge rules and CLI options.
-- An **advanced editor** for reviewing translations and preparing packs.
+- **Share the translation file**: **today**. The translation file beside
+  `Game.exe` is the whole translation, in both modes: copy it next to the
+  other copy's `Game.exe`, and RPGMrt takes it in when it scans that game,
+  keeping any line edited there. See
+  [The translation file](docs/translation-file.md).
+- `.rpgmrt` packs: `rpgmrt pack export` / `pack import` on the command line
+  only, deprecated, for one more release. See
+  [Translation cache and packs](docs/cache-format.md).
+- An **advanced editor** for reviewing translations.
   See [Edit translations](docs/editor.md) for search, editing, review,
   Improve, and the CLI commands.
 
@@ -223,7 +222,9 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - Screen overlays and OCR. RPGMrt changes the text inside the game's own
   working copy (in its files, and at draw time for text no file holds); it
   never reads the screen or draws over it.
-- Modifying original game files, or writing anything into a game's folder.
+- Modifying original game files. The only file RPGMrt writes in a game's
+  folder is its [translation file](docs/translation-file.md), beside
+  `Game.exe`.
 - Moving saves from a translated copy back to the original.
 - Distributing whole translated games.
 
@@ -309,8 +310,10 @@ thing Translate asks for, and the translated title replaces the original in
 the list (hover for the original). **Auto** identifies the source on your PC first. If it needs
 help, RPGMrt can ask a general chat model. Choose the source yourself if
 neither can decide. Games already in the target language can go straight to
-**Play**. **Translate** fills in missing and failed lines, then applies
-the cache to a working copy. **Play** launches that copy and creates it if
+**Play**. **Translate** fills in missing and failed lines, then writes the
+game's translation file, which a thin working copy applies as the game loads
+(or, with **Write translations into a game copy** in the ⋯ menu, writes the
+translations into a full working copy's files). **Play** launches that copy and creates it if
 needed, including for games you have yet to translate. You can play during
 translation and see new answers as the game redraws its text. See
 [Play while translating](docs/live-translation.md). With **Active
@@ -365,7 +368,6 @@ rpgmrt launch <game>          # run the selected translated copy
        [--check [--seconds N]]  # check start-up and the main menu, fail on a game error
 rpgmrt protons                # list installed Proton versions
 rpgmrt system-check           # what's missing on this PC, and the install-guide section
-rpgmrt patches <game> --list | --enable | --disable | --add <file.js> | --remove <name>
 rpgmrt activity --list        # list saved Activity sessions and their IDs
 rpgmrt activity --show <session|last> [--type <type>] [--game <title-or-path>] [--search <text>]
 rpgmrt library [--path <dir>] # list the game library and each folder's state
@@ -406,7 +408,6 @@ there on first start; see [Data folder](docs/platforms.md#data-folder)). Set
 - `activity/`: saved Activity history. See
   [Settings → Activity](docs/configuration.md#saved-activity).
 - `diagnostics/`: reports saved by **Run Diagnostics** and `rpgmrt diagnose`, each with a local issue-log folder (`<run>/issues.md`, `issues.jsonl`; these contain game text and stay on this computer), and `batch-*/` tables from `rpgmrt diagnose --batch` (no game text).
-- `patches/`: your [local patches](docs/local-patches.md).
 - `providers.json`, `state/`, `telemetry/`, `observe/`: written automatically.
   Telemetry stays on this machine.
 
@@ -463,7 +464,6 @@ read them before you share them.
 | [`docs/translation-checks.md`](docs/translation-checks.md) | how answers are checked before they are saved |
 | [`docs/script-text.md`](docs/script-text.md) | text inside Script commands |
 | [`docs/plugin-data-files.md`](docs/plugin-data-files.md) | plugin data-file discovery and dialogue formats |
-| [`docs/local-patches.md`](docs/local-patches.md) | your own JavaScript in working copies |
 
 **Developing RPGMrt**
 

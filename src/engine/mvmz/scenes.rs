@@ -24,6 +24,7 @@ pub(crate) struct ContextInfo {
     pub branches: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Group {
     pub key: String,
     pub kind: String,

@@ -145,9 +145,8 @@ never overwritten.
 where its role is proven (engine data read as content, or a literal handed to a
 proven display sink). When two rules disagree, the one that refuses to write
 wins. Rewritten scripts must still parse. Keys, identifiers, file names and
-plugin-command names are never translated. User-supplied
-[local patches](docs/local-patches.md) are opt-in per game and run only in
-working copies.
+plugin-command names are never translated. RPGMrt never installs
+user-supplied JavaScript into a game.
 
 **A7. Model output is untrusted input.** An answer is validated as a string to
 display, nothing more. It can never add fields, change code structure or escape
@@ -291,7 +290,6 @@ of the intended screen.
 | Saves | `docs/saves.md` |
 | Script-command text | `docs/script-text.md` |
 | Text overflow plugin | `docs/text-fit.md` |
-| Local patches | `docs/local-patches.md` |
 | Screen monitor and coverage | `docs/observe.md` |
 | Improve and finishing | `docs/improve.md` |
 | Play while translating and Auto fix | `docs/live-translation.md` |

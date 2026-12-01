@@ -1089,7 +1089,11 @@ for (const mz of [false, true]) {
                 };
                 function overlayResults() {
                     return JSON.stringify([directCanvasDraws,
-                        overlays.map(function(overlay) { return [overlay.pixi.text, overlay.font.text, overlay.dom.data]; })]);
+                        overlays.map(function(overlay) { return [overlay.pixi._text, overlay.font._text, overlay.dom.data]; })]);
+                }
+                // What the game reads back from its own pixi texts.
+                function overlayReads() {
+                    return JSON.stringify(overlays.map(function(overlay) { return [overlay.pixi.text, overlay.font.text]; }));
                 }
             `,
         ].join("\n");
@@ -1121,6 +1125,8 @@ for (const mz of [false, true]) {
         assert.deepEqual(JSON.parse(run("overlayResults()")), [
             Array(2).fill("DO NOT APPLY A SECOND TIME"), [Array(3).fill("DO NOT APPLY A SECOND TIME")],
         ]);
+        assert.deepEqual(JSON.parse(run("overlayReads()")), [Array(2).fill("Mira is here.")],
+            "the game reads back the text it assigned");
         assert.equal(diagnostics, 0);
         assert.equal(run("$gameMessage.allText()"), one[0], "other engine callers still receive raw text");
         assert.equal(run("$gameMessage._texts.length"), 1);
@@ -1419,7 +1425,8 @@ for (const mz of [false, true]) {
         assert.equal(run('last("status")'), "Lanternを持っている", "drawTextEx spans redraw");
         assert.equal(run("choices.placed"), 1, "a choice box is placed again for a longer answer");
         assert.equal(run('last("choices")'), "YesNo");
-        assert.equal(run("label.text"), "Lantern");
+        assert.equal(run("label._text"), "Lantern");
+        assert.equal(run("label.text"), "ランタン", "the game reads back the text it assigned");
         // The player advances: the second page follows, translated.
         run("win.pause = false; win._waitCount = 0; type()");
         assert.equal(run("page()"), "Let's rest at the inn.");
@@ -1457,6 +1464,63 @@ for (const mz of [false, true]) {
         run("win.update()");
         assert.equal(run("page()"), "A bell rang.");
         assert.equal(run("win.pause"), true);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
+// Load-time translation hands its live answers over directly: drawn rows
+// through __rpgmrtLiveRows.apply, then a redraw. A forced redraw (the data
+// in memory changed) refreshes every window on screen, also one whose
+// drawn text has no row of its own.
+for (const mz of [false, true]) {
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-file-"));
+    try {
+        fs.writeFileSync(join(root, ".rpgmrt-source"), "");
+        const setup = messageEngine + String.raw`
+            var $dataItems = [null, { name: "回復薬", description: "体力を回復する" }];
+            function Window_ItemList() { Window_Base.call(this); }
+            Window_ItemList.prototype = Object.create(Window_Base.prototype);
+            Window_ItemList.prototype.constructor = Window_ItemList;
+            Window_ItemList.prototype.refresh = function() {
+                marks.list = drawn.length;
+                this.drawText($dataItems[1].description, 0, 0, 400);
+            };
+            function Window_Help() { Window_Base.call(this); this._text = ""; }
+            Window_Help.prototype = Object.create(Window_Base.prototype);
+            Window_Help.prototype.constructor = Window_Help;
+            Window_Help.prototype.refresh = function() { marks.help = drawn.length; this.drawText(this._text, 0, 0, 400); };
+            var list = new Window_ItemList();
+            var help = new Window_Help();
+            var marks = {};
+            function last(window) {
+                return drawn.slice(marks[window] || 0).filter(function(x) { return x.window === window; })
+                    .map(function(x) { return x.text; }).join("");
+            }
+            list.contents.owner = "list"; help.contents.owner = "help";
+        `;
+        const run = runtime(mz, {}, setup, {
+            Buffer, require,
+            process: { cwd: () => root, versions: {} },
+            setInterval() { return 1; },
+            clearInterval() {},
+            setTimeout() {},
+        });
+        run('list.refresh(); help._text = "回復薬"; help.refresh();');
+        assert.equal(run('last("list")'), "体力を回復する");
+        assert.equal(run("typeof window.__rpgmrtLiveRows.apply"), "function");
+        // A drawn row: the help window is stale and redrawn without force.
+        run('window.__rpgmrtLiveRows.apply([{ v: 1, exact: ["回復薬", "Potion"] }, { v: 2 }]);' +
+            "window.__rpgmrtLiveRows.redraw(false);");
+        assert.equal(run('last("help")'), "Potion", "a bad row is skipped, the good one applied");
+        assert.equal(run('last("list")'), "体力を回復する", "nothing stale in the list");
+        // The data changed in memory (an operation applied live): only a
+        // forced redraw shows it.
+        run('$dataItems[1].description = "Restores health.";');
+        run("window.__rpgmrtLiveRows.redraw(false);");
+        assert.equal(run('last("list")'), "体力を回復する");
+        run("window.__rpgmrtLiveRows.redraw(true);");
+        assert.equal(run('last("list")'), "Restores health.");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
@@ -1789,6 +1853,97 @@ for (const mz of [false, true]) {
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }
+}
+// A custom list window (SceneCustomMenu draws its rows with drawTextEx and
+// no width) and a message both draw a line coloured inside. Its live row is
+// keyed by the plain text the screen monitor saw, and swaps the whole line.
+// A log line built from a template swaps through a numeric row, with a
+// number the row was not made from.
+for (const mz of [false, true]) {
+    const table = JSON.stringify({
+        version: 1,
+        exact: [["宝箱を開けた。", "Opened the chest."],
+            ["ハロルドは剣を手に入れた！", "Harold got a sword!"]],
+        patterns: [],
+        numeric: [[["スライムに", 0, "のダメージ！"], ["The slime took ", 0, " damage!"]]],
+    });
+    const run = runtime(mz, { backstop: table }, messageEngine + String.raw`
+        function Window_CustomMenuDataList() { Window_Base.call(this, 400, 200); }
+        Window_CustomMenuDataList.prototype = Object.create(Window_Base.prototype);
+        Window_CustomMenuDataList.prototype.constructor = Window_CustomMenuDataList;
+        function Window_USKLOG() { Window_Base.call(this, 400, 200); }
+        Window_USKLOG.prototype = Object.create(Window_Base.prototype);
+        Window_USKLOG.prototype.constructor = Window_USKLOG;
+        function shownText() { return drawn.map(function(d) { return d.text; }).join(""); }`);
+    run('drawn.length = 0; controls.length = 0; new Window_CustomMenuDataList().drawTextEx("\\\\I[5]\\\\C[2]宝箱\\\\C[0]を開けた。", 0, 0)');
+    assert.equal(run("shownText()"), "Opened the chest.", "the list row is swapped whole");
+    assert.equal(run("JSON.stringify(controls.map(function(c) { return c[0]; }))"), "[5]",
+        "the icon at the start of the row stays");
+    run('drawn.length = 0; new Window_USKLOG().drawTextEx("\\\\C[2]スライム\\\\C[0]に37のダメージ！", 0, 0)');
+    assert.equal(run("shownText()"), "The slime took 37 damage!", "a log line swaps through its numeric row");
+    run('drawn.length = 0; $gameMessage._texts = ["\\\\C[2]ハロルド\\\\C[0]は剣を手に入れた！"]; win.startMessage(); type();');
+    assert.equal(run("page()"), "Harold got a sword!", "a coloured message line is swapped whole");
+}
+// Draw-time translation: the load-time plugin in draw_time mode swaps a
+// short source block for its long English answer as the message window reads
+// it, before layout, so text fit wraps and pages the English. The game's own
+// message text and data stay original.
+for (const mz of [false, true]) {
+    globalThis.__rpgmrtLoadTimeTest = true;
+    const LT = require(join(__dirname, "../assets/RPGMrtLoadTime.js"));
+    const loadTime = readFileSync(join(__dirname, "../assets/RPGMrtLoadTime.js"), "utf8");
+    const answer = "Look for the key to the old door. It is hidden somewhere in the house at the far " +
+        "end of the village road, under the stairs.";
+    const list = [{ code: 101, indent: 0, parameters: ["", 0, 0, 2] },
+        { code: 401, indent: 0, parameters: ["扉の鍵を探して。"] }, { code: 0, indent: 0, parameters: [] }];
+    const map = { events: [null, { pages: [{ list }] }] };
+    const translation = { v: 1, labels: {}, files: { "data/Map001.json": [
+        { op: "splice", at: "/events/1/pages/0/list", index: 1, remove: 1, was: LT.wasHash(list),
+          insert: [{ code: 401, indent: 0, parameters: [answer] }] }] } };
+    const run = runtime(mz, {}, messageEngine + String.raw`
+        function Game_Interpreter() {}
+        Game_Interpreter.prototype.command101 = function() {
+            $gameMessage._texts = [];
+            for (var i = this._index + 1; this._list[i] && this._list[i].code === 401; i++) {
+                $gameMessage.add(this._list[i].parameters[0]);
+            }
+            return true;
+        };
+        var __rpgmrtLoadTimeTest = true;
+        var mapText = ${JSON.stringify(JSON.stringify(map))};
+        var $dataMap = JSON.parse(mapText);`);
+    run(loadTime);
+    run(`var queued = [];
+        RPGMrtLoadTime.installEarly(window, ${JSON.stringify(translation)},
+            [[0x3041, 0x3096], [0x30a1, 0x30fa], [0x4e00, 0x9fff]], function() {}, {
+                drawTime: true, schedule: function(fn) { queued.push(fn); },
+                read: function(key) { return key === "data/Map001.json" ? mapText : null; }
+            }).late();
+        while (queued.length) queued.shift()();
+        var interpreter = new Game_Interpreter();
+        interpreter._list = $dataMap.events[1].pages[0].list;
+        interpreter._index = 0;
+        interpreter.command101();`);
+    run("drawn.length = 0; pages.length = 0; win.pause = false; win._waitCount = 0; win.startMessage(); type();");
+    const first = run("page()");
+    assert.ok(run("win.pause"), "the first page waits for the player");
+    assert.ok(first.length > 0 && first.length < answer.replace(/ /g, "").length,
+        "the long answer does not fit one page: " + first);
+    assert.ok(/^Look for the key/.test(first), "the first page is English: " + first);
+    const shown = [first];
+    for (let i = 0; i < 6 && run("win._textState !== null"); i++) {
+        run("win.pause = false; win._waitCount = 0; type();");
+        shown.push(run("page()"));
+    }
+    assert.ok(shown.length > 1, "the answer is paged");
+    const glyphs = (text) => text.replace(/\s+/g, "");
+    assert.equal(glyphs(shown.join("")), glyphs(answer), "every page together is the whole answer");
+    check(run('drawn.every(function(d) { return d.window !== "message" || d.size >= 8; })'),
+        "no message glyph is drawn below the 8 px floor");
+    check(run('drawn.some(function(d) { return d.window === "message" && d.y > 0; })'),
+        "the answer wraps onto further lines");
+    assert.equal(run("$gameMessage.allText()"), "扉の鍵を探して。", "the game's own read stays original");
+    assert.equal(run("mapText === JSON.stringify($dataMap)"), true, "the map data stays original");
 }
 console.log("TextFit fits live answers inside the visible window for MV and MZ.");
 console.log("TextFit live redraw fixtures passed for MV and MZ.");

@@ -209,6 +209,13 @@ pub fn defaults() -> Map<String, Value> {
         "translate_script_literals": "allowlist",
         "display_sinks": [],
         "never_sinks": [],
+        // Each game is translated as it loads (the translation file beside
+        // its executable, a thin working copy) or written into a full game
+        // copy; this is the choice new games start with (game_mode.rs).
+        // `translation_mode` ("copy" | "load_time" | "draw_time") and `working_copy`
+        // ("full" | "thin") are not defaults: set by hand, they override
+        // every game's own choice.
+        "copy_mode_default": false,
         "text_fit_enabled": true,
         "text_backstop_enabled": true,
         "text_fit_min_font_size": DEFAULT_TEXT_FIT_MIN_FONT_SIZE,
@@ -667,6 +674,23 @@ pub(crate) fn lock_file(path: &Path) -> Result<fs::File> {
     lock.lock()
         .with_context(|| format!("could not lock {}", path.display()))?;
     Ok(lock)
+}
+
+/// Read a regular file, or `None` when it is absent. Links and other
+/// non-regular files are refused.
+pub(crate) fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => anyhow::ensure!(
+            meta.is_file() && !crate::platform::is_link(&meta),
+            "expected a regular file at {}",
+            path.display()
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("checking {}", path.display())),
+    }
+    fs::read(path)
+        .map(Some)
+        .with_context(|| format!("reading {}", path.display()))
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {

@@ -37,9 +37,8 @@ the unsaved text. Reopen the editor to see the current answer.
 **Improve** checks the selected line using [the Improve process](improve.md):
 scene context, two candidates and a judge. The line list remains usable during the request. **Use
 suggestion** saves the proposed text as a location override. **Keep current**
-dismisses it. The editor uses the game page’s exporter for **Export translation
-pack**. Use **Translate** or the CLI’s **Inject** to apply saved edits to the
-working copy.
+dismisses it. Use **Translate** or the CLI’s **Inject** to apply saved edits
+to the working copy and the translation file.
 
 ## Command line
 

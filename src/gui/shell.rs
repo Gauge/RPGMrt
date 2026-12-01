@@ -106,6 +106,7 @@ pub fn run() -> anyhow::Result<()> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let frame_start = std::time::Instant::now();
         self.pump(ctx);
         self.window.observe(ctx);
         #[cfg(all(debug_assertions, not(test)))]
@@ -117,6 +118,7 @@ impl eframe::App for App {
         self.draw(ctx);
         #[cfg(all(debug_assertions, not(test)))]
         screenshots::after_draw(self, ctx);
+        self.frame_times.record(frame_start.elapsed());
     }
 
     /// eframe has just stored the window; a minimized one is replaced.
@@ -266,6 +268,7 @@ impl App {
         self.selected = Some(index);
         self.confirm_clear = false;
         self.confirm_rebuild = false;
+        self.confirm_switch = None;
         self.error = self.game_errors.get(&entry.path).cloned();
         self.error_details = false;
         self.scan = None;

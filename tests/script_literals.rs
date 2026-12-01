@@ -5,6 +5,7 @@
 //! around it stays byte-identical, a string the scripts read as a key survives
 //! in both copies, and a second run changes nothing.
 
+mod pin;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -71,6 +72,7 @@ fn synthetic_game(root: &Path) {
 }
 
 fn rpgmrt(home: &Path, args: &[&str]) -> String {
+    pin::copy_mode(home);
     let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .args(args)
         .env("RPGMRT_HOME", home)

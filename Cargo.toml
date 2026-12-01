@@ -1,6 +1,6 @@
 [package]
 name = "rpgmrt"
-version = "1.0.0"
+version = "1.2.4"
 edition = "2021"
 default-run = "rpgmrt"
 description = "Translate RPG Maker MV/MZ games with a language model into a playable translated copy, without modifying the original"

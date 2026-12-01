@@ -34,9 +34,18 @@ parser.add_argument("--proton")
 parser.add_argument("--existing-home", type=Path,
                     help="Boot existing working copies from this RPGMRT_HOME without translating them")
 parser.add_argument("--source", default="Japanese")
+parser.add_argument("--mode", choices=("default", "copy", "load_time", "draw_time"), default="default",
+                    help="translation_mode for the translated working copy "
+                         "(default: none set, so the game's own mode, load-time for a new MV/MZ game)")
 parser.add_argument("--seconds", default=5, type=int)
 parser.add_argument("--jobs", default=1, type=int)
 parser.add_argument("--report", type=Path, help="Write the comparison to this Markdown file")
+parser.add_argument("--working-copy", choices=["default", "full", "thin"], default="default",
+                    help="How the working copies are built (default: none set, so thin for "
+                         "load-time translation and full for a game copy)")
+parser.add_argument("--trial-dir", type=Path, default=Path("target/trial-home"),
+                    help="Where the temporary homes go (default: target/trial-home); put it on "
+                         "the games' file system to test hard-linked thin copies")
 parser.add_argument("games", nargs="+", type=Path)
 args = parser.parse_args()
 if args.jobs < 1 or args.seconds < 0:
@@ -45,7 +54,7 @@ built_binary = Path(args.bin).resolve(strict=True)
 report_dir = Path("target/boot-check")
 report_dir.mkdir(parents=True, exist_ok=True)
 existing_home = args.existing_home.resolve(strict=True) if args.existing_home else None
-trial_dir = Path("target/trial-home").resolve()
+trial_dir = args.trial_dir.resolve()
 trial_dir.mkdir(parents=True, exist_ok=True)
 boot_env = headless_env()
 describe_env(boot_env)
@@ -327,11 +336,16 @@ def check_one(case):
         home = Path(directory)
         env = boot_env | {"RPGMRT_HOME": directory, "NO_PROXY": "127.0.0.1",
                           "no_proxy": "127.0.0.1"}
-        (home / "config.json").write_text(json.dumps({
+        config = {
             "config_version": 2, "source_language": args.source, "target_language": "English",
             "connections": [{"id": model, "name": model, "address": endpoint, "model": model}],
             "active_connection": model,
-        }))
+        }
+        if args.working_copy != "default":
+            config["working_copy"] = args.working_copy
+        if args.mode != "default":
+            config["translation_mode"] = args.mode
+        (home / "config.json").write_text(json.dumps(config))
         baseline = boot(game, env)
         before = boot_details(baseline)
         if before == "No supported executable" and any(

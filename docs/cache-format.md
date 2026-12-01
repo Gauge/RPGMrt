@@ -52,9 +52,9 @@ the shared draft. Improve saves accepted changes in the location map and backs u
 replacing existing entries.
 
 Moving or renaming the original game folder changes its path-based key and
-leaves the old overrides behind. Export a translation pack before moving the
-folder, then import it for the game at its new location to carry the overrides
-across.
+leaves the old overrides behind. Move the game's translation file
+(beside `Game.exe`) with the folder: RPGMrt takes it in when it scans the
+game at its new location, below any line edited there.
 
 `cache/<pair>.games.txt` records folder names for the library. A game is
 added the moment Translate starts for the pair, before any line is answered,
@@ -89,6 +89,13 @@ reader supports are preserved and reported.
 
 ## Translation packs
 
+> **Deprecated.** From 1.1 the [translation file](translation-file.md)
+> beside `Game.exe` is the translation, in both modes: to share it, copy it
+> next to the other copy's `Game.exe`, and RPGMrt takes it in when it scans
+> that game. The game page has no pack export or import any more.
+> `rpgmrt pack export` and `rpgmrt pack import` keep working, unchanged, for
+> one more release and are then removed.
+
 A `.rpgmrt` pack is UTF-8 JSON. JSON lets the tool share and inspect a single
 file using its existing serializer and requires no archive dependency.
 
@@ -117,8 +124,7 @@ previous file before replacing it.
 
 Packs carry translation answers, hashes, and translation settings. Game
 files, raw source fields, free-form policy evidence and unrelated cache
-entries stay on the originating machine. [Local patches](local-patches.md)
-stay in the user's app directory.
+entries stay on the originating machine.
 
 Use the game page’s **⋯** menu, or run:
 

@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+mod pin;
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -69,6 +70,7 @@ impl Fixture {
     fn command_with_proton_log(&self, args: &[&str], proton_log: &str) -> Output {
         let mut path = vec![self.root.join("bin")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        pin::copy_mode(&self.root.join("home"));
         Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
             .args(args)
             .env("PATH", std::env::join_paths(path).unwrap())

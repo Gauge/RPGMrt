@@ -50,8 +50,6 @@ look for problems:
   namespaces and a read-only view of the host. A way for a game to escape that
   sandbox, or to reach the network from it, is a security bug. On Windows the
   disposable copy runs in a normal window without that isolation.
-- **Local patches.** JavaScript you add as a local patch runs inside the game,
-  in working copies only, and only when you enable it for that game.
 
 Out of scope: problems in the games themselves, in Proton, Wine, NW.js or
 llama.cpp (please report those upstream), and behaviour that needs an

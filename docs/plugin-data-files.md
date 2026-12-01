@@ -25,6 +25,10 @@ embedded quotes as display text. The writer validates each edited cell by
 parsing it again under the same rules. UTF-8, Unicode BOMs, and Windows-31J
 (`shift_jis`) are supported. Edits must round-trip in the original encoding.
 Re-injecting identical translations changes zero CSV bytes.
+With load-time translation (the default), the copy keeps the original CSV.
+The edited cells become `cell` operations in the
+[translation file](translation-file.md), applied as a plugin reads the file
+through `fs`, `XMLHttpRequest` or `fetch`.
 
 Each message cell contains an ordered scene. Translate receives the
 speaker from `:name` and tracks pages, including explicit `:page` breaks.

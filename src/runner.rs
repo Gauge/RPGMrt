@@ -334,7 +334,7 @@ fn launch_game_inner(
             if explorer.is_some() {
                 crate::engine::mvmz::explorer::install(&game, wd, true)?;
             }
-            crate::engine::mvmz::local_patches::install(&game, wd, "Play", log);
+            crate::engine::mvmz::retired_patches::remove_logged(&game, wd, log);
         }
         GameRef::from(&game)
     } else {
@@ -611,6 +611,7 @@ fn launch_game_inner(
         started: Instant::now(),
         emitted: HashSet::new(),
         manual_game_gpu: manual_game_gpu.filter(|_| has_boot_guard),
+        link_problems: None,
     })
 }
 
@@ -875,9 +876,18 @@ pub(crate) struct RunningGame {
     started: Instant,
     emitted: HashSet<usize>,
     manual_game_gpu: Option<String>,
+    /// What the after-session link check found, once the game has exited.
+    link_problems: Option<Vec<String>>,
 }
 
 impl RunningGame {
+    fn after_session(found: &mut Option<Vec<String>>, errors: &Path, report: &mut BootReport) {
+        let copy = errors.parent().expect("the game log lives in a copy");
+        let problems =
+            found.get_or_insert_with(|| crate::workdir::report_links_after_session(copy));
+        report.problems.extend(problems.iter().cloned());
+    }
+
     fn wait_for_webgl_failure(&self) -> Result<bool> {
         let deadline = self.started + Duration::from_secs(20);
         loop {
@@ -911,6 +921,9 @@ impl RunningGame {
     pub(crate) fn report(&mut self) -> Result<BootReport> {
         let running = self.is_running();
         let mut report = report(&self.errors, &self.run, !running)?;
+        if !running {
+            Self::after_session(&mut self.link_problems, &self.errors, &mut report);
+        }
         let copy = self.errors.parent().expect("the game log lives in a copy");
         report.record_activity(&self.activity_game, copy, &mut self.emitted, !running);
         if running
@@ -927,7 +940,8 @@ impl RunningGame {
 
     fn finish(mut self) -> Result<BootReport> {
         self.process.wait()?;
-        let report = report(&self.errors, &self.run, true)?;
+        let mut report = report(&self.errors, &self.run, true)?;
+        Self::after_session(&mut self.link_problems, &self.errors, &mut report);
         let copy = self.errors.parent().expect("the game log lives in a copy");
         report.record_activity(&self.activity_game, copy, &mut self.emitted, true);
         Ok(report)
@@ -1168,6 +1182,7 @@ mod tests {
                             started: Instant::now(),
                             emitted: HashSet::new(),
                             manual_game_gpu: gpu,
+                            link_problems: None,
                         })
                     },
                 )

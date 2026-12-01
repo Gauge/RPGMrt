@@ -1,3 +1,4 @@
+mod pin;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -8,6 +9,7 @@ fn write(path: &Path, content: &str) {
 }
 
 fn cli(root: &Path, args: &[&str]) -> (Output, String) {
+    pin::copy_mode(&root.join("home"));
     let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .env("RPGMRT_HOME", root.join("home"))
         .args(args)

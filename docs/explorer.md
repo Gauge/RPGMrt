@@ -38,6 +38,8 @@ length in characters. A source echo with a marker prefix triggered
 the normal validator's rejection or partial path in the earlier sweep.
 Pass `--source` to
 override automatic source detection and `--target` to choose the target.
+`--mode load_time` translates with the
+[translation file](translation-file.md) instead of the copy's data files.
 When the source matches the target, the harness tries a different target
 so the marker can be applied. `--bin` selects the binary and `--proton`
 selects a local installation. The harness allows one to three jobs and

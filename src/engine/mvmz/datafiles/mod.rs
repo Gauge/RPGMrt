@@ -426,6 +426,7 @@ pub(super) fn apply(
     let mut applied = 0;
     let mut refused = 0;
     let mut scripts = 0;
+    let mut cells = Vec::new();
     let mut texts = BTreeMap::new();
     for (path, original) in locs {
         if let Some((row, col, line)) = indices(path) {
@@ -539,6 +540,17 @@ pub(super) fn apply(
             refused += cell_texts + cell_scripts;
             continue;
         }
+        cells.push(data::TextCell {
+            row: row_index,
+            col,
+            span: cell.span.clone(),
+            bytes: table.encoding.byte_offset(&table.source, cell.span.start)
+                ..table.encoding.byte_offset(&table.source, cell.span.end),
+            value: cell.value.clone(),
+            translated: value.clone(),
+            raw: table.encoding.encode(&candidate)?,
+            to: candidate.clone(),
+        });
         if needs_quotes {
             replacements.push((cell.span.start..cell.span.start, "\"".into()));
         }
@@ -558,6 +570,29 @@ pub(super) fn apply(
         return Ok((0, refused, 0));
     }
     let bytes = csv::patch(&table.source, &table.bytes, &table.encoding, replacements)?;
+    // Load-time mode: the copy keeps the original file, and the edited
+    // cells become `cell` operations in the translation file.
+    let charset = table.encoding.charset();
+    let Table {
+        source,
+        bytes: original,
+        ..
+    } = table;
+    let kept = data::capture(|files| {
+        files.texts.insert(
+            file.to_owned(),
+            data::TextCapture {
+                source,
+                original,
+                bytes: bytes.clone(),
+                charset,
+                cells,
+            },
+        );
+    });
+    if kept {
+        return Ok((applied, refused, scripts));
+    }
     let rel = format!("{}/{file}", game.data_base);
     if std::fs::read(wd.join(&rel))? == bytes {
         return Ok((0, refused, 0));

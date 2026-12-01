@@ -1,8 +1,7 @@
 # Runtime text display
 
 `inject` installs `js/plugins/TranslatorTextFit.js` in the working copy and
-adds it after the game's plugins in `plugins.js`. Enabled
-[local patches](local-patches.md) load after it. The bundled JavaScript is
+adds it after the game's plugins in `plugins.js`. The bundled JavaScript is
 the source of truth.
 The plugin fits bounded bitmap text, rich text blocks, and message windows.
 The overflow controls are configured through the settings in
@@ -180,7 +179,10 @@ session sees the translated draw.
 Templates can contain numbered `%N` and RPG Maker `\V[n]`, `\N[n]`, or
 `\P[n]` slots. An observed label with a live count such as `Found 0 / 25`
 can also yield a numeric pattern when the answer preserves both values in
-order. The numeric slots match the digits in JavaScript’s rendered integers
+order. A line Auto fix answers from the screen (runtime-only) whose answer
+keeps each of its one or two numbers exactly once also yields a numeric
+pattern, in the answer's own order: a log line built from a template swaps
+the next time with other numbers. The numeric slots match the digits in JavaScript’s rendered integers
 and draw the current values. Templates need literal anchors, and ambiguous
 matches keep the original display text. See [the coverage queue](observe.md#queued-lines-and-coverage-reports)
 for observed cache misses.
@@ -207,7 +209,12 @@ values before rich text is matched. The backstop supports the following
 display APIs.
 
 - Bitmap and rich-text draws, including the message renderer and the stock
-  battle log's `drawLineText`.
+  battle log's `drawLineText`. A rich-text line with formatting codes inside
+  it (`\C[2]名前\C[0]は…`) is matched by its plain text, the form the
+  screen monitor records, and swapped whole: icon and size codes at its
+  edges stay, its colours go, since the answer orders the words differently.
+  Plugin windows that draw with `drawTextEx` (a custom menu list, a log
+  window) take the same path.
 - Direct Canvas 2D `fillText` and `strokeText`, including offscreen canvases.
   Fitting uses the caller's width or the available canvas width when the
   transform and alignment establish it. Draws keep their anchor, and a later

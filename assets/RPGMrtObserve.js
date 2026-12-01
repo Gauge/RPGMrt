@@ -58,6 +58,38 @@ function _rpgmrtFail(stage, e) {
   } catch (e2) {}
 }
 
+/**
+ * Bitmap.prototype.drawText, replaced once for every RPGMrt script (the
+ * same function in BootGuard, LoadTime, TextFit and the observer). The first
+ * RPGMrt script in the plugin list replaces it before the game's plugins
+ * load, so a plugin that keeps the function it found at load and compares
+ * it later still finds the same one. `use(make)` adds a hook, `make(draw)`
+ * returning a function around `draw`: inside the shared replacement while
+ * no game plugin has replaced it since (each hook added later runs outside
+ * the ones before it), otherwise on top, as a wrapper of its own.
+ */
+function rpgmrtDrawTextHooks(Bitmap) {
+  if (typeof Bitmap !== "function" || !Bitmap.prototype || typeof Bitmap.prototype.drawText !== "function") { return null; }
+  var hub = Bitmap.__rpgmrtDrawText;
+  if (hub && hub.version === 1) { return hub; }
+  var current = Bitmap.prototype.drawText;
+  var dispatch = function () { return current.apply(this, arguments); };
+  hub = {
+    version: 1,
+    dispatch: dispatch,
+    use: function (make) {
+      var proto = Bitmap.prototype;
+      if (proto.drawText === dispatch) { current = make(current); }
+      else { proto.drawText = make(proto.drawText); }
+    },
+  };
+  Bitmap.prototype.drawText = dispatch;
+  try {
+    Object.defineProperty(Bitmap, "__rpgmrtDrawText", { value: hub, configurable: true, writable: true });
+  } catch (e) { Bitmap.__rpgmrtDrawText = hub; }
+  return hub;
+}
+
 var RPGMrtObserve = (function () {
 try {
   "use strict";
@@ -241,82 +273,85 @@ try {
   function hookBitmap() {
     if (bitmapHooked || typeof Bitmap === "undefined") return;
     bitmapHooked = true;
-    var orig = Bitmap.prototype.drawText;
-    Bitmap.prototype.drawText = function (text, x, y, maxWidth, maxHeight, align) {
-      if (wrappedLabel && wrappedLabel.bitmap === this && wrappedLabel.seen) {
-        return engineDraw(orig, this, arguments);
-      }
-      try {
-        if (enabled) {
-          var capturedText = text;
-          if (wrappedLabel && wrappedLabel.bitmap === this) {
-            wrappedLabel.seen = true;
-            capturedText = wrappedLabel.text;
+    var hooks = rpgmrtDrawTextHooks(Bitmap);
+    if (!hooks) return;
+    hooks.use(function (orig) {
+      return function (text, x, y, maxWidth, maxHeight, align) {
+          if (wrappedLabel && wrappedLabel.bitmap === this && wrappedLabel.seen) {
+            return engineDraw(orig, this, arguments);
           }
-          var id = this._rpgmrtObserveId || (this._rpgmrtObserveId = ++nextBitmapId);
-          if (diagnostic && sitesCount < 2048 && typeof capturedText === "string" &&
-              capturedText.length > 1 && capturedText.length <= 4096 &&
-              pendingSites.length < 128) {
-            var siteKey = id + "|" + capturedText;
-            if (!sitesSeen[siteKey]) {
-              sitesSeen[siteKey] = true;
-              sitesCount++;
-              pendingSites.push({ b: this, t: capturedText, stack: String(new Error().stack || "").slice(0, 4096) });
+          try {
+            if (enabled) {
+              var capturedText = text;
+              if (wrappedLabel && wrappedLabel.bitmap === this) {
+                wrappedLabel.seen = true;
+                capturedText = wrappedLabel.text;
+              }
+              var id = this._rpgmrtObserveId || (this._rpgmrtObserveId = ++nextBitmapId);
+              if (diagnostic && sitesCount < 2048 && typeof capturedText === "string" &&
+                  capturedText.length > 1 && capturedText.length <= 4096 &&
+                  pendingSites.length < 128) {
+                var siteKey = id + "|" + capturedText;
+                if (!sitesSeen[siteKey]) {
+                  sitesSeen[siteKey] = true;
+                  sitesCount++;
+                  pendingSites.push({ b: this, t: capturedText, stack: String(new Error().stack || "").slice(0, 4096) });
+                }
+              }
+              if (activeComment && typeof capturedText === "string" && capturedText.length <= 4096) {
+                if (activeComment.length < 128) {
+                  activeComment.push({ b: id, t: capturedText, x: x || 0, y: y || 0, s: this.fontSize || 0 });
+                }
+              }
+              var visible = this._rpgmrtVisible || (this._rpgmrtVisible = Object.create(null));
+              var position = x + "|" + y;
+              if (visible[position] || (this._rpgmrtVisibleCount || 0) < DRAWN_CAP) {
+                if (!visible[position]) this._rpgmrtVisibleCount = (this._rpgmrtVisibleCount || 0) + 1;
+                visible[position] = { t: String(capturedText), x: x || 0, y: y || 0, s: this.fontSize || 0,
+                  maxWidth: maxWidth, height: maxHeight, align: align };
+              }
+              var arr = this._rpgmrtDrawn;
+              if (!arr) {
+                // Tag on first draw, not only on bitmaps the plugin already knows
+                // about. Text drawn onto a sprite's own bitmap — popup messages,
+                // HUD readouts, damage numbers, cutscene captions — never passes
+                // through a Window, so an observer that tags only window contents
+                // cannot see it at all, and reports a screen full of text as empty.
+                arr = this._rpgmrtDrawn = [];
+              }
+              // Re-checked every call rather than trusted: the two fields are always
+              // created as a pair, but a bitmap tagged halfway by any future path
+              // must degrade to one lost dedup key, not to silently no text at all.
+              if (!this._rpgmrtSeen) this._rpgmrtSeen = Object.create(null);
+              if (tagged.length < 2048 && !this._rpgmrtQueued) {
+                // Queued once per flush, marked on the bitmap so the draw hook stays
+                // O(1): this runs for every glyph of every frame.
+                this._rpgmrtQueued = 1;
+                tagged.push(this);
+              }
+              if (arr.length < DRAWN_CAP) {
+                var dkey = capturedText + "|" + x + "|" + y;
+                if (!this._rpgmrtSeen[dkey]) {
+                  this._rpgmrtSeen[dkey] = 1;
+                  arr.push({
+                    t: String(capturedText),
+                    x: Math.round(x || 0),
+                    y: Math.round(y || 0),
+                    s: this.fontSize || 0,
+                  });
+                }
+              }
             }
+          } catch (e) {
+            /* never hurt the draw call */
           }
-          if (activeComment && typeof capturedText === "string" && capturedText.length <= 4096) {
-            if (activeComment.length < 128) {
-              activeComment.push({ b: id, t: capturedText, x: x || 0, y: y || 0, s: this.fontSize || 0 });
-            }
-          }
-          var visible = this._rpgmrtVisible || (this._rpgmrtVisible = Object.create(null));
-          var position = x + "|" + y;
-          if (visible[position] || (this._rpgmrtVisibleCount || 0) < DRAWN_CAP) {
-            if (!visible[position]) this._rpgmrtVisibleCount = (this._rpgmrtVisibleCount || 0) + 1;
-            visible[position] = { t: String(capturedText), x: x || 0, y: y || 0, s: this.fontSize || 0,
-              maxWidth: maxWidth, height: maxHeight, align: align };
-          }
-          var arr = this._rpgmrtDrawn;
-          if (!arr) {
-            // Tag on first draw, not only on bitmaps the plugin already knows
-            // about. Text drawn onto a sprite's own bitmap — popup messages,
-            // HUD readouts, damage numbers, cutscene captions — never passes
-            // through a Window, so an observer that tags only window contents
-            // cannot see it at all, and reports a screen full of text as empty.
-            arr = this._rpgmrtDrawn = [];
-          }
-          // Re-checked every call rather than trusted: the two fields are always
-          // created as a pair, but a bitmap tagged halfway by any future path
-          // must degrade to one lost dedup key, not to silently no text at all.
-          if (!this._rpgmrtSeen) this._rpgmrtSeen = Object.create(null);
-          if (tagged.length < 2048 && !this._rpgmrtQueued) {
-            // Queued once per flush, marked on the bitmap so the draw hook stays
-            // O(1): this runs for every glyph of every frame.
-            this._rpgmrtQueued = 1;
-            tagged.push(this);
-          }
-          if (arr.length < DRAWN_CAP) {
-            var dkey = capturedText + "|" + x + "|" + y;
-            if (!this._rpgmrtSeen[dkey]) {
-              this._rpgmrtSeen[dkey] = 1;
-              arr.push({
-                t: String(capturedText),
-                x: Math.round(x || 0),
-                y: Math.round(y || 0),
-                s: this.fontSize || 0,
-              });
-            }
-          }
-        }
-      } catch (e) {
-        /* never hurt the draw call */
-      }
-      var result = engineDraw(orig, this, arguments);
-      if (enabled && this._canvas) try {
-        if (!canvasBitmaps.has(this._canvas)) canvasBitmaps.set(this._canvas, this);
-      } catch (e) {}
-      return result;
-    };
+          var result = engineDraw(orig, this, arguments);
+          if (enabled && this._canvas) try {
+            if (!canvasBitmaps.has(this._canvas)) canvasBitmaps.set(this._canvas, this);
+          } catch (e) {}
+          return result;
+      };
+    });
     // Stock drawTextEx delegates everything to Bitmap.drawText. Scope the
     // guard to that actual renderer so direct Canvas2D calls from a plugin
     // replacing drawTextEx still have a fallback capture route.
@@ -446,6 +481,20 @@ try {
   var nextStackPeriod = 0;
   var stackBudget = 0;
   var pixiDrawDepth = 0;
+  // Above zero while RPGMrt prepares or draws text for the screen; shared by
+  // RPGMrt's plugins (text fit gives a PIXI text's `text` back as the game
+  // assigned it outside this context).
+  var displayContext = (function () {
+    var host = typeof window !== "undefined" ? window : globalThis;
+    var context = host.__rpgmrtDisplayContext;
+    if (context && typeof context.depth === "number") return context;
+    context = { depth: 0 };
+    try {
+      Object.defineProperty(host, "__rpgmrtDisplayContext",
+        { value: context, configurable: true, writable: true });
+    } catch (e) { host.__rpgmrtDisplayContext = context; }
+    return context;
+  })();
 
   function pluginFor(route, text) {
     var key = route + "|" + text;
@@ -672,19 +721,32 @@ try {
     var descriptor = Object.getOwnPropertyDescriptor(proto, "text");
     if (descriptor && descriptor.configurable && descriptor.set) {
       var set = descriptor.set;
+      var get = descriptor.get;
+      // What the game assigned, for a substituted text: the game's own reads
+      // of `text` get it back; reads while drawing get the text on screen.
+      var given = new WeakMap();
       descriptor.set = function (text) {
+        var raw = text;
         if (enabled && typeof text === "string") try {
           text = displayText(text, route, this);
           var row = { t: text, route: route, plugin: pluginFor(route, text) };
           pixiAssignments.set(this, row);
           if (typeof update !== "function") pixiRows.set(this, row);
         } catch (e) {}
+        if (raw !== text) given.set(this, { raw: raw, shown: text });
+        else given.delete(this);
         return set.call(this, text);
+      };
+      if (get) descriptor.get = function () {
+        var shown = get.call(this);
+        var assigned = given.get(this);
+        return (!displayContext.depth && assigned && assigned.shown === shown) ? assigned.raw : shown;
       };
       Object.defineProperty(proto, "text", descriptor);
     }
     if (typeof update === "function") proto.updateText = function () {
       pixiDrawDepth++;
+      displayContext.depth++;
       try {
         if (enabled && descriptor && descriptor.set) try {
           var before = this.text;
@@ -708,7 +770,7 @@ try {
           if (route === "pixi-text" && this.canvas) pixiCanvases.set(this.canvas, this);
         } catch (e) {}
         return result;
-      } finally { pixiDrawDepth--; }
+      } finally { pixiDrawDepth--; displayContext.depth--; }
     };
   }
 

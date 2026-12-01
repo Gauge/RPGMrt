@@ -358,6 +358,9 @@ struct CoverageContext {
     backstop_enabled: bool,
     /// Where each extracted line lives, for Auto fix's area expansion.
     areas: crate::engine::mvmz::areas::Areas,
+    /// The scan this context was built from, kept for Auto fix's batches;
+    /// it also resolves drawn text with its codes resolved.
+    scan: Option<std::sync::Arc<crate::pipeline::scan_memo::Scan>>,
 }
 
 impl CoverageContext {
@@ -466,12 +469,25 @@ impl CoverageContext {
             }
         }
         context.cache = cache;
+        let mut paired = cfg.clone();
+        paired.insert("source_language".into(), src.into());
+        paired.insert("target_language".into(), tgt.into());
+        context.scan = Some(std::sync::Arc::new(crate::pipeline::scan_memo::Scan::new(
+            crate::pipeline::scan_memo::fingerprint(game, &paired),
+            ex.detached(),
+        )));
         Ok(context)
     }
 
     fn source_for<'a>(&'a self, text: &str, hint: Option<&str>) -> Option<&'a str> {
         if let Some(source) = self.extracted.get(text) {
             return Some(source);
+        }
+        // A plain line drawn inside formatting codes.
+        if text.contains(['\u{1b}', '\\']) {
+            if let Some(source) = self.extracted.get(&crate::autofix::resolve::shown(text)) {
+                return Some(source);
+            }
         }
         let visible = sighting_key(text);
         if let Some(sources) = hint.and_then(|hint| self.by_location.get(hint)) {
@@ -485,8 +501,14 @@ impl CoverageContext {
                 return Some(source);
             }
         }
-        let sources = self.partial_answers.get(&visible)?;
-        (sources.len() == 1).then(|| sources.first().expect("one matching source").as_str())
+        if let Some(sources) = self.partial_answers.get(&visible) {
+            return (sources.len() == 1)
+                .then(|| sources.first().expect("one matching source").as_str());
+        }
+        // A line drawn with its codes resolved (a name, a number, a colour).
+        self.scan
+            .as_ref()
+            .and_then(|scan| scan.resolver.source_for(text))
     }
 }
 
@@ -1343,6 +1365,8 @@ pub struct Ledger {
 pub(crate) struct FixSighting {
     /// The extracted source, or the drawn text when runtime-only.
     pub text: String,
+    /// The drawn text, when it differs from its extracted source.
+    pub drawn: Option<String>,
     pub runtime_only: bool,
     /// The plugin file that drew it, when the monitor could tell.
     pub plugin: Option<String>,
@@ -1360,6 +1384,14 @@ fn snapshot_place(body: &Value) -> (Option<String>, Option<usize>) {
             .and_then(|id| usize::try_from(id).ok())
             .filter(|id| *id > 0),
     )
+}
+
+/// The window class that drew a text, when the snapshot names one.
+fn draw_class(body: &Value, text: &str) -> Option<String> {
+    screen_rows(body)
+        .filter(|row| row["t"].as_str() == Some(text))
+        .find_map(|row| row["cls"].as_str())
+        .map(str::to_owned)
 }
 
 /// The plugin the monitor attributed a drawn text to.
@@ -1574,18 +1606,28 @@ impl Ledger {
                         })
                         .map(string_key);
                     let diagnostic = untranslated && source.is_none();
-                    if let (Some(fixes), Some(source)) =
-                        (&mut self.fixes, source.filter(|_| queue_key.is_some()))
-                    {
+                    // Auto fix takes every extracted line drawn untranslated:
+                    // one with no answer is asked, one answered gets its
+                    // live row.
+                    if let (Some(fixes), Some(source)) = (
+                        &mut self.fixes,
+                        source.filter(|_| queue_key.is_some() || untranslated),
+                    ) {
                         let (scene, map) = snapshot_place(body);
                         fixes.push(FixSighting {
                             text: source.to_owned(),
+                            drawn: (source != text).then(|| text.clone()),
                             runtime_only: false,
                             plugin: None,
                             scene,
                             map,
                             whence: s.whence.clone(),
                         });
+                    }
+                    if diagnostic {
+                        if let Some(context) = context {
+                            self.queue_runtime_line(body, &text, &s.whence, context);
+                        }
                     }
                     if let Some(coverage) = coverage.filter(|coverage| {
                         (diagnostic || queue_key.is_some())
@@ -1638,6 +1680,51 @@ impl Ledger {
 }
 
 impl Ledger {
+    /// Untranslated window text that matches no extracted line: the text a
+    /// plugin assembles (a log entry, a custom list) is a runtime-only line
+    /// too, the same as a drawn one.
+    fn queue_runtime_line(
+        &mut self,
+        body: &Value,
+        text: &str,
+        whence: &str,
+        context: &CoverageContext,
+    ) {
+        let shown = crate::autofix::resolve::shown(text);
+        if !context.backstop_enabled
+            || !runtime_display(&shown)
+            || !self.checked_draws.insert(shown.clone())
+            || context.extracted.contains(&shown)
+            || context.answers.contains(&sighting_key(&shown))
+            || !runtime_source_language(&shown, &self.src_lang, &self.tgt_lang)
+        {
+            return;
+        }
+        let (usable, reviewed) = crate::engine::mvmz::textfit::assess_runtime(
+            context
+                .cache
+                .as_ref()
+                .and_then(|cache| cache.get_with_meta(&shown)),
+            &shown,
+        );
+        if !usable && !reviewed {
+            self.runtime_queue.insert(string_key(&shown));
+            self.dirty = true;
+        }
+        if let Some(fixes) = &mut self.fixes {
+            let (scene, map) = snapshot_place(body);
+            fixes.push(FixSighting {
+                plugin: draw_plugin(body, text),
+                text: shown,
+                drawn: None,
+                runtime_only: true,
+                scene,
+                map,
+                whence: whence.to_owned(),
+            });
+        }
+    }
+
     fn queue_draws(&mut self, body: &Value, context: &CoverageContext) {
         if !context.backstop_enabled {
             return;
@@ -1646,6 +1733,9 @@ impl Ledger {
             if !runtime_display(&text)
                 || !self.checked_draws.insert(text.clone())
                 || context.extracted.contains(&text)
+                // An extracted line drawn with its codes resolved is asked
+                // as that line.
+                || context.source_for(&text, None).is_some()
                 || context.answers.contains(&sighting_key(&text))
                 || !runtime_source_language(&text, &self.src_lang, &self.tgt_lang)
             {
@@ -1661,17 +1751,20 @@ impl Ledger {
             if !usable && !reviewed {
                 self.runtime_queue.insert(string_key(&text));
                 self.dirty = true;
-                if let Some(fixes) = &mut self.fixes {
-                    let (scene, map) = snapshot_place(body);
-                    fixes.push(FixSighting {
-                        plugin: draw_plugin(body, &text),
-                        text,
-                        runtime_only: true,
-                        scene,
-                        map,
-                        whence: "drawn".into(),
-                    });
-                }
+            }
+            // Drawn in the source language with an answer: its live row is
+            // missing, and Auto fix writes it.
+            if let Some(fixes) = &mut self.fixes {
+                let (scene, map) = snapshot_place(body);
+                fixes.push(FixSighting {
+                    plugin: draw_plugin(body, &text),
+                    whence: draw_class(body, &text).unwrap_or_else(|| "drawn".into()),
+                    text,
+                    drawn: None,
+                    runtime_only: true,
+                    scene,
+                    map,
+                });
             }
         }
     }
@@ -1902,19 +1995,130 @@ fn last_session(game: &Path, src: &str, tgt: &str) -> Result<Option<(PathBuf, Se
         .transpose()
 }
 
+/// A play session's monitor feed, replayed for `rpgmrt autofix-explain`.
+pub(crate) struct FixReplay {
+    /// Distinct strings the monitor judged untranslated.
+    pub untranslated: usize,
+    /// What Auto fix would have taken from them, in order.
+    pub fixes: Vec<FixSighting>,
+}
+
+/// The saved monitor feed of a session: `latest`, or a session file name.
+pub(crate) fn coverage_feed(game: &Path, src: &str, tgt: &str, session: &str) -> Result<PathBuf> {
+    if session == "latest" {
+        return last_session(game, src, tgt)?
+            .map(|(feed, _)| feed)
+            .context("This game has no saved screen monitor session for this language pair.");
+    }
+    let name = Path::new(session)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| stem.starts_with("session-") && !stem.contains(['/', '\\']))
+        .context("A session is `latest` or a monitor session file name (session-….jsonl).")?;
+    let feed = coverage_dir(game, src, tgt)?.join(format!("{name}.jsonl"));
+    anyhow::ensure!(feed.is_file(), "No monitor session {name} for this game.");
+    Ok(feed)
+}
+
+/// Replay a saved feed through the monitor's own mapping, as of now: the
+/// cache and scan as they are, Auto fix collecting. Nothing is written.
+pub(crate) fn replay_fixes(
+    game: &Game,
+    cfg: &serde_json::Map<String, Value>,
+    (src, tgt): (&str, &str),
+    feed: &Path,
+) -> Result<(
+    FixReplay,
+    Option<std::sync::Arc<crate::pipeline::scan_memo::Scan>>,
+)> {
+    use std::io::{BufRead, BufReader};
+    let coverage = CoverageActivity {
+        game: GameRef::from(game),
+        active: AtomicBool::new(false),
+        context: CoverageContext::new(game, cfg, src, tgt)?,
+    };
+    let mut ledger = Ledger::new(src, tgt);
+    ledger.fixes = Some(Vec::new());
+    for line in BufReader::new(std::fs::File::open(feed)?).lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        // A damaged row is skipped, as the live monitor would have.
+        if let Ok(snapshot) = decode_snapshot(line.as_bytes()) {
+            ledger.note_with_activity(&snapshot, Some(&coverage));
+        }
+    }
+    let replay = FixReplay {
+        untranslated: ledger.untranslated_count(),
+        fixes: ledger.fixes.take().unwrap_or_default(),
+    };
+    Ok((replay, coverage.context.scan.clone()))
+}
+
+/// How far a saved feed has been read for its diagnostic sightings, and
+/// what it held up to there. A feed only grows, so a later read of the same
+/// feed (each Auto fix re-scan, each coverage report) decodes only the rows
+/// added since.
+#[derive(Default)]
+struct FeedRead {
+    offset: u64,
+    runs: DrawRuns,
+    /// Every measured sighting by key; the summary's diagnostic set picks
+    /// from them when they are visited.
+    sightings: BTreeMap<String, Seen>,
+}
+
+static FEED_READS: std::sync::LazyLock<Mutex<HashMap<PathBuf, FeedRead>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+thread_local! {
+    /// Rows decoded by [`visit_diagnostic_sightings`] on this thread: tests
+    /// check a second read of the same feed decodes none of the old ones.
+    static FEED_ROWS_DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn feed_rows_decoded() -> u64 {
+    FEED_ROWS_DECODED.with(std::cell::Cell::get)
+}
+
 fn visit_diagnostic_sightings(
     feed: &Path,
     summary: &SessionSummary,
     mut visit: impl FnMut(String, Seen),
 ) -> Result<()> {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
     if summary.diagnostic.is_empty() {
         return Ok(());
     }
-    let mut runs = DrawRuns::default();
-    let mut sightings = BTreeMap::<String, Seen>::new();
-    for line in BufReader::new(std::fs::File::open(feed)?.take(summary.bytes)).lines() {
-        let mut snapshot = decode_snapshot(line?.as_bytes())?;
+    let taken = FEED_READS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(feed);
+    let mut read = taken
+        .filter(|read| read.offset <= summary.bytes)
+        .unwrap_or_default();
+    let mut file = std::fs::File::open(feed)?;
+    file.seek(SeekFrom::Start(read.offset))?;
+    let mut rows = BufReader::new(file.take(summary.bytes - read.offset));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let length = rows.read_until(b'\n', &mut line)?;
+        if length == 0 {
+            break;
+        }
+        let text = std::str::from_utf8(&line)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        FEED_ROWS_DECODED.with(|rows| rows.set(rows.get() + 1));
+        let mut snapshot = decode_snapshot(text.as_bytes())?;
+        read.offset += length as u64;
+        let FeedRead {
+            runs, sightings, ..
+        } = &mut read;
         for prefix in runs.normalize(&mut snapshot) {
             let key = string_key(&sighting_key(&prefix));
             if sightings.get(&key).is_some_and(|seen| {
@@ -1925,27 +2129,31 @@ fn visit_diagnostic_sightings(
         }
         for seen in measured_strings(&snapshot) {
             let key = string_key(&sighting_key(&seen.text));
-            if summary.diagnostic.contains(&key) {
-                match sightings.entry(key) {
-                    std::collections::btree_map::Entry::Vacant(entry) => {
+            match sightings.entry(key) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(seen);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    let old = entry.get();
+                    if old.file_hint.is_none()
+                        && (seen.file_hint.is_some()
+                            || (old.kind == "drawn" && seen.kind != "drawn"))
+                    {
                         entry.insert(seen);
-                    }
-                    std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        let old = entry.get();
-                        if old.file_hint.is_none()
-                            && (seen.file_hint.is_some()
-                                || (old.kind == "drawn" && seen.kind != "drawn"))
-                        {
-                            entry.insert(seen);
-                        }
                     }
                 }
             }
         }
     }
-    for (key, seen) in sightings {
-        visit(key, seen);
+    for (key, seen) in &read.sightings {
+        if summary.diagnostic.contains(key) {
+            visit(key.clone(), seen.clone());
+        }
     }
+    FEED_READS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(feed.to_path_buf(), read);
     Ok(())
 }
 
@@ -2322,6 +2530,17 @@ impl Collector {
     pub(crate) fn start_fixes(&self) {
         let mut ledger = self.ledger.lock().unwrap_or_else(|p| p.into_inner());
         ledger.fixes.get_or_insert_with(Vec::new);
+    }
+
+    /// Hand the scan the monitor started from to an Auto fix session.
+    pub(crate) fn seed_scan(&self, memo: &crate::pipeline::scan_memo::ScanMemo) {
+        if let Some(scan) = self
+            .activity
+            .as_ref()
+            .and_then(|coverage| coverage.context.scan.clone())
+        {
+            memo.seed(scan);
+        }
     }
 
     /// The sightings since the last call.
@@ -3243,6 +3462,51 @@ pub fn run(
 #[cfg(test)]
 mod listener_tests {
     use super::*;
+
+    #[test]
+    fn a_growing_feed_is_decoded_once_per_row() {
+        let dir = std::env::temp_dir().join(format!("rpgmrt-feed-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let feed = dir.join("session.jsonl");
+        let row = |tick: u64, text: &str| {
+            format!(
+                "{}\n",
+                json!({"v": 2, "tick": tick, "src": [{"k": "show_text", "t": text}]})
+            )
+        };
+        let key = |text: &str| string_key(&sighting_key(text));
+        let summary = |bytes: u64| SessionSummary {
+            v: 1,
+            measurement: Measurement::default(),
+            diagnostic: [key("first line"), key("second line")]
+                .into_iter()
+                .collect(),
+            bytes,
+        };
+        let seen = |summary: &SessionSummary| {
+            let mut texts = Vec::new();
+            visit_diagnostic_sightings(&feed, summary, |_, seen| texts.push(seen.text)).unwrap();
+            texts
+        };
+        let mut body: String = (0..200).map(|tick| row(tick, "first line")).collect();
+        std::fs::write(&feed, &body).unwrap();
+        let before = feed_rows_decoded();
+        assert_eq!(seen(&summary(body.len() as u64)), ["first line"]);
+        assert_eq!(feed_rows_decoded() - before, 200);
+        // The game plays on: two more rows, and only they are decoded.
+        body.push_str(&row(200, "second line"));
+        body.push_str(&row(201, "not diagnostic"));
+        std::fs::write(&feed, &body).unwrap();
+        let before = feed_rows_decoded();
+        let grown = seen(&summary(body.len() as u64));
+        assert_eq!(feed_rows_decoded() - before, 2);
+        // The same answer as a read from the start.
+        FEED_READS.lock().unwrap().remove(&feed);
+        assert_eq!(seen(&summary(body.len() as u64)), grown);
+        assert_eq!(grown, ["first line", "second line"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::io::Write;
     use std::time::Duration;
 

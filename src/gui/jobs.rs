@@ -36,7 +36,9 @@ impl App {
         let other = self.game_jobs.get(&path);
         let playing = self.running.iter().any(|running| running.path == path);
         let blocked = if kind == JobKind::Launch {
-            playing || other.is_some_and(|job| job.kind != JobKind::Translate)
+            playing
+                || other
+                    .is_some_and(|job| !matches!(job.kind, JobKind::Translate | JobKind::AutoFix))
         } else {
             other.is_some() || (playing && !matches!(kind, JobKind::Translate | JobKind::AutoFix))
         };
@@ -89,22 +91,203 @@ impl App {
         run_worker(kind, tx, ctl, work);
     }
 
+    /// Stop: a running Translate stops after its batch, and Auto fix stops
+    /// asking the model (both, when they run together).
     pub(super) fn stop(&mut self) {
-        if let Some(job) = self
+        let path = self.selected_entry().map(|entry| entry.path.clone());
+        let translate = self
             .active_game_job()
             .filter(|job| job.kind == JobKind::Translate)
-        {
-            job.ctl.cancel_trigger()();
-        } else if let Some(cancel) = self
-            .cancel
+            .map(|job| job.ctl.cancel_trigger());
+        let auto_fix = path
             .as_ref()
-            .filter(|_| self.job.is_some_and(JobKind::stoppable))
-        {
-            cancel();
-        } else {
+            .is_some_and(|path| self.auto_fix_working(path));
+        if translate.is_none() && !auto_fix {
+            if let Some(cancel) = self
+                .cancel
+                .as_ref()
+                .filter(|_| self.job.is_some_and(JobKind::stoppable))
+            {
+                cancel();
+                self.push_log("stop requested — finishing the current batch first");
+            }
             return;
         }
-        self.push_log("stop requested — finishing the current batch first");
+        if let Some(cancel) = translate {
+            cancel();
+            self.push_log("stop requested — finishing the current batch first");
+            if let Some(path) = path.clone() {
+                if self.auto_fix_for(&path).is_some() {
+                    self.stopped_translate.insert(path);
+                }
+            }
+        }
+        if let Some(path) = path {
+            self.stop_auto_fix(&path);
+        }
+    }
+
+    /// Stop Auto fix for a game; the seen list keeps what is left.
+    fn stop_auto_fix(&mut self, path: &Path) {
+        let mut lines = Vec::new();
+        let Some(state) = self
+            .auto_fix
+            .as_mut()
+            .filter(|state| state.session.game == path && !state.session.stopped)
+        else {
+            return;
+        };
+        state.session.stop(&mut |line| lines.push(line.to_owned()));
+        let left = state
+            .session
+            .seen
+            .len()
+            .max(state.session.queue.counts().queued);
+        for line in lines {
+            self.push_log(&line);
+        }
+        self.push_log(&format!(
+            "Auto fix stopped with {} lines left; the lines being translated finish first",
+            format_count(left)
+        ));
+        let game = self.game_ref(path);
+        crate::activity::emit(Some(&game), || {
+            crate::activity::ActivityKind::Gameplay(
+                crate::activity::GameplayEvent::AutoFixStopped { left },
+            )
+        });
+    }
+
+    /// Continue: Auto fix picks up the seen list again, with the game
+    /// running or closed. A Translate stopped with it starts again too.
+    pub(super) fn continue_auto_fix(&mut self) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let path = entry.path.clone();
+        let target = flow::target_language(&self.cfg_form());
+        let Some(source) = self.selected_source(entry) else {
+            return;
+        };
+        if self
+            .auto_fix
+            .as_ref()
+            .is_some_and(|state| state.session.game != path)
+        {
+            self.push_log("Auto fix is busy with another game.");
+            return;
+        }
+        if self.auto_fix.is_none() {
+            let copy = workdir::copy_path_for(&path, &target);
+            let game = match crate::detect::Game::detect(&path.to_string_lossy()) {
+                Ok(game) => game,
+                Err(error) => {
+                    self.push_log(&format!("Auto fix could not continue: {error:#}"));
+                    return;
+                }
+            };
+            let mut lines = Vec::new();
+            let session = crate::autofix::Session::resume(
+                &game,
+                &copy,
+                (source.as_str(), target.as_str()),
+                crate::engine::mvmz::translation_file::load_time(&game, &self.cfg_form()),
+                &mut |line| lines.push(line.to_owned()),
+            );
+            for line in lines {
+                self.push_log(&line);
+            }
+            self.auto_fix = Some(AutoFixState { session });
+        }
+        let Some(state) = self.auto_fix.as_mut() else {
+            return;
+        };
+        state.session.resume_work();
+        let left = state
+            .session
+            .seen
+            .len()
+            .max(state.session.queue.counts().queued);
+        self.push_log(&format!(
+            "Auto fix continued with {} lines",
+            format_count(left)
+        ));
+        let game = self.game_ref(&path);
+        crate::activity::emit(Some(&game), || {
+            crate::activity::ActivityKind::Gameplay(
+                crate::activity::GameplayEvent::AutoFixContinued { left },
+            )
+        });
+        if self.stopped_translate.remove(&path) {
+            self.translate_selected();
+        }
+    }
+
+    /// "Forget these lines": empty the game's seen list.
+    pub(super) fn forget_seen_lines(&mut self) {
+        self.confirm_forget = false;
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let path = entry.path.clone();
+        let target = flow::target_language(&self.cfg_form());
+        let Some(source) = self.selected_source(entry) else {
+            return;
+        };
+        let result = match self
+            .auto_fix
+            .as_mut()
+            .filter(|state| state.session.game == path)
+        {
+            Some(state) => state.session.forget(),
+            None => crate::autofix::seen::SeenList::for_game(
+                &path,
+                &source,
+                &target,
+                self.load_time_mode(),
+            )
+            .and_then(|mut list| list.clear()),
+        };
+        match result {
+            Ok(()) => self.push_log("Auto fix: forgot the seen lines"),
+            Err(error) => self.report_problem(
+                self.selected_entry(),
+                &format!("Could not forget the seen lines: {error:#}"),
+            ),
+        }
+        self.stopped_translate.remove(&path);
+    }
+
+    fn game_ref(&self, path: &Path) -> crate::activity::GameRef {
+        crate::activity::GameRef {
+            path: path.to_owned(),
+            title: self
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .map_or_else(String::new, |entry| {
+                    library_panel::original_title(entry).to_owned()
+                }),
+        }
+    }
+
+    pub(super) fn auto_fix_for(&self, path: &Path) -> Option<&crate::autofix::Session> {
+        self.auto_fix
+            .as_ref()
+            .map(|state| &state.session)
+            .filter(|session| session.game == path)
+    }
+
+    /// Auto fix is asking the model, or has lines to ask, for this game.
+    pub(super) fn auto_fix_working(&self, path: &Path) -> bool {
+        self.auto_fix_for(path)
+            .is_some_and(|session| !session.stopped && session.has_lines())
+    }
+
+    /// Auto fix is finishing this game's seen lines with the game closed.
+    pub(super) fn auto_fix_finishing(&self, path: &Path) -> bool {
+        self.auto_fix_for(path)
+            .is_some_and(|session| !session.playing() && (!session.stopped || session.running))
     }
 
     /// How long the running job has been going, for the line that says so.
@@ -220,22 +403,6 @@ fn refresh_entries(
     });
 }
 
-fn merge_pack(
-    pending: crate::pack::PendingImport,
-    cfg: &Map<String, Value>,
-    confirmed: bool,
-    tx: &Sender<Msg>,
-) -> Result<String, String> {
-    let (source, target) = pending.pair();
-    let pair = format!("{source} → {target}");
-    let report = pending
-        .merge(cfg, confirmed)
-        .map_err(|error| format!("{error:#}"))?;
-    let report = format!("Imported into {pair}. {report}");
-    let _ = tx.send(Msg::PackReport(report.clone()));
-    Ok(report)
-}
-
 pub(super) fn scan_on_worker(
     g: &crate::detect::Game,
     cfg: &Map<String, Value>,
@@ -249,6 +416,7 @@ pub(super) fn scan_on_worker(
         return Err(format!("Unsupported engine: {}", g.engine));
     }
     ctl.stage("Scanning game data");
+    flow::take_in_translation_files(g, cfg, log);
     let source = flow::game_source_language(cfg, None, &g.path).map_err(|e| format!("{e:#}"))?;
     if source.is_none() {
         log(flow::SOURCE_NOT_DETECTED);
@@ -453,9 +621,24 @@ impl App {
         let Some(watch) = &self.watch else {
             return;
         };
-        if self.auto_fix.is_some() || watch.key.source.is_empty() {
+        if watch.key.source.is_empty()
+            || self
+                .auto_fix_for(&watch.path)
+                .is_some_and(|session| session.playing())
+        {
             return;
         }
+        // Another game's lines wait in its seen list.
+        if self
+            .auto_fix
+            .as_ref()
+            .is_some_and(|state| state.session.game != watch.path)
+        {
+            self.end_auto_fix();
+        }
+        let Some(watch) = &self.watch else {
+            return;
+        };
         let Some(copy) = self
             .running
             .iter()
@@ -474,20 +657,35 @@ impl App {
             }
         };
         let mut lines = Vec::new();
-        let started = crate::autofix::Session::start(
-            &game,
-            &copy,
-            &source,
-            &target,
-            &watch.session.collector,
-            &mut |line| lines.push(line.to_owned()),
-        );
+        let collector = watch.session.collector.clone();
+        let started = match self.auto_fix.take() {
+            // Lines being finished from before: the session carries on.
+            Some(mut state) => state
+                .session
+                .attach(&game, &collector, &mut |line| lines.push(line.to_owned()))
+                .map(|()| state.session),
+            None => crate::autofix::Session::start(
+                &game,
+                &copy,
+                (source.as_str(), target.as_str()),
+                crate::engine::mvmz::translation_file::load_time(&game, &self.cfg_form()),
+                &collector,
+                &mut |line| lines.push(line.to_owned()),
+            ),
+        };
         for line in lines {
             self.push_log(&line);
         }
         match started {
             Ok(session) => {
                 self.push_log("Auto fix: on for this play session");
+                let left = session.queue.counts().queued;
+                if left > 0 {
+                    self.push_log(&format!(
+                        "Auto fix: {} lines from before go first",
+                        format_count(left)
+                    ));
+                }
                 self.prewarm_auto_fix();
                 self.auto_fix = Some(AutoFixState { session });
             }
@@ -534,6 +732,30 @@ impl App {
         });
     }
 
+    /// The game closed: Auto fix finishes the lines it still has with the
+    /// game closed, unless it was stopped or has none.
+    fn auto_fix_game_closed(&mut self, path: &Path) {
+        let translating = self
+            .game_jobs
+            .get(path)
+            .is_some_and(|job| job.kind == JobKind::Translate);
+        let Some(state) = self
+            .auto_fix
+            .as_mut()
+            .filter(|state| state.session.game == path)
+        else {
+            return;
+        };
+        let left = state.session.game_closed(translating);
+        if left && !state.session.stopped {
+            self.push_log("Auto fix: finishing the seen lines with the game closed");
+        } else if !state.session.running {
+            self.end_auto_fix();
+        }
+    }
+
+    /// End the session: its summary goes to Activity, its answers are built
+    /// into the working copy, and what is left stays in the seen list.
     pub(super) fn end_auto_fix(&mut self) {
         let Some(state) = self.auto_fix.take() else {
             return;
@@ -544,10 +766,16 @@ impl App {
             .get(&path)
             .is_some_and(|job| job.kind == JobKind::Translate);
         let (source, target) = (state.session.source.clone(), state.session.target.clone());
-        let summary = state.session.end(translating);
+        let mut lines = Vec::new();
+        let summary = state
+            .session
+            .end(translating, &mut |line| lines.push(line.to_owned()));
+        for line in lines {
+            self.push_log(&line);
+        }
         // The answers are in the cache and the live table. They are built
-        // into the data files once the game has closed, as after Translate;
-        // queuing that only now keeps Translate available while playing.
+        // into the data files once the game has closed and Auto fix has
+        // finished or stopped, as after Translate.
         if summary.fixed > 0 {
             let request = flow::PendingInjection::for_pair(self.cfg_form(), source, target);
             self.pending_injections
@@ -556,29 +784,26 @@ impl App {
         }
         if summary.left > 0 {
             self.push_log(&format!(
-                "Auto fix: {} lines were still queued; Translate asks them next time",
+                "Auto fix: {} lines are left in the seen list; they go first next time",
                 format_count(summary.left)
             ));
         }
         // The session's summary is an Activity entry, with every line Auto
         // fix couldn't translate; the game page keeps only the counts.
-        if summary.fixed > 0 || !summary.couldnt.is_empty() || summary.left > 0 {
-            let game = crate::activity::GameRef {
-                path: path.clone(),
-                title: self
-                    .entries
-                    .iter()
-                    .find(|entry| entry.path == path)
-                    .map_or_else(String::new, |entry| {
-                        library_panel::original_title(entry).to_owned()
-                    }),
-            };
+        if summary.fixed > 0
+            || !summary.couldnt.is_empty()
+            || summary.left > 0
+            || !summary.skipped.is_empty()
+        {
+            let game = self.game_ref(&path);
             crate::activity::emit(Some(&game), || {
                 crate::activity::ActivityKind::Gameplay(
                     crate::activity::GameplayEvent::AutoFixSession {
                         fixed: summary.fixed,
                         couldnt: summary.couldnt.clone(),
                         left: summary.left,
+                        skipped: summary.skipped.clone(),
+                        dropped: summary.dropped.len(),
                     },
                 )
             });
@@ -590,63 +815,117 @@ impl App {
         }
     }
 
+    /// Count the handed lines a running Translate has answered, every two
+    /// seconds, off the UI thread.
+    fn count_handed(&mut self, path: &Path) {
+        let Some(session) = self.auto_fix_for(path) else {
+            return;
+        };
+        let sources: Vec<String> = session
+            .queue
+            .handed()
+            .iter()
+            .map(|item| item.source.clone().unwrap_or_else(|| item.text.clone()))
+            .collect();
+        if sources.is_empty() {
+            self.handed_done = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self
+            .handed_check
+            .is_some_and(|at| now.duration_since(at) < std::time::Duration::from_secs(2))
+        {
+            return;
+        }
+        let (source, target) = (session.source.clone(), session.target.clone());
+        self.handed_check = Some(now);
+        let tx = self.tx.clone();
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            let Ok(cache) = cache::TranslationCache::for_game(&path, &source, &target) else {
+                return;
+            };
+            let done = sources
+                .iter()
+                .filter(|line| cache.get(line).is_some())
+                .count();
+            let _ = tx.send(Msg::HandedDone(path, done));
+        });
+    }
+
     /// Read the game's signals, then hand ready lines to a running Translate
-    /// or start the next Auto fix batch.
+    /// or start the next Auto fix batch. With the game closed, the seen lines
+    /// are finished; the session ends once they are done or it is stopped.
     fn poll_auto_fix(&mut self) {
-        let Some(watch) = &self.watch else {
+        let Some(path) = self
+            .auto_fix
+            .as_ref()
+            .map(|state| state.session.game.clone())
+        else {
             return;
         };
-        let collector = watch.session.collector.clone();
-        let Some(state) = &mut self.auto_fix else {
-            return;
-        };
+        let collector = self
+            .watch
+            .as_ref()
+            .filter(|watch| watch.path == path)
+            .map(|watch| watch.session.collector.clone());
         let now = std::time::Instant::now();
         let mut lines = Vec::new();
-        state
-            .session
-            .absorb(&collector, now, &mut |line| lines.push(line.to_owned()));
+        if let Some((collector, state)) = collector.zip(self.auto_fix.as_mut()) {
+            if state.session.playing() {
+                state
+                    .session
+                    .absorb(&collector, now, &mut |line| lines.push(line.to_owned()));
+            }
+        }
         for line in lines {
             self.push_log(&line);
         }
         let Some(state) = &mut self.auto_fix else {
             return;
         };
-        let path = state.session.game.clone();
+        if !state.session.playing()
+            && !state.session.running
+            && (state.session.stopped || !state.session.has_lines())
+        {
+            self.end_auto_fix();
+            return;
+        }
         let translate = self
             .game_jobs
             .get(&path)
             .filter(|job| job.kind == JobKind::Translate)
             .map(|job| job.ctl.clone());
         if let Some(ctl) = translate {
-            let texts = state.session.queue.hand_to_translate();
-            if !texts.is_empty() {
-                ctl.promote(texts);
+            let Some(state) = &mut self.auto_fix else {
+                return;
+            };
+            if !state.session.stopped {
+                let texts = state.session.queue.hand_to_translate();
+                if !texts.is_empty() {
+                    ctl.promote(texts);
+                }
             }
+            self.count_handed(&path);
             return;
         }
-        let blocked =
-            self.game_jobs.contains_key(&path) || self.job.is_some() || self.editor_working();
-        let copy = self
-            .running
-            .iter()
-            .find(|running| running.path == path)
-            .map(|running| running.process.copy().to_owned());
+        let blocked = self.game_jobs.contains_key(&path)
+            || self.launch_jobs.contains_key(&path)
+            || self.job.is_some()
+            || self.editor_working();
         let Some(state) = &mut self.auto_fix else {
             return;
         };
-        let Some(copy) = copy.filter(|_| !blocked) else {
-            return;
-        };
-        if state.session.running || !state.session.queue.ready(now) {
+        if blocked || !state.session.ready(now) {
             return;
         }
-        let batch: Vec<String> = state
-            .session
-            .queue
-            .take_batch()
-            .into_iter()
-            .map(|item| item.text)
-            .collect();
+        let copy = state.session.copy.clone();
+        if !copy.is_dir() {
+            return;
+        }
+        let batch = state.session.queue.take_batch();
+        let scan = state.session.scan.clone();
         state.session.running = true;
         let (source, target) = (state.session.source.clone(), state.session.target.clone());
         let cfg = self.cfg_form();
@@ -661,6 +940,7 @@ impl App {
             let hardware =
                 hardware.unwrap_or_else(|| std::sync::Arc::new(crate::runtime::Hardware::detect()));
             ctl.live_copy = Some(copy);
+            ctl.scan = Some(scan);
             let result = crate::autofix::run_batch(
                 &game,
                 &cfg,
@@ -703,9 +983,15 @@ impl App {
         state.session.running = false;
         let mut unsaved = None;
         let mut failed = None;
+        let mut dropped = Vec::new();
         match result {
             Ok(result) => {
-                state.session.queue.finish(&result.fixed, &result.failed);
+                match state.session.finish_batch(&result) {
+                    Ok(lines) => dropped = lines,
+                    Err(error) => {
+                        unsaved = Some(format!("Auto fix could not save the seen list: {error:#}"));
+                    }
+                }
                 let game = crate::activity::GameRef {
                     path: state.session.game.clone(),
                     title: self
@@ -725,6 +1011,9 @@ impl App {
                             improve: None,
                             retried: result.retried,
                             millis: (result.seconds * 1000.0) as u64,
+                            asked: Some(result.asked),
+                            translate_millis: Some((result.translate_seconds * 1000.0) as u64),
+                            skipped: result.skipped.clone(),
                         },
                     )
                 });
@@ -753,6 +1042,12 @@ impl App {
         }
         if let Some(problem) = unsaved {
             self.report_problem(None, &problem);
+        }
+        if !dropped.is_empty() {
+            self.push_log(&format!(
+                "Auto fix: {} lines failed a second time and left the seen list; Activity lists them",
+                format_count(dropped.len())
+            ));
         }
         // With no session panel this reaches the player through the log
         // and Activity.
@@ -815,14 +1110,7 @@ impl App {
                     String::new()
                 });
                 let capture = observe::Capture::start(&g, &wd).map_err(|e| e.to_string())?;
-                Some(Box::new(WatchLaunch {
-                    auto_fix,
-                    capture,
-                    feed: wd.join(observe::FEED_FILE),
-                    dir: observe::feed_dir(&g),
-                    src,
-                    tgt,
-                }))
+                Some((capture, src, tgt))
             } else {
                 None
             };
@@ -836,9 +1124,38 @@ impl App {
             // From here the Play button says "Starting…" instead of naming the
             // copy, because there is nothing left of the copy to build.
             ctl.stage(flow::STARTING_GAME);
-            let process = runner::launch_game(&wd, &opts, watch.as_ref().map(|w| &w.capture), log)
+            let process = runner::launch_game(&wd, &opts, watch.as_ref().map(|w| &w.0), log)
                 .map_err(|e| e.to_string())?;
             let pid = process.pid();
+            // The collector reads the whole game as it starts, so it starts
+            // here rather than on the window's thread.
+            let watch = watch.map(|(capture, src, tgt)| {
+                let (feed, dir) = (wd.join(observe::FEED_FILE), observe::feed_dir(&g));
+                log(&format!(
+                    "monitor: feed {} → {}",
+                    feed.display(),
+                    dir.display()
+                ));
+                let lines = tx.clone();
+                let session = observe::start_session(
+                    &feed,
+                    &dir,
+                    &src,
+                    &tgt,
+                    observe::DEFAULT_PORT,
+                    move |m: &str| {
+                        let _ = lines.send(Msg::Line(m.to_string()));
+                    },
+                )
+                .map_err(|error| format!("{error:#}"));
+                Box::new(WatchLaunch {
+                    auto_fix,
+                    capture,
+                    session,
+                    src,
+                    tgt,
+                })
+            });
             let _ = tx.send(Msg::Launched {
                 process,
                 game,
@@ -878,15 +1195,17 @@ impl App {
             workdir::CopyMode::Rebuild
         };
         let cfg = self.cfg_form();
-        self.spawn_game(path.clone(), JobKind::Rebuild, move |_tx, ctl, log| {
+        self.spawn_game(path.clone(), JobKind::Rebuild, move |tx, ctl, log| {
             let game = detect_on_worker(&path)?;
             let target = flow::target_language(&cfg);
             let source =
                 flow::game_source_language(&cfg, None, &game.path).map_err(|e| format!("{e:#}"))?;
             let copy = if let Some(source) = source {
-                flow::inject_game_with_mode(&game, &cfg, &source, &target, mode, log, &ctl)
-                    .map_err(|e| format!("{e:#}"))?
-                    .workdir
+                let report =
+                    flow::inject_game_with_mode(&game, &cfg, &source, &target, mode, log, &ctl)
+                        .map_err(|e| format!("{e:#}"))?;
+                let _ = tx.send(Msg::TranslationNotice(path.clone(), report.notice.clone()));
+                report.workdir
             } else {
                 workdir::prepare_with_mode(&game, &target, &target, mode, log)
                     .map_err(|e| format!("{e:#}"))?
@@ -895,44 +1214,46 @@ impl App {
         });
     }
 
-    pub(super) fn export_pack(
-        &mut self,
-        game: PathBuf,
-        file: PathBuf,
-        source: String,
-        target: String,
-    ) {
-        let cfg = self.cfg_form();
-        self.spawn(JobKind::ExportPack, move |tx, _, _| {
-            crate::pack::export(&game, &file, &cfg, &source, &target)
-                .map_err(|error| format!("{error:#}"))?;
-            let report = format!("Translation pack written to {}", file.display());
-            let _ = tx.send(Msg::PackReport(report.clone()));
-            Ok(report)
-        });
-    }
-
-    pub(super) fn open_pack(&mut self, game: PathBuf, file: PathBuf) {
-        let cfg = self.cfg_form();
-        self.spawn(JobKind::ImportPack, move |tx, _, _| {
-            let pending = crate::pack::PendingImport::open(&game, &file, &cfg)
-                .map_err(|error| format!("{error:#}"))?;
-            if !pending.fingerprint_matches() {
-                let _ = tx.send(Msg::ConfirmPack(Box::new(pending), cfg));
-                return Ok("waiting for confirmation".into());
+    /// Switch a game's working copy to the recorded mode. The Play button
+    /// says "Copying… N%" while it runs; saves are kept either way.
+    pub(super) fn switch_selected(&mut self, path: PathBuf, to_copy: bool) {
+        let mut cfg = self.cfg_form();
+        if to_copy {
+            cfg.insert("translation_mode".into(), "copy".into());
+        } else if cfg.get("translation_mode").and_then(Value::as_str) != Some("draw_time") {
+            cfg.insert("translation_mode".into(), "load_time".into());
+        }
+        let game_path = path.clone();
+        self.spawn_game(path.clone(), JobKind::Switch, move |tx, ctl, log| {
+            let path = game_path;
+            let game = detect_on_worker(&path)?;
+            let source =
+                flow::game_source_language(&cfg, None, &game.path).map_err(|e| format!("{e:#}"))?;
+            let done = crate::game_mode::switch(&game, &cfg, to_copy, source.as_deref(), log, &ctl)
+                .map_err(|e| format!("{e:#}"))?;
+            let _ = tx.send(Msg::TranslationNotice(path.clone(), done.notice.clone()));
+            let mut summary = if to_copy {
+                format!(
+                    "translations written into the game copy {}",
+                    done.copy.display()
+                )
+            } else {
+                format!("{} now uses load-time translation", done.copy.display())
+            };
+            if let Some(backup) = &done.backup {
+                summary.push_str(&format!(
+                    "; data files changed outside RPGMrt backed up to {}",
+                    backup.display()
+                ));
             }
-            merge_pack(pending, &cfg, false, &tx)
+            Ok(summary)
         });
-    }
-
-    pub(super) fn confirm_pack(
-        &mut self,
-        pending: Box<crate::pack::PendingImport>,
-        cfg: Map<String, Value>,
-    ) {
-        self.spawn(JobKind::ImportPack, move |tx, _, _| {
-            merge_pack(*pending, &cfg, true, &tx)
-        });
+        if !self.game_jobs.contains_key(&path) {
+            // It could not start: the toggle goes back.
+            if let Some(before) = self.switching.remove(&path) {
+                self.save_game_copy(&path, before);
+            }
+        }
     }
 
     /// The cache surface is this one button. It clears a language pair — the pair
@@ -1080,9 +1401,14 @@ impl App {
                 }
             }
             JobKind::ClearCache => self.clear_cache(),
-            JobKind::ExportPack | JobKind::ImportPack => self.open_pack_dialog(kind),
             JobKind::Rebuild => self.rebuild_selected(),
             JobKind::AddModel => self.start_add_model(),
+            JobKind::Switch => {
+                if let Some(entry) = self.selected_entry().cloned() {
+                    let on = !self.game_copy(&entry);
+                    self.set_game_copy(&entry, on, true);
+                }
+            }
         }
     }
 }
@@ -1131,6 +1457,7 @@ impl App {
                     }
                 }
                 Msg::AutoFix(result) => self.auto_fix_result(*result),
+                Msg::HandedDone(path, done) => self.handed_done = Some((path, done)),
                 Msg::TranslationReady(request) => {
                     if let Some(path) = game {
                         self.pending_injections.insert(path, *request);
@@ -1225,6 +1552,14 @@ impl App {
                     }
                 }
                 Msg::Speed(speed) => self.translator.last_speed = Some(speed),
+                Msg::TranslationNotice(path, notice) => match notice {
+                    Some(notice) => {
+                        self.translation_notices.insert(path, notice);
+                    }
+                    None => {
+                        self.translation_notices.remove(&path);
+                    }
+                },
                 Msg::Models { base, models } => {
                     self.models = models;
                     self.models_at = base;
@@ -1251,16 +1586,6 @@ impl App {
                         self.start_watch(path, *watch);
                     }
                 }
-                Msg::ConfirmPack(pending, cfg) => {
-                    self.pack_dialog = Some(game_page::PackDialog::Confirm(pending, cfg));
-                }
-                Msg::PackReport(report) => {
-                    if self.job == Some(JobKind::ImportPack) {
-                        self.scan = None;
-                        self.library_dirty = true;
-                    }
-                    self.pack_dialog = Some(game_page::PackDialog::Report(report));
-                }
                 Msg::Done(kind, result) => {
                     if let Some(path) = game {
                         if kind == JobKind::Translate {
@@ -1274,6 +1599,7 @@ impl App {
                                     .queue
                                     .translate_ended(std::time::Instant::now());
                             }
+                            self.handed_done = None;
                         }
                         if kind == JobKind::Launch {
                             self.launch_jobs.remove(&path)
@@ -1282,6 +1608,25 @@ impl App {
                         };
                         if matches!(kind, JobKind::Translate | JobKind::AutoFix) {
                             self.release_unused_server();
+                        }
+                        if kind == JobKind::Switch {
+                            let before = self.switching.remove(&path);
+                            let play = self.play_after_switch.remove(&path);
+                            match (&result, before) {
+                                (Err(_), Some(before)) => {
+                                    // The switch failed: the toggle goes back.
+                                    self.save_game_copy(&path, before);
+                                }
+                                (Ok(_), _)
+                                    if play
+                                        && self
+                                            .selected_entry()
+                                            .is_some_and(|entry| entry.path == path) =>
+                                {
+                                    self.play_after_switch.insert(path.clone());
+                                }
+                                _ => {}
+                            }
                         }
                         let selected = self
                             .selected_entry()
@@ -1356,8 +1701,6 @@ impl App {
                                     | JobKind::Launch
                                     | JobKind::ClearCache
                                     | JobKind::Rebuild
-                                    | JobKind::ExportPack
-                                    | JobKind::ImportPack
                             )
                             .then(|| self.selected_entry())
                             .flatten();
@@ -1367,6 +1710,13 @@ impl App {
                         }
                     }
                 }
+            }
+        }
+        // Play pressed during a switch starts the game once the switch ends.
+        if let Some(path) = self.selected_entry().map(|entry| entry.path.clone()) {
+            if self.play_after_switch.contains(&path) && !self.switching.contains_key(&path) {
+                self.play_after_switch.remove(&path);
+                self.play_selected();
             }
         }
         self.poll_running();
@@ -1426,27 +1776,10 @@ impl App {
         let WatchLaunch {
             auto_fix,
             capture,
-            feed,
-            dir,
+            session: started,
             src,
             tgt,
         } = watch;
-        self.push_log(&format!(
-            "monitor: feed {} → {}",
-            feed.display(),
-            dir.display()
-        ));
-        let tx = self.tx.clone();
-        let started = observe::start_session(
-            &feed,
-            &dir,
-            &src,
-            &tgt,
-            observe::DEFAULT_PORT,
-            move |m: &str| {
-                let _ = tx.send(Msg::Line(m.to_string()));
-            },
-        );
         match started {
             Ok(session) => {
                 let key = PairKey::new(path.clone(), &src, &tgt);
@@ -1471,13 +1804,7 @@ impl App {
         let Some(mut watch) = self.watch.take() else {
             return;
         };
-        if self
-            .auto_fix
-            .as_ref()
-            .is_some_and(|state| state.session.game == watch.path)
-        {
-            self.end_auto_fix();
-        }
+        self.auto_fix_game_closed(&watch.path);
         if let Err(error) = watch.capture.stop() {
             self.report_problem(
                 self.entries.iter().find(|entry| entry.path == watch.path),
@@ -1562,6 +1889,7 @@ impl App {
                 !self.game_jobs.contains_key(*path)
                     && !self.launch_jobs.contains_key(*path)
                     && !self.running.iter().any(|running| &running.path == *path)
+                    && self.auto_fix_for(path).is_none()
             })
             .cloned()
             .collect();
@@ -1576,6 +1904,7 @@ impl App {
                     .when_closed(&game, false, log, &ctl)
                     .map_err(|error| format!("{error:#}"))?
                     .expect("launch stays blocked by the injection job");
+                let _ = tx.send(Msg::TranslationNotice(path.clone(), report.notice.clone()));
                 refresh_after_translate(&game, &request.cfg, &tx, log, &ctl);
                 Ok(format!(
                     "injected {} strings into {} file(s) at {}",
@@ -1603,12 +1932,37 @@ impl App {
             }
             _ => s.stage.clone(),
         };
+        // Auto fix's lines go first in a running Translate's queue.
+        let handed = self
+            .selected_entry()
+            .and_then(|entry| self.auto_fix_for(&entry.path))
+            .map_or(0, |session| session.queue.handed().len());
+        let what = if phase == JobKind::Translate && handed > 0 {
+            let done = self
+                .handed_done
+                .as_ref()
+                .filter(|(path, _)| {
+                    self.selected_entry()
+                        .is_some_and(|entry| entry.path == *path)
+                })
+                .map_or(0, |(_, done)| (*done).min(handed));
+            format!(
+                "Auto fix {} / {} lines first, then game data {what}",
+                format_count(done),
+                format_count(handed)
+            )
+        } else {
+            what
+        };
         format!("{} · {} · {what}", phase.label(), self.elapsed())
     }
 
     pub(super) fn snapshot(&self) -> pipeline::Snapshot {
         #[cfg(all(debug_assertions, not(test)))]
-        if self.screenshot_scene("translating") || self.screenshot_scene("autofix-translating") {
+        if self.screenshot_scene("translating")
+            || self.screenshot_scene("autofix-translating")
+            || self.screenshot_scene("autofix-together")
+        {
             return screenshots::translation_preview();
         }
         self.active_game_job()

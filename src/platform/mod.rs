@@ -267,8 +267,159 @@ pub(crate) fn reveal_path(dir: &Path) -> std::io::Result<()> {
 /// Create a new tree. Every regular file gets its own inode.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     let from = from.canonicalize()?;
-    copy_directory(&from, to, &from, &mut None)?;
+    copy_directory(&from, to, &from, &mut None, &mut None)?;
     Ok(())
+}
+
+/// How one file of a thin copy was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placed {
+    /// A reflink or block clone: its own file, sharing extents copy-on-write.
+    Cloned,
+    /// A hard link: the original's own file under a second name.
+    Linked,
+    /// A byte-for-byte copy.
+    Copied,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlacedCounts {
+    pub cloned: u64,
+    pub linked: u64,
+    pub copied: u64,
+}
+
+impl PlacedCounts {
+    fn add(&mut self, placed: Placed) {
+        match placed {
+            Placed::Cloned => self.cloned += 1,
+            Placed::Linked => self.linked += 1,
+            Placed::Copied => self.copied += 1,
+        }
+    }
+}
+
+struct ThinRules<'a> {
+    /// Receives the path relative to the tree root.
+    may_link: &'a dyn Fn(&Path) -> bool,
+    counts: PlacedCounts,
+    /// The hard-linked files, relative to the tree root.
+    linked: Vec<PathBuf>,
+}
+
+/// What a thin copy made: the counts and every hard-linked file.
+pub(crate) struct ThinTree {
+    pub counts: PlacedCounts,
+    pub linked: Vec<PathBuf>,
+}
+
+/// Create a new tree, cloning every file the file system can clone and hard
+/// linking the files `may_link` allows when it cannot. Hard links are only
+/// tried when both trees sit on one volume. The source is only read.
+pub(crate) fn thin_copy_tree(
+    from: &Path,
+    to: &Path,
+    may_link: &dyn Fn(&Path) -> bool,
+) -> Result<ThinTree> {
+    let from = from.canonicalize()?;
+    let parent = to
+        .parent()
+        .context("a thin copy needs a parent directory")?;
+    let same = os::same_volume(&from, parent).with_context(|| {
+        format!(
+            "comparing the volumes of {} and {}",
+            from.display(),
+            parent.display()
+        )
+    })?;
+    let never = |_: &Path| false;
+    let mut rules = Some(ThinRules {
+        may_link: if same { may_link } else { &never },
+        counts: PlacedCounts::default(),
+        linked: Vec::new(),
+    });
+    copy_directory(&from, to, &from, &mut None, &mut rules)?;
+    let rules = rules.expect("the rules outlive the walk");
+    Ok(ThinTree {
+        counts: rules.counts,
+        linked: rules.linked,
+    })
+}
+
+pub(crate) fn same_volume(a: &Path, b: &Path) -> std::io::Result<bool> {
+    os::same_volume(a, b)
+}
+
+/// Replace `to` with a file made from `from` (a clone, else a hard link when
+/// `may_link`, else a copy), through a temporary name beside it and a rename,
+/// so `to` is never half written and a hard link at `to` is never written
+/// through.
+pub(crate) fn replace_from(from: &Path, to: &Path, may_link: bool) -> Result<Placed> {
+    let name = to.file_name().context("a replaced file has a name")?;
+    let mut temporary = std::ffi::OsString::from(".");
+    temporary.push(name);
+    temporary.push(format!(".rpgmrt-place-{}", std::process::id()));
+    let temporary = to.with_file_name(temporary);
+    let _ = fs::remove_file(&temporary);
+    let outcome = (|| -> Result<Placed> {
+        let placed = write_result(to, os::place_file(from, &temporary, may_link))
+            .with_context(|| format!("placing {} at {}", from.display(), to.display()))?;
+        write_result(to, fs::rename(&temporary, to))?;
+        Ok(placed)
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    outcome
+}
+
+pub(crate) fn link_count(path: &Path) -> std::io::Result<u64> {
+    os::link_count(path)
+}
+
+pub(crate) fn file_inode(path: &Path) -> std::io::Result<(u64, u64)> {
+    os::inode(path)
+}
+
+pub(crate) fn unshared_bytes(path: &Path) -> Option<u64> {
+    os::unshared_bytes(path)
+}
+
+/// Give a hard-linked file its own inode in place, so a write that follows
+/// cannot reach the other names. Copy beside it, then rename over it.
+pub(crate) fn break_link(path: &Path) -> Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if !meta.is_file() || os::is_link(&meta) || os::link_count(path)? < 2 {
+        return Ok(false);
+    }
+    let name = path.file_name().context("a linked file has a name")?;
+    let mut temporary = std::ffi::OsString::from(".");
+    temporary.push(name);
+    temporary.push(format!(".rpgmrt-unlink-{}", std::process::id()));
+    let temporary = path.with_file_name(temporary);
+    let _ = fs::remove_file(&temporary);
+    let outcome = (|| -> Result<()> {
+        write_result(path, os::copy_file(path, &temporary))
+            .with_context(|| format!("copying {} before writing it", path.display()))?;
+        let mut times = fs::FileTimes::new();
+        if let Ok(modified) = meta.modified() {
+            times = times.set_modified(modified);
+        }
+        fs::File::options()
+            .write(true)
+            .open(&temporary)?
+            .set_times(times)?;
+        fs::set_permissions(&temporary, meta.permissions())?;
+        write_result(path, fs::rename(&temporary, path))
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    outcome.map(|()| true)
 }
 
 pub(crate) fn copy_diagnostic_tree(
@@ -294,6 +445,7 @@ pub(crate) fn copy_diagnostic_tree(
             cancelled,
             update,
         }),
+        &mut None,
     )
 }
 
@@ -368,6 +520,7 @@ fn copy_directory(
     to: &Path,
     root: &Path,
     observer: &mut Option<CopyProgress<'_>>,
+    thin: &mut Option<ThinRules<'_>>,
 ) -> Result<bool> {
     let entries = fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
     os::validate_entries(&entries)?;
@@ -387,12 +540,30 @@ fn copy_directory(
         if os::is_link(&meta) {
             os::copy_link(&from, &to, root)?;
         } else if meta.is_dir() {
-            if !copy_directory(&from, &to, root, observer)? {
+            if !copy_directory(&from, &to, root, observer, thin)? {
                 return Ok(false);
             }
         } else if meta.is_file() {
-            write_result(&from, os::copy_file(&from, &to))
+            let may_link = thin.as_ref().is_some_and(|rules| {
+                from.strip_prefix(root)
+                    .is_ok_and(|relative| (rules.may_link)(relative))
+            });
+            let placed = write_result(&from, os::place_file(&from, &to, may_link))
                 .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+            if let Some(rules) = thin {
+                rules.counts.add(placed);
+                if placed == Placed::Linked {
+                    rules.linked.push(from.strip_prefix(root)?.to_path_buf());
+                }
+            }
+            if placed == Placed::Linked {
+                // Times and permissions belong to the shared inode: setting
+                // them here would change the original's.
+                if let Some(observer) = observer {
+                    observer.advanced();
+                }
+                continue;
+            }
             let mut times = fs::FileTimes::new();
             if let Ok(modified) = meta.modified() {
                 times = times.set_modified(modified);
@@ -457,7 +628,11 @@ pub(crate) fn verify_write(root: &Path, relative: &Path) -> Result<()> {
             Err(error) => return Err(error.into()),
         }
     }
-    write_result(&path, os::verify_access(&path, false))
+    write_result(&path, os::verify_access(&path, false))?;
+    // A thin copy shares some files with the original by hard link. Whatever
+    // is about to be written gets its own inode first.
+    break_link(&path)?;
+    Ok(())
 }
 
 pub(crate) fn available_nvidia_vram(library: &libloading::Library, uuid: &str) -> Option<u64> {

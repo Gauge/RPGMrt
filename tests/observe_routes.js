@@ -203,11 +203,11 @@ const engine = `
     var stockBlit = CanvasRenderingContext2D.prototype.drawImage;
 `;
 
-function runtime(mz, monitor, params = {}, fitterFirst = true, diagnosticWithoutFile = false) {
+function runtime(mz, monitor, params = {}, fitterFirst = true, diagnosticWithoutFile = false, prelude = "") {
     const snapshots = [];
     let httpAttempts = 0;
     const context = vm.createContext({
-        mz, params, console: { log() {}, warn() {} },
+        mz, params, console: { log() {}, warn() {}, error() {} },
         observeParams: diagnosticWithoutFile ? { http: "true" } : {},
         process: { env: { RPGMRT_OBSERVE: monitor ? "fixture" : "",
             RPGMRT_DIAGNOSTIC: diagnosticWithoutFile ? "1" : "" }},
@@ -234,6 +234,7 @@ function runtime(mz, monitor, params = {}, fitterFirst = true, diagnosticWithout
         return result;
     };
     run(engine, "engine.js");
+    if (prelude) run(prelude, "js/plugins/prelude.js");
     if (fitterFirst) run(fitter, "js/plugins/TranslatorTextFit.js");
     run(observer, "js/plugins/RPGMrtObserve.js");
     if (!fitterFirst) run(fitter, "js/plugins/TranslatorTextFit.js");
@@ -373,12 +374,15 @@ for (const mz of [false, true]) {
             mutations();
             if (RPGMrtObserve) RPGMrtObserve.flush(true);
             JSON.stringify([paints.map(p => p[1]), overlayText.text, overlayFont.text, constrainedFont.text,
-                dom.data, field.value, field.placeholder, editable.data]);
+                dom.data, field.value, field.placeholder, editable.data, overlayText._text, overlayFont._text]);
         `);
+        // Drawn translated (the paints and the pixi objects' own text), while
+        // the game's reads of \`text\` get what it assigned.
         assert.deepEqual(JSON.parse(result), [
             ["Canvas target", "Canvas target", "12 remaining", "Pixi target"],
-            "Pixi target", "Bitmap font target", "Source without glyphs",
+            "Pixi source", "Bitmap font source", "Source without glyphs",
             " DOM target ", "DOM source", "DOM source", "DOM source",
+            "Pixi target", "Bitmap font target",
         ]);
         if (monitor) {
             const routed = Object.fromEntries(snapshots[0].visible.map(row => [row.t, row.route]));
@@ -440,9 +444,9 @@ for (const mz of [false, true]) {
                 meshText._maxWidth = 35;
                 meshText.updateText();
                 var page = meshText._activePagesMeshData[0];
-                JSON.stringify([meshText.text, meshText._fontSize, page.vertices[2],
-                    page.vertices[5], page.mesh.mask.box[2]]);
-            `)), [translated[2], 20, floor / 2 * ratio, floor, 35]);
+                JSON.stringify([meshText._text, meshText._fontSize, page.vertices[2],
+                    page.vertices[5], page.mesh.mask.box[2], meshText.text]);
+            `)), [translated[2], 20, floor / 2 * ratio, floor, 35, "Atlas source"]);
         }
     }
 }
@@ -457,4 +461,41 @@ diagnostic.run(`
     RPGMrtObserve.flush(true);
 `);
 assert.equal(diagnostic.httpAttempts(), 0);
+// A game plugin that keeps Bitmap.prototype.drawText when it loads and
+// compares it later (an integrity check). The boot guard, first in the list,
+// replaces it once before the game's plugins load; text fit and the
+// observer, installed after them, add their hooks to that one replacement,
+// so the plugin still finds the function it kept. Both still see the draw.
+const bootGuard = fs.readFileSync(path.join(__dirname, "../assets/RPGMrtBootGuard.js"), "utf8");
+const integrityPlugin = `
+    var integrity = { kept: Bitmap.prototype.drawText,
+                      intact: function() { return Bitmap.prototype.drawText === this.kept; } };
+`;
+// A game plugin that wraps drawText after load: RPGMrt's hooks go on top of it.
+const wrappingPlugin = `
+    var gameDraws = 0;
+    var gameDraw = Bitmap.prototype.drawText;
+    Bitmap.prototype.drawText = function() { gameDraws++; return gameDraw.apply(this, arguments); };
+`;
+for (const mz of [false, true]) {
+    const label = mz ? "MZ" : "MV";
+    for (const [name, prelude, intact] of [
+        ["boot guard first", bootGuard + integrityPlugin, true],
+        ["game wrapper after load", bootGuard + integrityPlugin + wrappingPlugin, false],
+    ]) {
+        const { run, snapshots } = runtime(mz, true, {}, true, false, prelude);
+        assert.equal(run("integrity.intact()"), intact, `${label} ${name}: identity`);
+        run(`
+            var win = new Window_Base();
+            SceneManager._scene.children.push(win);
+            win.contents.drawText("Bitmap letters", 4, 1);
+            RPGMrtObserve.flush(true);
+        `);
+        const rows = snapshots[snapshots.length - 1].visible.map(row => [row.t, row.route]);
+        assert.deepEqual(rows, [["Bitmap letters", "bitmap"]], `${label} ${name}: the observer sees the draw`);
+        if (!intact) assert.equal(run("gameDraws"), 1, `${label} ${name}: the game's wrapper still runs`);
+        // One shared replacement, whatever loads it first.
+        assert.equal(run("Bitmap.__rpgmrtDrawText.version"), 1, label);
+    }
+}
 console.log("MV and MZ screen capture and substitution fixtures passed.");

@@ -11,6 +11,7 @@
 //!   and never become part of the strings written to the game.
 
 pub(crate) mod editor_outcomes;
+pub(crate) mod scan_memo;
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -465,6 +466,8 @@ pub struct Ctl {
     switch: std::sync::Arc<std::sync::Mutex<Switch>>,
     /// The lines a run resumed after a model switch may ask; `None` is all.
     resume: std::sync::Arc<std::sync::Mutex<Option<HashSet<String>>>>,
+    /// A play session's scan, reused by each Auto fix batch.
+    pub(crate) scan: Option<std::sync::Arc<scan_memo::ScanMemo>>,
 }
 
 /// Where a model switch is. The batches in flight always finish first.
@@ -2284,6 +2287,106 @@ fn translate_game_with(
     })
 }
 
+/// Read the original game, with the scan's telemetry.
+fn extract_logged<'a>(
+    g: &Game,
+    scancfg: &dyn ScanCfg,
+    assets: &'a dyn crate::engine::AssetIndex,
+    ctl: &Ctl,
+) -> anyhow::Result<Extraction<'a>> {
+    let t0 = Instant::now();
+    let gpath = g.path.display().to_string();
+    match extract::extract_with_progress(
+        g,
+        scancfg,
+        assets,
+        Some(&mut |st| {
+            // The bar means "data files read" while the game is being scanned and
+            // "batches asked" from the moment there are batches; the stage line is
+            // what tells the two apart, and both ride the same done/total.
+            ctl.set_progress(st.done, st.total);
+        }),
+    ) {
+        Ok(ex) => {
+            log_pipeline_event(
+                "game_extract",
+                Some(&gpath),
+                Some(&g.title),
+                Some(&g.engine),
+                Some(json!({"total_count": ex.total(), "unique_count": ex.unique.len()})),
+                Some(t0.elapsed().as_secs_f64()),
+                true,
+                None,
+            );
+            Ok(ex)
+        }
+        Err(e) => {
+            log_pipeline_event(
+                "game_extract",
+                Some(&gpath),
+                Some(&g.title),
+                Some(&g.engine),
+                None,
+                Some(t0.elapsed().as_secs_f64()),
+                false,
+                Some(&e.to_string()),
+            );
+            log_error(
+                "ExtractionError",
+                &e.to_string(),
+                Some(&gpath),
+                Some(&g.title),
+                "extract",
+                None,
+            );
+            Err(e)
+        }
+    }
+}
+
+/// The play session's scan, read once and reused by each Auto fix batch.
+pub(crate) fn session_scan(
+    g: &Game,
+    cfg: &Map<String, Value>,
+    ctl: &Ctl,
+    memo: &scan_memo::ScanMemo,
+) -> anyhow::Result<(std::sync::Arc<scan_memo::Scan>, bool)> {
+    memo.get_or_scan(g, cfg, || {
+        // The scan settings load the game's plugins; only a new scan needs them.
+        let scancfg = crate::flow::scan_cfg(cfg, g)?;
+        let assets = g.assets();
+        extract_logged(g, scancfg.as_ref(), assets.as_ref(), ctl).map(|ex| ex.detached())
+    })
+}
+
+/// The lookahead candidates of a session's scan that are not extracted
+/// lines, computed once. Empty where the backstop does not run.
+pub(crate) fn session_lookahead<'a>(
+    g: &Game,
+    cfg: &Map<String, Value>,
+    scan: &'a scan_memo::Scan,
+    (src, tgt): (&str, &str),
+) -> &'a [crate::engine::mvmz::lookahead::Candidate] {
+    if !crate::engine::mvmz::textfit::backstop_enabled(cfg)
+        || src.is_empty()
+        || !matches!(g.engine.as_str(), "MV" | "MZ")
+    {
+        return &[];
+    }
+    scan.lookahead(|| {
+        let mut ex = scan.ex.detached();
+        crate::engine::mvmz::boot_guard::add_diagnostic_candidates(g, tgt, &mut ex);
+        let extracted: HashSet<_> = ex.unique.iter().map(String::as_str).collect();
+        let assets = g.assets();
+        crate::engine::mvmz::lookahead::candidates(
+            g,
+            (src, tgt),
+            &|text| extracted.contains(text),
+            assets.as_ref(),
+        )
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn translate_game_inner(
     g: &Game,
@@ -2338,51 +2441,24 @@ fn translate_game_inner(
     ));
     let t0 = Instant::now();
     let assets = g.assets();
-    let mut ex = match extract::extract_with_progress(
-        g,
-        scancfg,
-        assets.as_ref(),
-        Some(&mut |st| {
-            // The bar means "data files read" while the game is being scanned and
-            // "batches asked" from the moment there are batches; the stage line is
-            // what tells the two apart, and both ride the same done/total.
-            ctl.set_progress(st.done, st.total);
-        }),
-    ) {
-        Ok(ex) => {
-            log_pipeline_event(
-                "game_extract",
-                Some(&gpath),
-                Some(&g.title),
-                Some(&g.engine),
-                Some(json!({"total_count": ex.total(), "unique_count": ex.unique.len()})),
-                Some(t0.elapsed().as_secs_f64()),
-                true,
-                None,
-            );
+    // Auto fix reuses the play session's scan: the original game does not
+    // change while it is played.
+    let mut memo_scan = None;
+    let mut ex = match ctl.scan.as_ref().filter(|_| only.is_some()) {
+        Some(memo) => {
+            // The batch checked the session's scan against the files just now.
+            let (scan, reused) = match memo.current() {
+                Some(scan) => (scan, true),
+                None => session_scan(g, cfg, ctl, memo)?,
+            };
+            if reused {
+                log("Scan reused from this play session");
+            }
+            let ex = scan.ex.detached();
+            memo_scan = Some(scan);
             ex
         }
-        Err(e) => {
-            log_pipeline_event(
-                "game_extract",
-                Some(&gpath),
-                Some(&g.title),
-                Some(&g.engine),
-                None,
-                Some(t0.elapsed().as_secs_f64()),
-                false,
-                Some(&e.to_string()),
-            );
-            log_error(
-                "ExtractionError",
-                &e.to_string(),
-                Some(&gpath),
-                Some(&g.title),
-                "extract",
-                None,
-            );
-            return Err(e);
-        }
+        None => extract_logged(g, scancfg, assets.as_ref(), ctl)?,
     };
     log(&format!(
         "Scan complete: {} strings in {} locations, {} unique",
@@ -2499,12 +2575,21 @@ fn translate_game_inner(
     let mut lookahead_files: HashMap<String, String> = HashMap::new();
     let lookahead: Vec<String> =
         if backstop_enabled && !src.is_empty() && matches!(g.engine.as_str(), "MV" | "MZ") {
-            let found = crate::engine::mvmz::lookahead::candidates(
-                g,
-                (&src, &tgt),
-                &|text| extracted.contains(text) || runtime.contains(text),
-                assets.as_ref(),
-            );
+            let found: Vec<_> = match &memo_scan {
+                // The session's candidates exclude extracted lines only;
+                // this run's runtime-only lines leave them here.
+                Some(scan) => session_lookahead(g, cfg, scan, (&src, &tgt))
+                    .iter()
+                    .filter(|candidate| !runtime.contains(&candidate.text))
+                    .cloned()
+                    .collect(),
+                None => crate::engine::mvmz::lookahead::candidates(
+                    g,
+                    (&src, &tgt),
+                    &|text| extracted.contains(text) || runtime.contains(text),
+                    assets.as_ref(),
+                ),
+            };
             let patterns = found.iter().filter(|c| c.pattern).count();
             if !found.is_empty() {
                 log(&format!(
@@ -2563,7 +2648,10 @@ fn translate_game_inner(
         None,
         Some(json!({"entries": cache.len(), "path": cache.path.display().to_string()})),
     );
-    let scenes = scene::assemble(g, &ex)?;
+    let scenes = match &memo_scan {
+        Some(scan) => scene::assemble_from(&ex, scan.groups(g)?),
+        None => scene::assemble(g, &ex)?,
+    };
     let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     let mut characters = characters::Index::new(g, (&src, &tgt), &scenes, &ex.name_box_names)?;
     let initial_keep_terms = characters.kept_names();
@@ -2684,7 +2772,18 @@ fn translate_game_inner(
             })
             .flat_map(|(text, answer)| textfit::live_rows(text, answer))
             .collect::<Vec<_>>();
-        textfit::append_live(g, copy, &rows)?;
+        // The translation file already holds the data answers of an
+        // earlier run; only the drawn rows are new here.
+        crate::engine::mvmz::translation_file::publish_live(
+            g,
+            cfg,
+            copy,
+            &ex,
+            &cache,
+            &Default::default(),
+            &rows,
+            log,
+        )?;
     }
     let mut chosen = select_pending(&usable_flags, &reviewed_flags, again);
     let ordinary: HashSet<_> = chosen.iter().map(|i| unique[*i].as_str()).collect();
@@ -3398,16 +3497,22 @@ fn translate_game_inner(
                     use crate::engine::mvmz::textfit;
                     // Flush merges concurrent cache updates. Only show answers that
                     // survived that merge, keeping reviewed entries authoritative.
-                    let live_rows: Vec<_> = live_answers
+                    let kept: Vec<_> = live_answers
                         .iter()
                         .filter(|(source, answer)| {
                             cache
                                 .get_with_meta(source)
                                 .is_some_and(|(saved, _)| saved == answer)
                         })
+                        .collect();
+                    let live_rows: Vec<_> = kept
+                        .iter()
                         .flat_map(|(source, answer)| textfit::live_rows(source, answer))
                         .collect();
-                    textfit::append_live(g, copy, &live_rows)?;
+                    let answered = kept.iter().map(|(source, _)| source.as_str()).collect();
+                    crate::engine::mvmz::translation_file::publish_live(
+                        g, cfg, copy, &ex, &cache, &answered, &live_rows, log,
+                    )?;
                 }
                 done += 1;
                 ctl.progress.processed.fetch_add(batch.len(), Relaxed);

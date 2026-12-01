@@ -10,18 +10,21 @@ mod escape_boundaries;
 pub(crate) mod explorer;
 mod formatspec;
 mod layout;
-pub(crate) mod local_patches;
+pub(crate) mod loadtime;
+mod loadtime_plugins;
 pub(crate) mod lookahead;
 mod observer;
 pub(crate) mod play_events;
 pub(crate) mod play_order;
 mod plugins;
 mod plugins_meta;
+pub(crate) mod retired_patches;
 mod scan;
 pub(crate) mod scenes;
 mod text;
 pub(crate) mod text_codes;
 pub(crate) mod textfit;
+pub(crate) mod translation_file;
 mod variables;
 
 #[doc(hidden)]

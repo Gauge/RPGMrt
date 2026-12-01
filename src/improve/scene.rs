@@ -40,11 +40,34 @@ pub(crate) struct Scene<'a> {
 }
 
 pub(crate) fn assemble<'a>(game: &Game, ex: &'a Extraction<'_>) -> Result<Vec<Scene<'a>>> {
-    let mut lookup = HashMap::new();
+    Ok(assemble_from(ex, &groups(game, ex)?))
+}
+
+/// Every location's scene group, in extraction order. Reading them opens the
+/// game's data files, so a play session keeps them with its scan.
+pub(crate) fn groups(
+    game: &Game,
+    ex: &Extraction<'_>,
+) -> Result<Vec<crate::engine::mvmz::scenes::Group>> {
     let mut index = SceneIndex::new(game)?;
-    let mut scenes = Vec::<Scene>::new();
-    let fields = ex
-        .locations
+    fields(ex)
+        .map(|(file, path, ..)| index.classify(file, path))
+        .collect()
+}
+
+#[allow(clippy::type_complexity)]
+fn fields<'a>(
+    ex: &'a Extraction<'_>,
+) -> impl Iterator<
+    Item = (
+        &'a String,
+        &'a Vec<Seg>,
+        Option<usize>,
+        Option<(usize, usize)>,
+        &'a String,
+    ),
+> {
+    ex.locations
         .iter()
         .map(|(file, path, source)| (file, path, None, None, source))
         .chain(ex.script_lits.iter().map(|lit| {
@@ -55,9 +78,17 @@ pub(crate) fn assemble<'a>(game: &Game, ex: &'a Extraction<'_>) -> Result<Vec<Sc
                 lit.command,
                 &lit.value,
             )
-        }));
-    for (file, path, offset, command, source) in fields {
-        let group = index.classify(file, path)?;
+        }))
+}
+
+/// Scenes from groups read earlier for the same extraction.
+pub(crate) fn assemble_from<'a>(
+    ex: &'a Extraction<'_>,
+    groups: &[crate::engine::mvmz::scenes::Group],
+) -> Vec<Scene<'a>> {
+    let mut lookup = HashMap::new();
+    let mut scenes = Vec::<Scene>::new();
+    for ((file, path, offset, command, source), group) in fields(ex).zip(groups.iter().cloned()) {
         let position = *lookup.entry(group.key).or_insert_with(|| {
             let position = scenes.len();
             scenes.push(Scene {
@@ -89,5 +120,5 @@ pub(crate) fn assemble<'a>(game: &Game, ex: &'a Extraction<'_>) -> Result<Vec<Sc
                 .then(a.offset.cmp(&b.offset))
         });
     }
-    Ok(scenes)
+    scenes
 }

@@ -56,6 +56,11 @@ pub(super) fn apply(
     };
     let mut arr: Vec<Value> = serde_json::from_str(&raw[span.clone()])?;
     let (applied, refused) = set_all_in_plugins(&mut arr, locs, cache);
+    // Load-time mode: the copy keeps the original parameters, and the
+    // difference becomes `param` operations in the translation file.
+    if super::data::capture(|files| files.plugins = Some(arr.clone())) {
+        return Ok((applied, refused));
+    }
     if applied > 0 {
         let relative = format!("{}/plugins.js", g.js_base);
         let current = match fs::read_to_string(wd.join(&relative)) {
@@ -65,7 +70,7 @@ pub(super) fn apply(
         };
         // Translation paths are indexed against the original. Carry forward
         // installed entries after applying them so the installers can reconcile
-        // those entries, including unloading local scripts that are disabled.
+        // those entries.
         if let Some((_, body, _)) = split(&current) {
             if let Ok(installed) = serde_json::from_str::<Vec<Value>>(&body) {
                 keep_installed(&mut arr, installed);
@@ -92,10 +97,7 @@ fn keep_installed(entries: &mut Vec<Value>, installed: Vec<Value>) {
         }
         if name == super::boot_guard::NAME {
             entries.insert(0, entry);
-        } else if name == super::textfit::PLUGIN_NAME
-            || name == super::observer::PLUGIN_NAME
-            || super::local_patches::is_local_patch(&entry)
-        {
+        } else if name == super::textfit::PLUGIN_NAME || name == super::observer::PLUGIN_NAME {
             entries.push(entry);
         }
     }

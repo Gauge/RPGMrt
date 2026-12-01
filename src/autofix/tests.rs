@@ -4,6 +4,7 @@ use serde_json::json;
 fn item(text: &str, seen: bool) -> Item {
     Item {
         text: text.into(),
+        source: None,
         runtime_only: false,
         seen,
     }
@@ -12,8 +13,17 @@ fn item(text: &str, seen: bool) -> Item {
 fn runtime(text: &str) -> Item {
     Item {
         text: text.into(),
+        source: None,
         runtime_only: true,
         seen: true,
+    }
+}
+
+fn done(fixed: &[&str], failed: &[&str]) -> BatchResult {
+    BatchResult {
+        fixed: fixed.iter().map(|text| text.to_string()).collect(),
+        failed: failed.iter().map(|text| text.to_string()).collect(),
+        ..BatchResult::default()
     }
 }
 
@@ -35,7 +45,7 @@ fn each_line_is_queued_once_per_session_and_the_seen_line_goes_first() {
     // One background job at a time.
     assert!(queue.offer(item("later", true), start));
     assert!(!queue.ready(start + Duration::from_secs(60)));
-    queue.finish(&["seen".into(), "area one".into()], &["area two".into()]);
+    queue.finish(&done(&["seen", "area one"], &["area two"]));
     assert_eq!(
         queue.counts(),
         Counts {
@@ -57,7 +67,7 @@ fn a_batch_is_ready_at_eight_lines_and_the_rest_follows_without_a_wait() {
     }
     assert!(queue.ready(now), "eight lines do not wait for two seconds");
     assert_eq!(queue.take_batch().len(), BATCH_LINES);
-    queue.finish(&[], &[]);
+    queue.finish(&done(&[], &[]));
     assert!(queue.ready(Instant::now()));
     assert_eq!(queue.take_batch().len(), 3);
 }
@@ -77,7 +87,7 @@ fn a_running_translate_takes_extracted_lines_and_runtime_lines_wait() {
     );
     let batch = queue.take_batch();
     assert_eq!(batch, [runtime("drawn by a plugin")]);
-    queue.finish(&["drawn by a plugin".into()], &[]);
+    queue.finish(&done(&["drawn by a plugin"], &[]));
     queue.translate_ended(now);
     assert!(queue.ready(now), "returned lines go without a wait");
     let back: Vec<_> = queue.take_batch().into_iter().map(|i| i.text).collect();
@@ -96,47 +106,6 @@ fn a_batch_that_could_not_start_goes_back_to_the_front() {
     assert_eq!(order, ["first", "second"]);
     queue.abandon();
     assert_eq!(queue.counts().couldnt, 2);
-}
-
-fn cache(name: &str) -> TranslationCache {
-    let path = std::env::temp_dir().join(format!(
-        "rpgmrt-autofix-{name}-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    TranslationCache::at(path, "Japanese", "English").unwrap()
-}
-
-#[test]
-fn a_batch_counts_lines_that_failed_before_apart_from_new_ones() {
-    let mut cache = cache("split");
-    cache.put("翻訳済み", "Already translated");
-    cache.put_with_meta(
-        "途中",
-        "Half 途中",
-        json!({"partial": true}).as_object().unwrap().clone(),
-    );
-    let mut failures = std::collections::BTreeMap::new();
-    failures.insert(
-        crate::rpgmaker::text_key("失敗した"),
-        pipeline::editor_outcomes::Outcome {
-            status: pipeline::editor_outcomes::Status::Failed,
-            reason: "Codes were not preserved.".into(),
-            time: 0,
-        },
-    );
-    let texts: Vec<String> = ["新しい", "翻訳済み", "途中", "失敗した"]
-        .map(String::from)
-        .into();
-    assert_eq!(
-        split(&cache, &failures, &texts),
-        Split {
-            answered: vec!["翻訳済み".into()],
-            fresh: vec!["新しい".into()],
-            retry: vec!["途中".into(), "失敗した".into()],
-        }
-    );
 }
 
 /// Runtime-only answers reach the live table as backstop rows: an exact
@@ -242,4 +211,20 @@ fn the_prewarm_only_starts_self_host_on_capable_hardware() {
     );
 }
 
+mod batch;
 mod e2e;
+mod loadtime_live;
+#[cfg(target_os = "linux")]
+mod responsive;
+mod sample;
+mod seen_list;
+mod stop_continue;
+
+/// An answer no live row can show (its lines do not match the source's)
+/// leaves the line unfixed.
+#[test]
+fn an_answer_without_a_live_row_is_not_fixed() {
+    let kind = plan::Kind::Extracted("一行だけ".into());
+    assert!(plan::rows_for(&kind, "Two\nlines").is_empty());
+    assert!(!plan::rows_for(&kind, "Only one line").is_empty());
+}

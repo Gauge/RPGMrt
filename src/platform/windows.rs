@@ -181,6 +181,13 @@ pub(crate) fn is_game_close_signal(_status: std::process::ExitStatus) -> bool {
 }
 
 pub(super) fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    place_file(from, to, false).map(drop)
+}
+
+/// Create `to` from `from`: ReFS block cloning when the volume supports it,
+/// else a hard link when `may_link` (NTFS needs both on one volume), else a
+/// byte copy.
+pub(super) fn place_file(from: &Path, to: &Path, may_link: bool) -> io::Result<super::Placed> {
     let mut source = fs::File::open(from)?;
     let mut dest = fs::File::options().write(true).create_new(true).open(to)?;
     let size = source.metadata()?.len();
@@ -188,12 +195,65 @@ pub(super) fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
         // Block cloning requires a destination with a large enough EOF.
         // Reset it before streaming if the volume or file pair cannot clone.
         if dest.set_len(size).is_ok() && clone_extents(&source, &dest, size) {
-            return Ok(());
+            return Ok(super::Placed::Cloned);
         }
         dest.set_len(0)?;
     }
+    if may_link {
+        drop(dest);
+        fs::remove_file(to)?;
+        if fs::hard_link(from, to).is_ok() {
+            return Ok(super::Placed::Linked);
+        }
+        dest = fs::File::options().write(true).create_new(true).open(to)?;
+    }
     io::copy(&mut source, &mut dest)?;
-    Ok(())
+    Ok(super::Placed::Copied)
+}
+
+fn handle_information(
+    path: &Path,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = fs::File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut record = BY_HANDLE_FILE_INFORMATION::default();
+    // The file handle and writable record live through the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut record) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(record)
+}
+
+/// How many directory entries name this file.
+pub(super) fn link_count(path: &Path) -> io::Result<u64> {
+    Ok(handle_information(path)?.nNumberOfLinks.into())
+}
+
+/// Whether two existing paths sit on the same volume (NTFS hard links need it).
+pub(super) fn same_volume(a: &Path, b: &Path) -> io::Result<bool> {
+    Ok(handle_information(a)?.dwVolumeSerialNumber == handle_information(b)?.dwVolumeSerialNumber)
+}
+
+/// The volume and file index of a file, without following a link.
+pub(super) fn inode(path: &Path) -> io::Result<(u64, u64)> {
+    let record = handle_information(path)?;
+    Ok((
+        record.dwVolumeSerialNumber.into(),
+        (u64::from(record.nFileIndexHigh) << 32) | u64::from(record.nFileIndexLow),
+    ))
+}
+
+/// Windows has no cheap per-file query for cloned extents; callers fall back
+/// to the file's allocated size.
+pub(super) fn unshared_bytes(_path: &Path) -> Option<u64> {
+    None
 }
 
 fn clone_extents(source: &fs::File, dest: &fs::File, size: u64) -> bool {

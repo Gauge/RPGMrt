@@ -92,6 +92,12 @@ Other builds still need verification.
   so `save/` and `www/save/` stay distinct in a backup.
 - The GUI's **Rebuild working copy** dialog has the same default-off
   **Use the original’s saves** option.
+- Switching a game between load-time translation and **Write translations
+  into a game copy** (the game page's **⋯** menu, or `--mode` on `translate`
+  and `inject`) changes the working copy in place and never touches its
+  saves, in either direction. Data files in the copy that were changed outside
+  RPGMrt are backed up under `<copy>/.rpgmrt-backup/data-<timestamp>/` before
+  a switch back to load-time translation replaces them.
 
 The `.rpgmrt-source` marker records the original path and target language in
 v1 JSON. Older copies may have a marker containing only the original path.

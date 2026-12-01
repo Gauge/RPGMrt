@@ -178,6 +178,9 @@ pub(crate) const KINDS: &[&str] = &[
     "partly-translated",
     "runtime-only",
     "not-redrawn",
+    "load-time-mismatch",
+    "draw-time-ambiguous",
+    "written-through-link",
     "wrong-language",
     "overflow",
     "asset-failed",
@@ -188,7 +191,9 @@ pub(crate) const KINDS: &[&str] = &[
 
 pub(crate) fn severity(kind: &str, mechanism: &Value) -> &'static str {
     match kind {
-        "crash" | "freeze" | "broken-code" | "translated-not-used" => "high",
+        "crash" | "freeze" | "broken-code" | "translated-not-used" | "written-through-link" => {
+            "high"
+        }
         "engine-error" if mechanism["event"] == "console_error" => "low",
         "engine-error" => "high",
         "overflow"
@@ -199,7 +204,7 @@ pub(crate) fn severity(kind: &str, mechanism: &Value) -> &'static str {
         {
             "high"
         }
-        "untranslated-title" | "explorer-error" => "low",
+        "untranslated-title" | "explorer-error" | "draw-time-ambiguous" => "low",
         _ => "medium",
     }
 }
@@ -236,6 +241,19 @@ pub(crate) fn fix_route(kind: &str, route: &str, stage: &str, window: &str) -> F
         ("runtime-only" | "partly-translated", _, _) => (
             "draw hook",
             "observe_routes.js: the runtime backstop translates this draw",
+        ),
+        ("load-time-mismatch", _, _) => (
+            "Translate",
+            "loadtime: the next Translate regenerates the operation for the changed original",
+        ),
+        ("draw-time-ambiguous", _, _) => (
+            "Translate",
+            "loadtime: one original with different answers by location is drawn by location, \
+             or with its most common answer where the engine gives no location",
+        ),
+        ("written-through-link", _, _) => (
+            "workdir thin copy",
+            "workdir::thin: the file the game writes is a real file in the next build",
         ),
         ("not-redrawn", _, _) => (
             "draw hook",
@@ -938,6 +956,141 @@ pub(crate) fn not_redrawn(
             shown: Some(text.to_owned()),
             ..Text::default()
         },
+        count: 1,
+        first_seen: Some(chrono::Utc::now().to_rfc3339()),
+        id: format!("{run}-{:04}", index + 1),
+    }
+}
+
+/// A translation-file operation the plugin skipped: the game's original at
+/// `at` no longer matched the hash it was made for (the game was updated).
+/// `live` marks one that arrived while the game ran.
+pub(crate) fn load_time_mismatch(
+    file: &str,
+    at: &str,
+    op: &str,
+    live: bool,
+    run: &str,
+    index: usize,
+) -> Issue {
+    let stage = if live { "live-answer" } else { "load" };
+    let mechanism = json!({
+        "kind": "load-time-mismatch", "route": "translation-file", "stage": stage,
+        "location": location_pattern(file, at), "command": null,
+        "site": {"op": op}, "plugin": null,
+    });
+    let source = Source {
+        route: "data".into(),
+        extracted: true,
+        data_file: Some(file.to_owned()),
+        json_path: Some(at.to_owned()),
+        ..Source::default()
+    };
+    let seen = SeenAt::default();
+    Issue {
+        kind: "load-time-mismatch".into(),
+        severity: severity("load-time-mismatch", &mechanism).into(),
+        fix_route: fix_route("load-time-mismatch", "translation-file", stage, ""),
+        location: location(&seen, &source),
+        repro: Repro {
+            run: run.into(),
+            map: None,
+            event: None,
+            page: None,
+            seed: 0,
+            command: String::new(),
+        },
+        fingerprint: fingerprint(&mechanism),
+        mechanism,
+        seen,
+        source,
+        text: Text::default(),
+        count: 1,
+        first_seen: Some(chrono::Utc::now().to_rfc3339()),
+        id: format!("{run}-{:04}", index + 1),
+    }
+}
+
+/// The game wrote into a file the thin working copy shared with the original
+/// by hard link, so the original changed. `file` is relative to the copy.
+pub(crate) fn written_through_link(file: &str, run: &str, index: usize) -> Issue {
+    let mechanism = json!({
+        "kind": "written-through-link", "route": "working-copy", "stage": "after-session",
+        "location": file, "command": null, "site": null, "plugin": null,
+    });
+    let source = Source {
+        route: "working-copy".into(),
+        data_file: Some(file.to_owned()),
+        ..Source::default()
+    };
+    let seen = SeenAt::default();
+    Issue {
+        kind: "written-through-link".into(),
+        severity: severity("written-through-link", &mechanism).into(),
+        fix_route: fix_route("written-through-link", "working-copy", "after-session", ""),
+        location: location(&seen, &source),
+        repro: Repro {
+            run: run.into(),
+            map: None,
+            event: None,
+            page: None,
+            seed: 0,
+            command: String::new(),
+        },
+        fingerprint: fingerprint(&mechanism),
+        mechanism,
+        seen,
+        source,
+        text: Text::default(),
+        count: 1,
+        first_seen: Some(chrono::Utc::now().to_rfc3339()),
+        id: format!("{run}-{:04}", index + 1),
+    }
+}
+
+/// Draw-time mode: one original has different answers at different
+/// locations. Where the engine gives no location when it is drawn, the most
+/// common answer is drawn. `file` and `at` are its first location;
+/// `answers` and `locations` are counts.
+pub(crate) fn draw_time_ambiguous(
+    file: &str,
+    at: &str,
+    answers: u64,
+    locations: u64,
+    run: &str,
+    index: usize,
+) -> Issue {
+    let mechanism = json!({
+        "kind": "draw-time-ambiguous", "route": "translation-file", "stage": "draw",
+        "location": location_pattern(file, at), "command": null,
+        "site": {"answers": answers, "locations": locations}, "plugin": null,
+    });
+    let source = Source {
+        route: "data".into(),
+        extracted: true,
+        data_file: Some(file.to_owned()),
+        json_path: Some(at.to_owned()),
+        ..Source::default()
+    };
+    let seen = SeenAt::default();
+    Issue {
+        kind: "draw-time-ambiguous".into(),
+        severity: severity("draw-time-ambiguous", &mechanism).into(),
+        fix_route: fix_route("draw-time-ambiguous", "translation-file", "draw", ""),
+        location: location(&seen, &source),
+        repro: Repro {
+            run: run.into(),
+            map: None,
+            event: None,
+            page: None,
+            seed: 0,
+            command: String::new(),
+        },
+        fingerprint: fingerprint(&mechanism),
+        mechanism,
+        seen,
+        source,
+        text: Text::default(),
         count: 1,
         first_seen: Some(chrono::Utc::now().to_rfc3339()),
         id: format!("{run}-{:04}", index + 1),

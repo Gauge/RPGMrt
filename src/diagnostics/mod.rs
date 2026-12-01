@@ -61,6 +61,37 @@ impl PlayIssues {
         self.append(&issue)
     }
 
+    /// A translation-file operation skipped because the original changed.
+    pub(crate) fn load_time_mismatch(
+        &mut self,
+        file: &str,
+        at: &str,
+        op: &str,
+        live: bool,
+    ) -> anyhow::Result<()> {
+        let issue = issues::load_time_mismatch(file, at, op, live, &self.run, self.written);
+        self.append(&issue)
+    }
+
+    /// Draw-time mode: an original with different answers by location.
+    pub(crate) fn draw_time_ambiguous(
+        &mut self,
+        file: &str,
+        at: &str,
+        answers: u64,
+        locations: u64,
+    ) -> anyhow::Result<()> {
+        let issue =
+            issues::draw_time_ambiguous(file, at, answers, locations, &self.run, self.written);
+        self.append(&issue)
+    }
+
+    /// The game wrote into a file the copy shared with the original.
+    pub(crate) fn written_through_link(&mut self, file: &str) -> anyhow::Result<()> {
+        let issue = issues::written_through_link(file, &self.run, self.written);
+        self.append(&issue)
+    }
+
     fn append(&mut self, issue: &issues::Issue) -> anyhow::Result<()> {
         use std::io::Write;
         let mut record = serde_json::to_value(issue)?;

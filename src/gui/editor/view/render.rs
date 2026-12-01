@@ -10,7 +10,7 @@ use crate::gui::editor::{
 };
 use crate::{
     cache::Pass,
-    gui::{self, available, available_ui, theme::*, App, JobKind},
+    gui::{self, available, available_ui, theme::*, App},
     scriptcheck::completeness,
 };
 
@@ -34,8 +34,6 @@ impl Editor {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
                 self.heading(ui, app);
                 if let Some(error) = &self.error {
-                    ui.colored_label(ERROR, error);
-                } else if let Some((error, JobKind::ExportPack)) = &app.error {
                     ui.colored_label(ERROR, error);
                 }
                 if self.model.is_none() {
@@ -74,14 +72,6 @@ impl Editor {
                 });
             });
 
-        if let Some(entry) = app
-            .selected_entry()
-            .filter(|entry| entry.path == self.path)
-            .cloned()
-        {
-            app.pack_confirmation(&ctx, &entry, Some(&self.source), &self.target);
-        }
-
         let character_edits_saved =
             self.draw_characters(&ctx, close_request || self.leave.is_some());
         if !character_edits_saved {
@@ -109,21 +99,6 @@ impl Editor {
                 .color(MUTED),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let reason = self
-                    .model
-                    .is_none()
-                    .then_some("Wait for the editor to load.")
-                    .or_else(|| {
-                        self.draft
-                            .as_ref()
-                            .is_some_and(Draft::dirty)
-                            .then_some("Save your edit before exporting.")
-                    })
-                    .or_else(|| self.busy().then_some("Wait for the editor to finish."))
-                    .or_else(|| app.busy_reason());
-                if icon_button(ui, "Export translation pack", Icon::Export, reason).clicked() {
-                    app.open_pack_dialog(JobKind::ExportPack);
-                }
                 self.characters_button(ui, &app.cfg_form());
             });
         });
@@ -669,7 +644,6 @@ fn button(text: &str) -> egui::Button<'_> {
 #[derive(Clone, Copy)]
 enum Icon {
     Back,
-    Export,
     Edit,
 }
 
@@ -692,12 +666,6 @@ fn icon_button(ui: &mut egui::Ui, text: &str, icon: Icon, reason: Option<&str>) 
             p.line_segment([xy(-4.0, 0.0), xy(4.0, 0.0)], stroke);
             p.line_segment([xy(-4.0, 0.0), xy(-0.5, -3.5)], stroke);
             p.line_segment([xy(-4.0, 0.0), xy(-0.5, 3.5)], stroke);
-        }
-        Icon::Export => {
-            p.line_segment([xy(0.0, -5.0), xy(0.0, 2.0)], stroke);
-            p.line_segment([xy(-3.5, -1.5), xy(0.0, -5.0)], stroke);
-            p.line_segment([xy(3.5, -1.5), xy(0.0, -5.0)], stroke);
-            p.line_segment([xy(-4.0, 4.0), xy(4.0, 4.0)], stroke);
         }
         Icon::Edit => {
             p.line_segment([xy(-4.0, 4.0), xy(3.0, -3.0)], stroke);

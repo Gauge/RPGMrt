@@ -8,7 +8,6 @@ use rpgmrt::{
     },
     detect::Game,
     flow, library,
-    patches::Store,
     pipeline::Ctl,
 };
 use serde_json::json;
@@ -110,14 +109,6 @@ fn activity_records_line_outcomes_requests_and_app_actions() {
         (stats.translated, stats.partial.len(), stats.failed.len()),
         (3, 1, 1)
     );
-    let patches = Store::for_game(&game.path).unwrap();
-    for name in ["Installed.js", "Missing.js"] {
-        let file = root.join(name);
-        fs::write(&file, "// user-supplied runtime fixture").unwrap();
-        patches.add(&file).unwrap();
-    }
-    patches.set_enabled(true).unwrap();
-    fs::remove_file(patches.directory().join("Missing.js")).unwrap();
 
     flow::inject_game_with_mode(
         &game,
@@ -226,17 +217,6 @@ fn activity_records_line_outcomes_requests_and_app_actions() {
         .iter()
         .all(|text| text
             == "Made 1 file name available in both Unicode forms so the game can find it"));
-    assert!(has(|k| matches!(
-        k,
-        ActivityKind::App(AppEvent::LocalPatchesInstalled { operation, files })
-            if operation == "Inject" && files == &["Installed.js"]
-    )));
-    assert!(has(|k| matches!(
-        k,
-        ActivityKind::Problem(problem)
-            if problem.severity == activity::Severity::Error
-                && problem.detail.contains("missing local patch Missing.js")
-    )));
     assert!(has(
         |k| matches!(k, ActivityKind::Ai(AiEvent::Translator { model, source: activity::TranslatorSource::Local, .. }) if model == MODEL)
     ));

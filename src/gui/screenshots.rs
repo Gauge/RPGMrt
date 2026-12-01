@@ -64,6 +64,12 @@ const SCENES: &[&str] = &[
     "autofix-translating",
     "autofix-playing",
     "autofix-done",
+    "autofix-working",
+    "autofix-stopped",
+    "autofix-finishing",
+    "autofix-later",
+    "autofix-together",
+    "autofix-finished",
     "launch-preparing",
     "launch-starting",
     "autofix-settings",
@@ -72,6 +78,16 @@ const SCENES: &[&str] = &[
     "system-settings",
     "system-no-proton",
     "system-no-gamescope",
+    "mode-menu",
+    "mode-menu-draw-time",
+    "mode-menu-copy",
+    "mode-load-time",
+    "mode-draw-time",
+    "mode-copy",
+    "mode-read-only",
+    "mode-switching",
+    "mode-switch-confirm",
+    "mode-settings",
 ];
 
 pub(super) struct Capture {
@@ -104,6 +120,8 @@ pub(super) fn setup(app: &mut App) -> bool {
                     || (scene == "activity-suite" && name.starts_with("activity"))
                     || (scene == "disabled-suite" && name.starts_with("disabled-"))
                     || (scene == "system-suite" && name.starts_with("system-"))
+                    || (scene == "autofix-suite" && name.starts_with("autofix-"))
+                    || (scene == "mode-suite" && name.starts_with("mode-"))
                     || (scene == "translator-suite" && is_translator_scene(name))
                     || (scene == "connections-suite"
                         && matches!(
@@ -479,6 +497,7 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
     app.error_details = false;
     app.confirm_clear = false;
     app.confirm_rebuild = false;
+    app.confirm_switch = None;
     app.activity.set_open(false);
     app.tab = Tab::Library;
     app.source = "Auto".into();
@@ -562,6 +581,7 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                 .position(|entry| entry.is_game() && &entry.path == path)
         })
     };
+    let mut auto_fix_game = None;
     for (index, entry) in app
         .entries
         .iter_mut()
@@ -588,6 +608,7 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
         }
         let source = match scene {
             "japanese" | "coverage" | "coverage-report" => "Japanese",
+            scene if scene.starts_with("mode-") => "Japanese",
             scene if scene.starts_with("autofix-") => "Japanese",
             "chinese" => "Chinese Traditional",
             "cyrillic" => "Russian",
@@ -600,9 +621,11 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
             total: 2190,
             translated: match scene {
                 "translated" | "more-menu" | "clear" | "untranslated-left" => 2190,
+                scene if scene.starts_with("mode-") => 2190,
                 "translating" | "translating-switch" | "error" | "error-details" => 1000,
                 "autofix-translating" => 3100,
-                "autofix-playing" | "autofix-done" => 5000,
+                "autofix-together" => 3100,
+                scene if scene.starts_with("autofix-") && scene != "autofix-fresh" => 5000,
                 _ => 0,
             },
             title: Some("A translated sample title".into()),
@@ -631,10 +654,12 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                     session: crate::autofix::Session::preview(path.clone(), queued, fixed, couldnt),
                 });
             }
+            auto_fix_game = Some(path.clone());
             if scene == "autofix-done" {
                 app.auto_fix_last.insert(
                     path.clone(),
                     crate::autofix::Summary {
+                        skipped: Default::default(),
                         fixed: 36,
                         couldnt: vec![
                             "\\C[2]封印の書\\C[0]を手に入れた！".into(),
@@ -642,6 +667,7 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                             "宝箱は空っぽだ。".into(),
                         ],
                         left: 0,
+                        ..Default::default()
                     },
                 );
             }
@@ -652,6 +678,25 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                     crate::autofix::GAMES_KEY.into(),
                     serde_json::json!({ key: on }),
                 );
+            }
+        }
+        if scene.starts_with("mode-") {
+            // Each game remembers its mode: a game copy for these two.
+            let mode = match scene {
+                "mode-copy" | "mode-switching" | "mode-menu-copy" => "copy",
+                "mode-menu-draw-time" | "mode-draw-time" => "draw_time",
+                _ => "load_time",
+            };
+            if let Ok(changes) = crate::game_mode::record_mode_named(&app.cfg, &entry.path, mode) {
+                app.cfg.extend(changes);
+            }
+            if scene == "mode-switch-confirm" {
+                app.confirm_switch = Some((
+                    entry.path.clone(),
+                    ["data/Map004.json", "data/Map017.json", "data/System.json"]
+                        .map(String::from)
+                        .to_vec(),
+                ));
             }
         }
         if scene == "untranslated-left" {
@@ -668,6 +713,9 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
         }
     }
 
+    if let Some(path) = auto_fix_game {
+        stage_auto_fix_progress(app, scene, &path);
+    }
     if is_translator_scene(scene) {
         preview_translator(app, scene);
     }
@@ -739,7 +787,9 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
         }
     }
     match scene {
-        "settings" | "settings-advanced" | "autofix-settings" => app.tab = Tab::Settings,
+        "settings" | "settings-advanced" | "autofix-settings" | "mode-settings" => {
+            app.tab = Tab::Settings
+        }
         "settings-translation-device" | "settings-game-device" => {
             app.tab = Tab::Settings;
             // A fixed machine, so captures never show the capturing PC's hardware.
@@ -803,6 +853,53 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
         "first-run-folders" => app.first_run = Some(Step::Folders),
         _ => (),
     }
+}
+
+/// The six states of Auto fix's progress card, with the mockup's numbers.
+fn stage_auto_fix_progress(app: &mut App, scene: &str, path: &Path) {
+    use crate::autofix::Session;
+    use crate::engine::mvmz::areas::Area;
+    let areas = [Area::Map(4), Area::Scene("Scene_Item".into())];
+    let second = std::time::Duration::from_secs(1);
+    let session = match scene {
+        "autofix-working" => {
+            let mut session = Session::preview(path.to_owned(), 28, 12, 0);
+            session.preview_state(false, false, (0, 0, 0), 48 * second, &areas);
+            session
+        }
+        "autofix-stopped" => {
+            let mut session = Session::preview(path.to_owned(), 28, 12, 0);
+            session.preview_state(false, true, (0, 0, 0), 48 * second, &areas);
+            // Seen since Stop: Queued goes up, the card stays still.
+            session.preview_offer(3);
+            session
+        }
+        "autofix-finishing" => {
+            let mut session = Session::preview(path.to_owned(), 38, 34, 1);
+            session.preview_state(true, false, (12, 12, 0), 72 * second, &[]);
+            session
+        }
+        "autofix-together" => {
+            let mut session = Session::preview(path.to_owned(), 14, 6, 0);
+            session.preview_handed();
+            app.handed_done = Some((path.to_owned(), 6));
+            session
+        }
+        "autofix-finished" => {
+            app.auto_fix_last.insert(
+                path.to_owned(),
+                crate::autofix::Summary {
+                    fixed: 59,
+                    couldnt: vec!["preview failed 0".into(), "preview failed 1".into()],
+                    finished: true,
+                    ..Default::default()
+                },
+            );
+            return;
+        }
+        _ => return,
+    };
+    app.auto_fix = Some(AutoFixState { session });
 }
 
 pub(super) fn translation_preview() -> pipeline::Snapshot {

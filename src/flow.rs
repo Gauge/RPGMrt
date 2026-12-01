@@ -8,6 +8,7 @@
 use crate::cache::TranslationCache;
 use crate::config::{self};
 use crate::detect::Game;
+use crate::engine::mvmz::loadtime;
 use crate::engine::ScanCfg;
 use crate::extract;
 use crate::telemetry;
@@ -182,6 +183,9 @@ pub struct InjectReport {
     pub files: usize,
     pub untranslated: usize,
     pub seconds: f64,
+    /// One line for the game page, such as the translation file being kept
+    /// in the working copy because the game folder can't be written.
+    pub notice: Option<String>,
 }
 
 pub(crate) const LIVE_PENDING: &str =
@@ -281,7 +285,7 @@ pub(crate) fn end_live_translation(ctl: &crate::pipeline::Ctl) {
 pub(crate) const PREPARING_COPY: &str = "preparing the working copy";
 pub(crate) const STARTING_GAME: &str = "starting the game";
 
-pub(crate) fn prepare_for_play(
+pub fn prepare_for_play(
     game: &Game,
     cfg: &Map<String, Value>,
     source: Option<&str>,
@@ -306,6 +310,11 @@ pub(crate) fn prepare_for_play(
     // button's side they are all one thing, and the text-fit install that
     // follows belongs to the copy too.
     log(&textfit::install_for_play(game, &copy, cfg, &target)?);
+    if matches!(game.engine.as_str(), "MV" | "MZ") {
+        if let Some(note) = loadtime::install_for_play(game, &copy, cfg, source, &target)? {
+            log(&note);
+        }
+    }
     Ok(copy)
 }
 
@@ -393,33 +402,84 @@ pub fn inject_game_with_mode(
         files.len()
     };
     let mut done = 0usize;
-    let (changed, applied_script) = if let Some(cache) = &cache {
-        workdir::apply_with_progress(
-            g,
-            &ex,
-            cache,
-            &wd,
-            src,
-            tgt,
-            log,
-            Some(&mut |_relfile: &str, _written: usize| {
-                done += 1;
-                ctl.set_progress(done, total);
-            }),
-        )
+    loadtime::TranslationMode::explicit(cfg)?;
+    let game_mode = crate::game_mode::mode(cfg, g);
+    let load_time = game_mode.uses_file();
+    let mut visited = std::collections::BTreeSet::new();
+    // A game copy gets the translation file too, the shareable translation
+    // in both modes: the injector runs once into memory to build it.
+    let copy_file = match &cache {
+        Some(cache) if !load_time && crate::game_mode::supports_load_time(&g.engine) => Some(
+            crate::engine::mvmz::data::capture_data_files(|| {
+                workdir::apply_with_progress(g, &ex, cache, &wd, src, tgt, &mut |_| {}, None)
+            })
+            .inspect_err(|error| crate::activity::game_problem(g, error, "stopping injection"))?
+            .1,
+        ),
+        _ => None,
+    };
+    let ((changed, applied_script), captured) = if let Some(cache) = &cache {
+        let log = &mut *log;
+        let mut run = || {
+            workdir::apply_with_progress(
+                g,
+                &ex,
+                cache,
+                &wd,
+                src,
+                tgt,
+                log,
+                Some(&mut |relfile: &str, _written: usize| {
+                    visited.insert(relfile.to_owned());
+                    done += 1;
+                    ctl.set_progress(done, total);
+                }),
+            )
+        };
+        if load_time {
+            crate::engine::mvmz::data::capture_data_files(run)
+        } else {
+            run().map(|applied| (applied, Default::default()))
+        }
         .inspect_err(|error| crate::activity::game_problem(g, error, "stopping injection"))?
     } else {
         Default::default()
     };
+    if load_time {
+        crate::game_mode::forget_written(&wd)?;
+    } else if crate::game_mode::supports_load_time(&g.engine) {
+        crate::game_mode::record_written(g, &wd, &visited)?;
+    }
+    if load_time {
+        let restored = loadtime::restore_data_files(g, &wd)?;
+        if restored > 0 {
+            log(&format!(
+                "  load-time: restored {restored} data file(s) in the copy to the original"
+            ));
+        }
+    }
     // Overflow control follows the game plugins so its wrappers install
-    // after theirs. User-supplied plugins follow the managed plugins.
+    // after theirs.
     ctl.stage("overflow control");
     let note = g
         .engine()
         .install_text_fit(g, &wd, cfg, tgt, cache.as_ref(), &ex)?;
     log(&format!("  {note}"));
     crate::engine::mvmz::boot_guard::install(g, &wd)?;
-    crate::engine::mvmz::local_patches::install(g, &wd, "Inject", log);
+    let mut notice = None;
+    match (&cache, load_time) {
+        (Some(cache), true) => {
+            notice = loadtime::publish(g, &wd, &ex, cache, &captured, game_mode, log)?;
+        }
+        (None, true) => {}
+        (_, false) if matches!(g.engine.as_str(), "MV" | "MZ") => {
+            loadtime::uninstall(g, &wd)?;
+            if let (Some(cache), Some(captured)) = (&cache, &copy_file) {
+                notice = loadtime::write_file(g, &wd, &ex, cache, captured, None, log)?;
+            }
+        }
+        _ => {}
+    }
     let applied: usize = changed.values().sum();
     let location_flags = cache
         .as_ref()
@@ -456,6 +516,7 @@ pub fn inject_game_with_mode(
         files: changed.len(),
         untranslated,
         seconds: t0.elapsed().as_secs_f64(),
+        notice,
     })
 }
 
@@ -537,6 +598,21 @@ pub(crate) type TranslationSession<'a> = (
 /// asked twice. A new model that cannot start leaves Translate paused until
 /// the user chooses another one or presses Stop.
 #[allow(clippy::too_many_arguments)]
+/// Take in a translation file beside the game that RPGMrt didn't write
+/// (shared by another player). A file that can't be read is reported and
+/// left alone; scanning and translating carry on.
+pub fn take_in_translation_files(g: &Game, cfg: &Map<String, Value>, log: &mut dyn FnMut(&str)) {
+    match crate::engine::mvmz::translation_file::take_in(g, cfg) {
+        Ok(0) => {}
+        Ok(lines) => log(&format!(
+            "Translation file found beside the game: {lines} lines taken in"
+        )),
+        Err(error) => log(&format!(
+            "A translation file beside the game could not be taken in: {error:#}"
+        )),
+    }
+}
+
 pub(crate) fn translate_drafts_with_session(
     g: &Game,
     cfg: &mut Map<String, Value>,
@@ -547,6 +623,7 @@ pub(crate) fn translate_drafts_with_session(
     session: Option<TranslationSession<'_>>,
 ) -> anyhow::Result<crate::pipeline::Stats> {
     use crate::pipeline::Switch;
+    take_in_translation_files(g, cfg, log);
     ctl.set_resume(None);
     let mut total: Option<crate::pipeline::Stats> = None;
     let mut limit = limit;
@@ -751,7 +828,17 @@ pub(crate) fn translate_set(
     // The session settled the pair; the batch must not detect it again.
     chosen.insert("source_language".into(), source.into());
     chosen.insert("target_language".into(), target.into());
-    let scfg = scan_cfg(&chosen, g)?;
+    // Auto fix holds the play session's scan; only a run without one reads
+    // the game, and only that run needs the scan settings.
+    let scfg: Box<dyn crate::engine::ScanCfg> = if ctl
+        .scan
+        .as_ref()
+        .is_some_and(|memo| memo.current().is_some())
+    {
+        Box::new(crate::pipeline::scan_memo::Reused)
+    } else {
+        scan_cfg(&chosen, g)?
+    };
     let id = match config::translator(cfg)? {
         config::Translator::Endpoint => {
             return pipeline::translate_only(g, &mut chosen, scfg.as_ref(), only, log, ctl, None);

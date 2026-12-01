@@ -90,6 +90,52 @@
         return;
     }
 
+    /**
+     * Bitmap.prototype.drawText, replaced once for every RPGMrt script (the
+     * same function in BootGuard, LoadTime, TextFit and the observer). The first
+     * RPGMrt script in the plugin list replaces it before the game's plugins
+     * load, so a plugin that keeps the function it found at load and compares
+     * it later still finds the same one. `use(make)` adds a hook, `make(draw)`
+     * returning a function around `draw`: inside the shared replacement while
+     * no game plugin has replaced it since (each hook added later runs outside
+     * the ones before it), otherwise on top, as a wrapper of its own.
+     */
+    function rpgmrtDrawTextHooks(Bitmap) {
+        if (typeof Bitmap !== "function" || !Bitmap.prototype || typeof Bitmap.prototype.drawText !== "function") { return null; }
+        var hub = Bitmap.__rpgmrtDrawText;
+        if (hub && hub.version === 1) { return hub; }
+        var current = Bitmap.prototype.drawText;
+        var dispatch = function () { return current.apply(this, arguments); };
+        hub = {
+            version: 1,
+            dispatch: dispatch,
+            use: function (make) {
+                var proto = Bitmap.prototype;
+                if (proto.drawText === dispatch) { current = make(current); }
+                else { proto.drawText = make(proto.drawText); }
+            },
+        };
+        Bitmap.prototype.drawText = dispatch;
+        try {
+            Object.defineProperty(Bitmap, "__rpgmrtDrawText", { value: hub, configurable: true, writable: true });
+        } catch (e) { Bitmap.__rpgmrtDrawText = hub; }
+        return hub;
+    }
+
+    // Above zero while RPGMrt prepares or draws text for the screen; shared
+    // by RPGMrt's plugins. A value the game's own code reads outside it
+    // (a PIXI text's `text`) is the one the game gave.
+    var displayContext = (function() {
+        var context = window.__rpgmrtDisplayContext;
+        if (context && typeof context.depth === "number") { return context; }
+        context = { depth: 0 };
+        try {
+            Object.defineProperty(window, "__rpgmrtDisplayContext",
+                                  { value: context, configurable: true, writable: true });
+        } catch (e) { window.__rpgmrtDisplayContext = context; }
+        return context;
+    })();
+
     // ------------------------------------------------------------------
     // Parameters (from the plugins.js entry; defensive: accept native
     // JSON types as well as the editor's strings).
@@ -1204,25 +1250,41 @@
             if (!type) { return; }
             var proto = type.prototype;
             var assigned = new WeakMap();
+            // What the game assigned, for a substituted text: the game's own
+            // reads of `text` get it back; RPGMrt's reads while drawing get
+            // the text on screen.
+            var given = new WeakMap();
             var descriptor = Object.getOwnPropertyDescriptor(proto, "text");
             if (descriptor && descriptor.configurable && descriptor.set) {
                 var setter = descriptor.set;
+                var getter = descriptor.get;
                 descriptor.set = function(text) {
+                    var raw = text;
                     if (!overflowMonitor() && typeof text === "string") {
-                        var raw = text;
                         try { text = displayReplacement(text, route, this); }
                         catch (e) { /* Preserve the setter contract. */ }
                         if (!liveRedrawing) { noteLooseDraw(this, raw, text, route); }
                     }
                     assigned.set(this, text);
+                    if (raw !== text) { given.set(this, raw); } else { given.delete(this); }
                     return setter.call(this, text);
                 };
+                if (getter) {
+                    descriptor.get = function() {
+                        var shown = getter.call(this);
+                        if (displayContext.depth || shown !== assigned.get(this) || !given.has(this)) {
+                            return shown;
+                        }
+                        return given.get(this);
+                    };
+                }
                 Object.defineProperty(proto, "text", descriptor);
             }
             var updateText = proto.updateText;
             if (typeof updateText === "function") {
                 proto.updateText = function() {
                     pixiTextUpdating++;
+                    displayContext.depth++;
                     try {
                         if (!overflowMonitor() && descriptor && descriptor.set) {
                             var text = this.text;
@@ -1237,7 +1299,7 @@
                         if (route === "pixi-text" && fit) return fitPixiTexture(this, updateText, arguments);
                         return updateText.apply(this, arguments);
                     }
-                    finally { pixiTextUpdating--; }
+                    finally { pixiTextUpdating--; displayContext.depth--; }
                 };
             }
         }
@@ -1249,12 +1311,33 @@
         }
     }
 
+    var RICH_CODE = /\x1b!|\x1b(?:[A-Z]+|[$.|^><{}\\])(?:\[[^\]\n\f]*\])?/i;
+    var RICH_CODES = new RegExp(RICH_CODE.source, "gi");
+    var RICH_EDGE = new RegExp("^(?:" + RICH_CODE.source + "|\\s)*|(?:" + RICH_CODE.source + "|\\s)*$", "gi");
+
+    // A line drawn with formatting codes inside it (a coloured name, an
+    // icon) is seen, and keyed, as its plain text. Swap the whole line when
+    // its plain text has a row; the codes at its edges stay.
+    function substituteShownLine(line) {
+        if (line.indexOf("\x1b") < 0 || !backstopTable) { return line; }
+        var shown = line.replace(RICH_CODES, "");
+        var answer = substitute(shown);
+        if (answer === shown) { answer = substitute(shown.trim()); }
+        if (answer === shown || answer === shown.trim() || answer.indexOf("\n") >= 0) { return line; }
+        var edges = line.match(RICH_EDGE) || [];
+        // The colours inside the line marked words the answer orders
+        // differently, so the swapped line takes none of them.
+        function uncoloured(edge) { return (edge || "").replace(/\x1bC\[[^\]\n\f]*\]/gi, ""); }
+        var head = uncoloured(edges[0]), tail = edges.length > 1 ? uncoloured(edges[edges.length - 1]) : "";
+        return head + answer.trim() + tail;
+    }
+
     function substituteRich(converted) {
         var replaced = substitute(converted);
         if (replaced !== converted || !backstopTable) { return replaced; }
         // The observer may see individual lines while the message window
         // asks the engine to concatenate them. Keep the original delimiters.
-        return converted.split(/([\n\f]|\x1b!|\x1b(?:[A-Z]+|[$.|^><{}\\])(?:\[[^\]\n\f]*\])?)/i).map(function(line) {
+        var spans = converted.split(/([\n\f]|\x1b!|\x1b(?:[A-Z]+|[$.|^><{}\\])(?:\[[^\]\n\f]*\])?)/i).map(function(line) {
             if (/[\n\f\x1b]/.test(line)) { return line; }
             var replacement = substitute(line);
             if (replacement === line) { return line; }
@@ -1262,6 +1345,8 @@
             // it even when the translation service trimmed the span's edges.
             return /^\s*/.exec(line)[0] + replacement.trim() + /\s*$/.exec(line)[0];
         }).join("");
+        if (spans !== converted) { return spans; }
+        return converted.split(/([\n\f])/).map(substituteShownLine).join("");
     }
 
     function parseRange(record) {
@@ -1735,8 +1820,10 @@
         });
         var domBefore = (scope.liveRich || scope.message && richLive) && beginRichDomDraw();
         activeConversion = scope;
+        displayContext.depth++;
         try { return draw.apply(win, args); }
         finally {
+            displayContext.depth--;
             activeConversion = previous;
             finishRichDomDraw(domBefore, scope.liveRich || scope.rawMessageLines);
             if (old) { Object.defineProperty(win, "convertEscapeCharacters", old); }
@@ -2170,184 +2257,185 @@
     // bound. Rich text keeps its own layout, including MV's per-glyph draws.
     // ------------------------------------------------------------------
     if (Bitmap.prototype.drawText) {
-        var _bitmapDrawText = Bitmap.prototype.drawText;
-        Bitmap.prototype.drawText = function(text, x, y, maxWidth, lineHeight, align) {
-            if (inBitmapFit) {
-                // Re-entry (engine small-text helper, plugin redraw, ...):
-                // draw straight through; the outer call owns the fit.
-                return _bitmapDrawText.apply(this, arguments);
-            }
-            if (!displayDepth && !inTextExMeasure) {
-                var rawText = text;
-                text = substitute(text);
-                if (arguments.length) { arguments[0] = text; }
-                if (!bitmapWindows.get(this)) { noteLooseDraw(null, rawText, text); }
-            }
-            var context = this._context || this.context;
-            var directed = context && "direction" in context && rtlText(text);
-            var previousDirection = directed ? context.direction : null;
-            if (directed) { context.direction = "rtl"; }
-            var baseSize = this.fontSize;
-            var owner = bitmapWindows.get(this);
-            var restoreFont = false;
-            var clipped = false;
-            inBitmapFit = true;
-            var canFit = CFG.enabled && CFG.fitSingle && !this._ttfSkip && !inRichDraw && !inTextExMeasure;
-            // Engine landmine (any caller can step on it; we shipped one
-            // ourselves in v1.0.5): engines with the small-text pass draw
-            // fonts below Bitmap.minFontSize through ONE shared static
-            // helper bitmap, resized on demand to maxWidth scaled by
-            // minFontSize / fontSize. An effectively unbounded maxWidth
-            // (0xffffff) blows the helper up to megapixels (measured
-            // live: 1632 -> 26,738,688 px wide); a canvas that large
-            // silently paints NOTHING, and from then on EVERY small-font
-            // text anywhere in the game blts blank until reload. Keep the
-            // request inside a valid helper (scaled by minFontSize /
-            // fontSize so even a 1px font cannot ask for >16384 scaled);
-            // legitimate draws are far below that ceiling.
-            if (CFG.enabled && typeof Bitmap.minFontSize === "number" &&
-                this.fontSize < Bitmap.minFontSize && this.fontSize > 0 &&
-                typeof maxWidth === "number" &&
-                maxWidth * Bitmap.minFontSize / this.fontSize > 16384) {
-                arguments[3] = 16384 * this.fontSize / Bitmap.minFontSize;
-            }
-            // Degenerate companion draws: the widespread "right-aligned
-            // value after a label" idiom (this game's status bars, and the
-            // stock engine's own drawCurrentAndMax) passes
-            // maxWidth = cell - labelWidth. When translation grows the
-            // label past the cell that goes negative: MV right-aligns at
-            // x + maxWidth (the cell edge, correct but unmeasured), and
-            // engine-aliased-style plugins clamp negatives to 0 - which MV turns into
-            // 0xffffffff, drawing the text 4 billion px away, invisible.
-            // Normalise to the caller's own arithmetic: right edge at
-            // x + maxWidth, full size. Numbers must be accepted, not just
-            // strings: eval'd values (79, not "79") are this idiom's
-            // common case - verified live.
-            // The width must stay BOUNDED (measured live): passing
-            // 0xffffff here sent an unbounded maxWidth into the shared
-            // small-text helper above and blanked every small font in
-            // the game. Text width + 8 is the smallest honest bound and
-            // keeps the fit pass a no-op (w <= maxWidth).
-            if (CFG.enabled && CFG.fitSingle && !this._ttfSkip && align === "right" &&
-                typeof maxWidth === "number" && maxWidth < 0 &&
-                (typeof text === "number" ? isFinite(text)
-                 : (typeof text === "string" && text.length > 0))) {
+        rpgmrtDrawTextHooks(Bitmap).use(function(_bitmapDrawText) {
+            return function(text, x, y, maxWidth, lineHeight, align) {
+                if (inBitmapFit) {
+                    // Re-entry (engine small-text helper, plugin redraw, ...):
+                    // draw straight through; the outer call owns the fit.
+                    return _bitmapDrawText.apply(this, arguments);
+                }
+                if (!displayDepth && !inTextExMeasure) {
+                    var rawText = text;
+                    text = substitute(text);
+                    if (arguments.length) { arguments[0] = text; }
+                    if (!bitmapWindows.get(this)) { noteLooseDraw(null, rawText, text); }
+                }
+                var context = this._context || this.context;
+                var directed = context && "direction" in context && rtlText(text);
+                var previousDirection = directed ? context.direction : null;
+                if (directed) { context.direction = "rtl"; }
+                var baseSize = this.fontSize;
+                var owner = bitmapWindows.get(this);
+                var restoreFont = false;
+                var clipped = false;
+                inBitmapFit = true;
+                var canFit = CFG.enabled && CFG.fitSingle && !this._ttfSkip && !inRichDraw && !inTextExMeasure;
+                // Engine landmine (any caller can step on it; we shipped one
+                // ourselves in v1.0.5): engines with the small-text pass draw
+                // fonts below Bitmap.minFontSize through ONE shared static
+                // helper bitmap, resized on demand to maxWidth scaled by
+                // minFontSize / fontSize. An effectively unbounded maxWidth
+                // (0xffffff) blows the helper up to megapixels (measured
+                // live: 1632 -> 26,738,688 px wide); a canvas that large
+                // silently paints NOTHING, and from then on EVERY small-font
+                // text anywhere in the game blts blank until reload. Keep the
+                // request inside a valid helper (scaled by minFontSize /
+                // fontSize so even a 1px font cannot ask for >16384 scaled);
+                // legitimate draws are far below that ceiling.
+                if (CFG.enabled && typeof Bitmap.minFontSize === "number" &&
+                    this.fontSize < Bitmap.minFontSize && this.fontSize > 0 &&
+                    typeof maxWidth === "number" &&
+                    maxWidth * Bitmap.minFontSize / this.fontSize > 16384) {
+                    arguments[3] = 16384 * this.fontSize / Bitmap.minFontSize;
+                }
+                // Degenerate companion draws: the widespread "right-aligned
+                // value after a label" idiom (this game's status bars, and the
+                // stock engine's own drawCurrentAndMax) passes
+                // maxWidth = cell - labelWidth. When translation grows the
+                // label past the cell that goes negative: MV right-aligns at
+                // x + maxWidth (the cell edge, correct but unmeasured), and
+                // engine-aliased-style plugins clamp negatives to 0 - which MV turns into
+                // 0xffffffff, drawing the text 4 billion px away, invisible.
+                // Normalise to the caller's own arithmetic: right edge at
+                // x + maxWidth, full size. Numbers must be accepted, not just
+                // strings: eval'd values (79, not "79") are this idiom's
+                // common case - verified live.
+                // The width must stay BOUNDED (measured live): passing
+                // 0xffffff here sent an unbounded maxWidth into the shared
+                // small-text helper above and blanked every small font in
+                // the game. Text width + 8 is the smallest honest bound and
+                // keeps the fit pass a no-op (w <= maxWidth).
+                if (CFG.enabled && CFG.fitSingle && !this._ttfSkip && align === "right" &&
+                    typeof maxWidth === "number" && maxWidth < 0 &&
+                    (typeof text === "number" ? isFinite(text)
+                     : (typeof text === "string" && text.length > 0))) {
+                    try {
+                        var _tw = this.measureTextWidth(String(text));
+                        if (_tw > 0 && isFinite(x + maxWidth)) {
+                            arguments[1] = x + maxWidth - _tw;
+                            arguments[3] = Math.ceil(_tw) + 8;
+                            arguments[5] = "left";
+                        }
+                    } catch (e) { /* draw as the engine would */ }
+                }
                 try {
-                    var _tw = this.measureTextWidth(String(text));
-                    if (_tw > 0 && isFinite(x + maxWidth)) {
-                        arguments[1] = x + maxWidth - _tw;
-                        arguments[3] = Math.ceil(_tw) + 8;
-                        arguments[5] = "left";
-                    }
-                } catch (e) { /* draw as the engine would */ }
-            }
-            try {
-                var split = null;
-                var limit = arguments[3];
-                var paintWidth;
-                var fitText = typeof text === "number" && isFinite(text) ? String(text) : text;
-                try {
-                    if (canFit && (owner || gaugeLabels.has(this)) && !(maxWidth < 0)) {
-                        var right = contentsRight(this);
-                        var room = right - x;
-                        if (x >= 0 && room > 0) {
-                            if (limit > room || !limit && align !== "right" && align !== "center") {
-                                // MV 1.6.2 and MZ 1.3.3 use x + maxWidth as
-                                // the right anchor. Keep its box on the bitmap.
-                                limit = arguments[3] = room;
-                            }
-                            if (x + limit >= right && typeof text === "string" && text) {
-                                var ink = plainInk(this, context, text);
-                                var overhang = ink.actualBoundingBoxRight - ink.width;
-                                if (overhang > 0 && ink.width > 0) {
-                                    limit = arguments[3] = Math.max(limit - overhang,
-                                        limit * ink.width / ink.actualBoundingBoxRight);
+                    var split = null;
+                    var limit = arguments[3];
+                    var paintWidth;
+                    var fitText = typeof text === "number" && isFinite(text) ? String(text) : text;
+                    try {
+                        if (canFit && (owner || gaugeLabels.has(this)) && !(maxWidth < 0)) {
+                            var right = contentsRight(this);
+                            var room = right - x;
+                            if (x >= 0 && room > 0) {
+                                if (limit > room || !limit && align !== "right" && align !== "center") {
+                                    // MV 1.6.2 and MZ 1.3.3 use x + maxWidth as
+                                    // the right anchor. Keep its box on the bitmap.
+                                    limit = arguments[3] = room;
+                                }
+                                if (x + limit >= right && typeof text === "string" && text) {
+                                    var ink = plainInk(this, context, text);
+                                    var overhang = ink.actualBoundingBoxRight - ink.width;
+                                    if (overhang > 0 && ink.width > 0) {
+                                        limit = arguments[3] = Math.max(limit - overhang,
+                                            limit * ink.width / ink.actualBoundingBoxRight);
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (canFit && typeof fitText === "string" && fitText && limit > 0 && limit < 0xffffff) {
-                        var lines = fitText.split("\n");
-                        var fitted = widestLine(this, lines);
-                        if (fitted > limit && owner) split = wrapPlain(this, fitText, x, y, limit, lineHeight);
-                        if (fitted > limit && !split) {
-                            fitted = shrinkPlain(this, lines, limit, MIN_FONT, fitted);
-                            if (fitted > limit && owner) {
-                                split = wrapPlain(this, fitText, x, y, limit, lineHeight) ||
-                                    wrapPlain(this, fitText, x, y, limit, lineHeight, true);
+                        if (canFit && typeof fitText === "string" && fitText && limit > 0 && limit < 0xffffff) {
+                            var lines = fitText.split("\n");
+                            var fitted = widestLine(this, lines);
+                            if (fitted > limit && owner) split = wrapPlain(this, fitText, x, y, limit, lineHeight);
+                            if (fitted > limit && !split) {
+                                fitted = shrinkPlain(this, lines, limit, MIN_FONT, fitted);
+                                if (fitted > limit && owner) {
+                                    split = wrapPlain(this, fitText, x, y, limit, lineHeight) ||
+                                        wrapPlain(this, fitText, x, y, limit, lineHeight, true);
+                                }
                             }
-                        }
-                        if (!split) {
-                            var advance = lines.length === 1 ? fitted : plainWidth(this, fitText);
-                            if (advance > limit) {
-                                paintWidth = Math.max(limit, advance * squeezeFloor(fitText, this.fontSize));
+                            if (!split) {
+                                var advance = lines.length === 1 ? fitted : plainWidth(this, fitText);
+                                if (advance > limit) {
+                                    paintWidth = Math.max(limit, advance * squeezeFloor(fitText, this.fontSize));
+                                }
                             }
+                            if (this.fontSize < baseSize) noteTfit(this.fontSize / baseSize, "bitmap", "", text);
                         }
-                        if (this.fontSize < baseSize) noteTfit(this.fontSize / baseSize, "bitmap", "", text);
+                    } catch (e) { this.fontSize = baseSize; }
+                    restoreFont = this.fontSize !== baseSize;
+                    if (align === "right" && owner && !this._ttfSkip && !inTextExMeasure &&
+                        !inRichDraw && typeof maxWidth === "number" && isFinite(x) && isFinite(y) &&
+                        (typeof text === "string" || typeof text === "number")) {
+                        noteCellEdge(owner, y, x + (maxWidth < 0 ? maxWidth : limit), split || [String(text)], limit);
                     }
-                } catch (e) { this.fontSize = baseSize; }
-                restoreFont = this.fontSize !== baseSize;
-                if (align === "right" && owner && !this._ttfSkip && !inTextExMeasure &&
-                    !inRichDraw && typeof maxWidth === "number" && isFinite(x) && isFinite(y) &&
-                    (typeof text === "string" || typeof text === "number")) {
-                    noteCellEdge(owner, y, x + (maxWidth < 0 ? maxWidth : limit), split || [String(text)], limit);
-                }
-                if (split) {
-                    var bitmap = this;
-                    var drawLabel = function() {
-                        _bitmapDrawText.call(bitmap, split[0], x, y, limit, lineHeight / 2, align);
-                        return _bitmapDrawText.call(bitmap, split[1], x, y + lineHeight / 2,
-                            limit, lineHeight / 2, align);
-                    };
-                    var observer = overflowMonitor();
-                    return observer && observer.drawWrappedLabel ?
-                        observer.drawWrappedLabel(bitmap, text, drawLabel) : drawLabel();
-                }
-                if (!inRichDraw && !inTextExMeasure && overflowMonitor() &&
-                    typeof text === "string" && text.trim()) {
-                    try {
-                        var ink = plainInk(this, context, text);
-                        var line = arguments[4];
-                        // MV 1.6.2 and MZ 1.3.3 Bitmap.drawText use an
-                        // alphabetic baseline at half a line plus 0.35em.
-                        var baseline = arguments[2] + line / 2 + this.fontSize * 0.35;
-                        if (IS_MZ) { baseline = Math.round(baseline); }
-                        var ascent = isFinite(ink.actualBoundingBoxAscent) ?
-                            ink.actualBoundingBoxAscent : this.fontSize * 0.75;
-                        var descent = isFinite(ink.actualBoundingBoxDescent) ?
-                            ink.actualBoundingBoxDescent : this.fontSize * 0.25;
-                        measureDrawOverflow(this, text, arguments[1], baseline - ascent,
-                            arguments[3] || 0, line, ink.width, ascent + descent, {
-                                plain: true, align: arguments[5], cellW: null,
-                                inkLeft: ink.actualBoundingBoxLeft, inkRight: ink.actualBoundingBoxRight,
-                                paintWidth: paintWidth, atLimits: paintWidth !== undefined,
-                                clipped: paintWidth > limit
-                            });
-                    } catch (e) { /* diagnostics cannot interfere with drawing */ }
-                }
-                if (paintWidth > limit) {
-                    var extra = paintWidth - limit;
-                    clipped = clipText(context, arguments[1], limit, this.height);
-                    if (arguments[5] === "right") { arguments[1] -= extra; }
-                    if (arguments[5] === "center") { arguments[1] -= extra / 2; }
-                    arguments[3] = paintWidth;
-                }
-                if (richPaint && richPaint.bitmap === this && richPaint.ratio < 1 &&
-                    typeof text === "string" && text && !inTextExMeasure) {
-                    var richWidth = plainWidth(this, text);
-                    if (richWidth > 0) {
-                        arguments[1] = richPaint.left + (x - richPaint.left) * richPaint.ratio;
-                        arguments[3] = richWidth * richPaint.ratio;
+                    if (split) {
+                        var bitmap = this;
+                        var drawLabel = function() {
+                            _bitmapDrawText.call(bitmap, split[0], x, y, limit, lineHeight / 2, align);
+                            return _bitmapDrawText.call(bitmap, split[1], x, y + lineHeight / 2,
+                                limit, lineHeight / 2, align);
+                        };
+                        var observer = overflowMonitor();
+                        return observer && observer.drawWrappedLabel ?
+                            observer.drawWrappedLabel(bitmap, text, drawLabel) : drawLabel();
                     }
+                    if (!inRichDraw && !inTextExMeasure && overflowMonitor() &&
+                        typeof text === "string" && text.trim()) {
+                        try {
+                            var ink = plainInk(this, context, text);
+                            var line = arguments[4];
+                            // MV 1.6.2 and MZ 1.3.3 Bitmap.drawText use an
+                            // alphabetic baseline at half a line plus 0.35em.
+                            var baseline = arguments[2] + line / 2 + this.fontSize * 0.35;
+                            if (IS_MZ) { baseline = Math.round(baseline); }
+                            var ascent = isFinite(ink.actualBoundingBoxAscent) ?
+                                ink.actualBoundingBoxAscent : this.fontSize * 0.75;
+                            var descent = isFinite(ink.actualBoundingBoxDescent) ?
+                                ink.actualBoundingBoxDescent : this.fontSize * 0.25;
+                            measureDrawOverflow(this, text, arguments[1], baseline - ascent,
+                                arguments[3] || 0, line, ink.width, ascent + descent, {
+                                    plain: true, align: arguments[5], cellW: null,
+                                    inkLeft: ink.actualBoundingBoxLeft, inkRight: ink.actualBoundingBoxRight,
+                                    paintWidth: paintWidth, atLimits: paintWidth !== undefined,
+                                    clipped: paintWidth > limit
+                                });
+                        } catch (e) { /* diagnostics cannot interfere with drawing */ }
+                    }
+                    if (paintWidth > limit) {
+                        var extra = paintWidth - limit;
+                        clipped = clipText(context, arguments[1], limit, this.height);
+                        if (arguments[5] === "right") { arguments[1] -= extra; }
+                        if (arguments[5] === "center") { arguments[1] -= extra / 2; }
+                        arguments[3] = paintWidth;
+                    }
+                    if (richPaint && richPaint.bitmap === this && richPaint.ratio < 1 &&
+                        typeof text === "string" && text && !inTextExMeasure) {
+                        var richWidth = plainWidth(this, text);
+                        if (richWidth > 0) {
+                            arguments[1] = richPaint.left + (x - richPaint.left) * richPaint.ratio;
+                            arguments[3] = richWidth * richPaint.ratio;
+                        }
+                    }
+                    return _bitmapDrawText.apply(this, arguments);
+                } finally {
+                    inBitmapFit = false;
+                    if (clipped) { context.restore(); }
+                    if (directed) { context.direction = previousDirection; }
+                    if (restoreFont) this.fontSize = baseSize;
                 }
-                return _bitmapDrawText.apply(this, arguments);
-            } finally {
-                inBitmapFit = false;
-                if (clipped) { context.restore(); }
-                if (directed) { context.direction = previousDirection; }
-                if (restoreFont) this.fontSize = baseSize;
-            }
-        };
+            };
+        });
     }
 
     // Window-side draw tap, on the wrapper every window draw passes through
@@ -2808,7 +2896,7 @@
         return "window " + (windowClassOf(win) || "unnamed");
     }
 
-    function liveRedraw() {
+    function liveRedraw(force) {
         liveRedrawing = true;
         try {
             messageWindows.forEach(function(win) {
@@ -2825,9 +2913,11 @@
             drawnWindows = drawnWindows.filter(onScreen);
             drawnWindows.forEach(function(win) {
                 try {
-                    if (!staleWindow(win)) { return; }
+                    var stale = staleWindow(win);
+                    if (!stale && !force) { return; }
                     var record = windowDraws.get(win);
                     if (!refreshWindow(win)) {
+                        if (!stale) { windowDraws.set(win, record); return; }
                         // Report only what changed; keep the record so the
                         // next poll does not report it again.
                         windowDraws.set(win, record);
@@ -2845,6 +2935,7 @@
             looseObjects = looseObjects.filter(function(object) {
                 var draw = looseDraws.get(object);
                 if (!draw || !onScreen(object)) { return Boolean(draw); }
+                displayContext.depth++;
                 try {
                     if (displayReplacement(draw.raw, draw.route, object) !== draw.shown) {
                         // The setter substitutes again and records the answer.
@@ -2852,6 +2943,7 @@
                         looseDraws.set(object, { raw: draw.raw, shown: object.text, route: draw.route });
                     }
                 } catch (e) { playEvents.stale(draw.raw, draw.route); }
+                finally { displayContext.depth--; }
                 return true;
             });
             looseBitmaps = looseBitmaps.filter(function(raw) {
@@ -3403,6 +3495,23 @@
 
     installDisplayBackstop();
     pollLiveTable();
+    // Load-time translation keeps its live answers in the translation file:
+    // its plugin hands the drawn rows here and asks for the redraw. `force`
+    // redraws every window on screen, for answers that changed the data.
+    window.__rpgmrtLiveRows = {
+        apply: function(rows) {
+            var indices = Object.create(null);
+            if (backstopTable) {
+                backstopTable.patterns.forEach(function (row, index) { indices[patternKey(row)] = index; });
+            }
+            rows.forEach(function(row) {
+                try { applyLiveRow(row, indices); } catch (e) { /* one bad row is skipped */ }
+            });
+            installDisplayBackstop();
+            if (domBackstop && document.body) translateDom(document.body);
+        },
+        redraw: function(force) { liveRedraw(force); }
+    };
     try { installPlayEvents(); } catch (e) { /* reporting is optional */ }
     TFIT_STATS.geometry = true;
     console.log(PLUGIN_NAME + " v1.1.10: text-fit hooks active (" +

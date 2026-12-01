@@ -32,7 +32,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+mod thin;
 mod unicode_names;
+
+pub use thin::{info as copy_info, recorded_layout, CopyInfo, Layout};
+
+pub(crate) use thin::report_after_session as report_links_after_session;
+use thin::Plan as CopyPlan;
 
 /// The suffix a working copy folder carried while it still sat beside its game.
 /// Only two things still care: recognising an old copy, and moving it.
@@ -192,7 +198,7 @@ pub fn copy_path_for(original: &Path, target: &str) -> PathBuf {
     copy_path_in(&copies_dir(), original, Some(&canonical_lang_key(target)))
 }
 
-pub(crate) fn has_target_copy(copy: &Path, original: &Path, target: &str) -> bool {
+pub fn has_target_copy(copy: &Path, original: &Path, target: &str) -> bool {
     fs::symlink_metadata(copy).is_ok_and(|m| m.is_dir())
         && target_copy_matches(copy, original, &canonical_lang_key(target)).unwrap_or(false)
 }
@@ -379,9 +385,11 @@ pub fn prepare_with_mode(
     mode: CopyMode,
     log: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
-    prepare(g, target, configured_target, mode, log).inspect_err(|error| {
+    let wd = prepare(g, target, configured_target, mode, log).inspect_err(|error| {
         crate::activity::game_problem(g, error, "stopping working copy preparation")
-    })
+    })?;
+    crate::engine::mvmz::retired_patches::remove_logged(g, &wd, log);
+    Ok(wd)
 }
 
 fn prepare(
@@ -392,6 +400,7 @@ fn prepare(
     log: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
     let engine = g.engine();
+    let plan = CopyPlan::for_game(g);
     let target_key = canonical_lang_key(target);
     let key = target_key.as_str();
     let original = g
@@ -442,7 +451,7 @@ fn prepare(
         }
         match mode {
             CopyMode::Rebuild | CopyMode::ReplaceSaves => {
-                rebuild(engine, &original, &wd, &copies, key, mode, log)?;
+                rebuild(engine, &plan, &original, &wd, &copies, key, mode, log)?;
                 use crate::activity::{self, ActivityKind, AppEvent};
                 if activity::session().is_some() {
                     activity::emit(Some(&g.into()), || {
@@ -479,11 +488,12 @@ fn prepare(
         fs::create_dir(&staging)?;
         let stage = staging.join("next");
         let outcome = (|| {
-            copy_tree(&original, &stage, log)?;
+            copy_tree(&plan, &original, &stage, log)?;
             if nw_storage {
                 browser::initialize(&stage, browser_seed.as_ref())?;
             }
             strip_injection_artifacts(&stage, log);
+            strip_translation_files(g, &stage)?;
             record_source(&stage, &original, key)?;
             move_path(&stage, &wd)
         })();
@@ -931,8 +941,11 @@ fn restore_rebuild(
     Ok(())
 }
 
+// The rebuild needs the copy's plan beside its own paths and mode.
+#[allow(clippy::too_many_arguments)]
 fn rebuild(
     engine: &dyn Engine,
+    plan: &CopyPlan,
     original: &Path,
     wd: &Path,
     copies: &Path,
@@ -972,7 +985,8 @@ fn rebuild(
     let backup = PathBuf::from(SAVE_BACKUPS).join(format!("saves-{timestamp}"));
     (|| -> Result<()> {
         write_rebuild_journal(&stage, &journal)?;
-        copy_tree(original, &next, log)?;
+        copy_tree(plan, original, &next, log)?;
+        strip_translation_files_in(std::slice::from_ref(&next))?;
         let original_saves = save_paths(engine, &next)?;
         move_path(wd, &previous)?;
         let mut copy_saves = save_paths(engine, &previous)?;
@@ -1052,18 +1066,53 @@ fn rebuild(
     Ok(())
 }
 
-fn copy_tree(from: &Path, to: &Path, log: &mut dyn FnMut(&str)) -> Result<()> {
+fn copy_tree(plan: &CopyPlan, from: &Path, to: &Path, log: &mut dyn FnMut(&str)) -> Result<()> {
     let t0 = std::time::Instant::now();
-    crate::platform::copy_tree(from, to)?;
+    let counts = thin::build(from, to, plan)?;
+    let layout = match plan.layout {
+        Layout::Full => "full",
+        Layout::Thin => "thin",
+    };
     log(&format!(
-        "Working copy ready in {:.1}s",
-        t0.elapsed().as_secs_f64()
+        "Working copy ready in {:.1}s ({layout}: {} cloned, {} linked, {} copied)",
+        t0.elapsed().as_secs_f64(),
+        counts.cloned,
+        counts.linked,
+        counts.copied
     ));
     Ok(())
 }
 /// Remove third-party runtime-injection tooling (MTool and friends) from the
 /// copy: a game that loads someone else's translation DLL while also carrying
 /// ours is undebuggable, and that DLL can crash it.
+/// The game's translation file lives beside its executable in the original
+/// and is read from there; a new copy must not carry a stale clone of it.
+fn strip_translation_files(g: &Game, wd: &Path) -> Result<()> {
+    let exe_dir = g
+        .exe
+        .as_deref()
+        .and_then(|exe| Path::new(exe).parent())
+        .unwrap_or(Path::new(""));
+    strip_translation_files_in(&[wd.to_path_buf(), wd.join(exe_dir)])
+}
+
+/// A rebuild knows only the folders: the Inject that follows writes the
+/// translation file again wherever it belongs.
+fn strip_translation_files_in(dirs: &[PathBuf]) -> Result<()> {
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("rpgmrt-translation.") && entry.file_type()?.is_file() {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn strip_injection_artifacts(wd: &Path, log: &mut dyn FnMut(&str)) {
     let mut artifacts: Vec<&str> = vec![
         "injectPath",
@@ -1128,6 +1177,57 @@ pub fn apply(
     apply_with_progress(g, ex, cache, wd, src, tgt, log, None)
 }
 
+/// Put the original's data files back in the copy, cloned where the file
+/// system can, so they share the original's bytes again. Returns how many
+/// were replaced.
+pub(crate) fn restore_data_shared(g: &Game, wd: &Path) -> Result<usize> {
+    guard_copy(wd, &g.path)?;
+    let from = g.path.join(&g.data_base);
+    let Ok(entries) = fs::read_dir(&from) else {
+        return Ok(0);
+    };
+    let mut restored = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().ends_with(".json") || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let relative = Path::new(&g.data_base).join(&name);
+        let to = wd.join(&relative);
+        let original = fs::read(entry.path())?;
+        if fs::read(&to).ok().as_deref() == Some(original.as_slice()) {
+            continue;
+        }
+        crate::platform::verify_write(wd, &relative)?;
+        crate::platform::replace_from(&entry.path(), &to, false)?;
+        restored += 1;
+    }
+    Ok(restored)
+}
+
+/// Turn an existing copy into the given layout in place, without touching
+/// saves or anything RPGMrt wrote: a full copy gives every hard-linked file
+/// its own inode; a thin copy links (or clones) the read-only assets that
+/// still match the original. `progress` gets files done and the total.
+pub(crate) fn relayout(
+    g: &Game,
+    wd: &Path,
+    layout: Layout,
+    load_time: bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<crate::platform::PlacedCounts> {
+    guard_copy(wd, &g.path)?;
+    let counts = thin::relayout(
+        &g.path,
+        wd,
+        &CopyPlan::for_mode(g, layout, load_time),
+        progress,
+    )?;
+    crate::engine::mvmz::retired_patches::remove(g, wd)?;
+    Ok(counts)
+}
+
 /// `apply`, reporting each data file as it is written so a progress bar can
 /// count files instead of guessing. Extraction already knows the file list when
 /// it hands `ex` over, which is why Inject can promise a total and Scan cannot.
@@ -1140,6 +1240,31 @@ pub fn apply_with_progress(
     wd: &Path,
     _src: &str,
     _tgt: &str,
+    log: &mut dyn FnMut(&str),
+    on_file: Option<&mut FileProgress<'_>>,
+) -> Result<(BTreeMap<String, usize>, usize)> {
+    apply_selected(g, ex, cache, wd, None, log, on_file)
+}
+
+/// Run the injector over the named data files only. Load-time mode runs it
+/// with the results captured in memory, for a live answer.
+pub(crate) fn apply_data_files(
+    g: &Game,
+    ex: &Extraction,
+    cache: &TranslationCache,
+    wd: &Path,
+    files: &std::collections::BTreeSet<String>,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    apply_selected(g, ex, cache, wd, Some(files), log, None).map(|_| ())
+}
+
+fn apply_selected(
+    g: &Game,
+    ex: &Extraction,
+    cache: &TranslationCache,
+    wd: &Path,
+    only: Option<&std::collections::BTreeSet<String>>,
     log: &mut dyn FnMut(&str),
     mut on_file: Option<&mut FileProgress<'_>>,
 ) -> Result<(BTreeMap<String, usize>, usize)> {
@@ -1173,8 +1298,15 @@ pub fn apply_with_progress(
             .or_default()
             .push((path, line.as_str()));
     }
+    if let Some(only) = only {
+        by_file.retain(|file, _| only.contains(file));
+    }
 
-    for file in by_file.keys() {
+    // A load-time injection keeps the data files in memory: checking them
+    // here would give every hard-linked data file of a thin copy its own
+    // inode for nothing. Each real write still checks (`data::write_bytes`).
+    let capturing = crate::engine::mvmz::data::capturing();
+    for file in by_file.keys().filter(|_| !capturing) {
         let relative = match file.as_str() {
             _ if crate::engine::mvmz::is_html_title_file(file) => PathBuf::from(file),
             "plugins.js" => Path::new(&g.js_base).join(file),

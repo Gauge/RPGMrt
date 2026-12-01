@@ -268,6 +268,32 @@ for (const failure of [["LoadError", "data/Map001.json"], new Error("An event tr
     assert.ok(f.records.some(row => row.message === "Engine resource stopped the map"));
 }
 
+// A map scene loading its own map (no transfer) has no windows either.
+// Recovery loads the next map into it instead of leaving it, and so does
+// the recovery deadline when that load stalls too.
+{
+    const f = fixture();
+    f.advance(300);
+    f.advance(230);
+    const scene = SceneManager._scene;
+    scene._transfer = false;
+    scene._mapLoaded = false;
+    const requests = [];
+    global.DataManager = {loadMapData: id => requests.push(id)};
+    const goto = SceneManager.goto;
+    SceneManager.goto = () => assert.fail("an unfinished map has no windows to stop");
+    f.run.update(() => { throw ["LoadError", "data/Map001.json"]; }, SceneManager, []);
+    assert.deepEqual(requests, [2]);
+    assert.equal(scene._transfer, true, "the loaded map is entered as a transfer");
+    // An unloaded scene without a reserved transfer is left to load its own map.
+    f.run.update(() => { throw new Error("An event transfer stopped"); }, SceneManager, []);
+    f.advance(3000, false);
+    f.run.update(() => {}, SceneManager, []);
+    SceneManager.goto = goto;
+    assert.ok(requests.length >= 1 && requests.every(id => typeof id === "number"), JSON.stringify(requests));
+    assert.ok(f.records.some(row => row.message === "Engine resource stopped the map"));
+}
+
 {
     const f = fixture(7, 20, {mapMs: 1500});
     for (let i = 0; i < 60 && !f.records.some(row => row.kind === "explore-event"); i++) {

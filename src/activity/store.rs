@@ -616,6 +616,47 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_local_patch_record_reads_cleanly_and_renders() {
+        let home = Home::new("retired-patches");
+        let store = Store::new(&home.0);
+        let (id, _) = saved(&store, 1_764_000_000_000);
+        // A record as 1.1.0 wrote it on Play.
+        let legacy = r#"{"v":1,"event":{"time":1764000000500,"game":{"title":"Sample","path":"/games/Sample"},"kind":{"type":"app","event":{"action":"local_patches_installed","operation":"Play","files":["Fix.js"]}}}}"#;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(store.log_path(&id))
+            .unwrap();
+        writeln!(file, "{legacy}").unwrap();
+        drop(file);
+
+        let mut warnings = Warnings::default();
+        let mut rows = Vec::new();
+        store
+            .read_events(&id, &mut warnings, |row| {
+                rows.push(row);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(warnings.message(), None);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[1].kind,
+            ActivityKind::App(AppEvent::RetiredPatchesInstalled {})
+        );
+        assert_eq!(
+            rows[1].kind.to_string(),
+            "Local patches installed (no longer supported)"
+        );
+        assert!(rows[1].to_string().contains("Local patches installed"));
+
+        // Listing the sessions reads every record too.
+        let mut warnings = Warnings::default();
+        fs::remove_file(store.dir.join("index.json")).unwrap();
+        assert_eq!(store.list(&mut warnings).unwrap().len(), 1);
+        assert_eq!(warnings.message(), None);
+    }
+
+    #[test]
     fn crash_recovers_every_flushed_event() {
         const CRASH_HOME: &str = "RPGMRT_W40_CRASH_HOME";
         if let Some(home) = std::env::var_os(CRASH_HOME) {

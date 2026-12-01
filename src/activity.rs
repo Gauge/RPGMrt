@@ -478,6 +478,16 @@ pub enum GameplayEvent {
         improve: Option<String>,
         retried: usize,
         millis: u64,
+        /// Distinct lines sent to the model (absent in entries before 1.0.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<usize>,
+        /// The part of `millis` the translation run took, the model included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        translate_millis: Option<u64>,
+        /// Lines not asked, or answered with no live row, by reason code.
+        /// They are neither fixed nor couldn't.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        skipped: std::collections::BTreeMap<String, usize>,
     },
     /// The end of a play session with Auto fix on: its totals and every line
     /// it couldn't translate (the game page has no session panel).
@@ -486,7 +496,26 @@ pub enum GameplayEvent {
         couldnt: Vec<String>,
         /// Lines still waiting when the game closed; Translate asks them.
         left: usize,
+        /// Lines seen but not asked, by reason code.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        skipped: std::collections::BTreeMap<String, usize>,
+        /// Lines dropped from the seen list after their second try; they are
+        /// among `couldnt`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        dropped: usize,
     },
+    /// Stop was pressed while Auto fix had lines left.
+    AutoFixStopped {
+        left: usize,
+    },
+    /// Continue picked the seen lines up again.
+    AutoFixContinued {
+        left: usize,
+    },
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -631,10 +660,15 @@ pub enum AppEvent {
     UnicodeNamesAliased {
         names: usize,
     },
-    LocalPatchesInstalled {
-        operation: String,
-        files: Vec<String>,
+    /// A translation file RPGMrt didn't write was found beside the game and
+    /// its answers taken into the cache.
+    TranslationFileFound {
+        lines: usize,
     },
+    /// Read only: sessions saved before 1.1.1 recorded local patch installs.
+    /// Nothing writes this event any more; old records still read and render.
+    #[serde(rename = "local_patches_installed")]
+    RetiredPatchesInstalled {},
     ServerStarted {
         port: u16,
         backend: String,
@@ -684,6 +718,33 @@ impl fmt::Display for ActivityEvent {
 }
 
 /// Group decimal counts consistently across the workbench.
+/// Auto fix's lines not asked, as " · not asked: 3 not source language".
+fn write_skipped(
+    f: &mut fmt::Formatter<'_>,
+    skipped: &std::collections::BTreeMap<String, usize>,
+) -> fmt::Result {
+    let mut reasons = skipped.iter().filter(|(_, count)| **count > 0).peekable();
+    if reasons.peek().is_none() {
+        return Ok(());
+    }
+    f.write_str(" · not asked:")?;
+    for (i, (reason, count)) in reasons.enumerate() {
+        let reason = match reason.as_str() {
+            "not_source_language" => "not source language",
+            "not_display_text" => "not display text",
+            "backstop_off" => "plugin text off in Settings",
+            "no_live_row" => "answered, no live row fits",
+            "no_live_table" => "answered, no live table",
+            "kept_original" => "kept in the original on purpose",
+            "not_sent" => "not sent",
+            other => other,
+        };
+        let separator = if i == 0 { " " } else { ", " };
+        write!(f, "{separator}{} {reason}", format_count(count))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn format_count(value: impl ToString) -> String {
     let value = value.to_string();
     let (sign, digits) = value
@@ -817,6 +878,9 @@ impl fmt::Display for ActivityKind {
                 improve,
                 retried,
                 millis,
+                asked,
+                translate_millis,
+                skipped,
             }) => {
                 write!(
                     f,
@@ -825,15 +889,25 @@ impl fmt::Display for ActivityKind {
                     format_count(fixed),
                     format_count(couldnt)
                 )?;
+                if let Some(asked) = asked {
+                    write!(f, " · {} asked", format_count(asked))?;
+                }
                 if let Some(model) = improve.as_ref().filter(|_| *retried > 0) {
                     write!(f, " · {} retried with {model}", format_count(retried))?;
                 }
-                write!(f, " · {:.1} s", *millis as f64 / 1000.0)
+                write_skipped(f, skipped)?;
+                write!(f, " · {:.1} s", *millis as f64 / 1000.0)?;
+                if let Some(translating) = translate_millis.filter(|millis| *millis > 0) {
+                    write!(f, " ({:.1} s translating)", translating as f64 / 1000.0)?;
+                }
+                Ok(())
             }
             Self::Gameplay(GameplayEvent::AutoFixSession {
                 fixed,
                 couldnt,
                 left,
+                skipped,
+                dropped,
             }) => {
                 write!(
                     f,
@@ -842,8 +916,12 @@ impl fmt::Display for ActivityKind {
                     format_count(couldnt.len())
                 )?;
                 if *left > 0 {
-                    write!(f, " · {} still queued for Translate", format_count(left))?;
+                    write!(f, " · {} left for next time", format_count(left))?;
                 }
+                if *dropped > 0 {
+                    write!(f, " · {} dropped after a second try", format_count(dropped))?;
+                }
+                write_skipped(f, skipped)?;
                 if !couldnt.is_empty() {
                     f.write_str(" · couldn't translate:")?;
                     for line in couldnt {
@@ -851,6 +929,12 @@ impl fmt::Display for ActivityKind {
                     }
                 }
                 Ok(())
+            }
+            Self::Gameplay(GameplayEvent::AutoFixStopped { left }) => {
+                write!(f, "Auto fix stopped ({} left)", format_count(left))
+            }
+            Self::Gameplay(GameplayEvent::AutoFixContinued { .. }) => {
+                f.write_str("Auto fix continued")
             }
             Self::Gameplay(GameplayEvent::CoverageStopped {
                 distinct,
@@ -939,6 +1023,12 @@ impl fmt::Display for ActivityKind {
             Self::App(AppEvent::WorkingCopyRebuilt { path }) => {
                 write!(f, "Working copy rebuilt: {}", path.display())
             }
+            Self::App(AppEvent::TranslationFileFound { lines }) => {
+                write!(
+                    f,
+                    "Translation file found beside the game: {lines} lines taken in"
+                )
+            }
             Self::App(AppEvent::UnicodeNamesAliased { names }) => {
                 let (count, noun, pronoun) = if *names == 1 {
                     ("1".to_string(), "file name", "it")
@@ -950,16 +1040,8 @@ impl fmt::Display for ActivityKind {
                     "Made {count} {noun} available in both Unicode forms so the game can find {pronoun}"
                 )
             }
-            Self::App(AppEvent::LocalPatchesInstalled { operation, files }) => {
-                if files.is_empty() {
-                    write!(f, "{operation}: no local patches installed")
-                } else {
-                    write!(
-                        f,
-                        "{operation}: installed local patches {}",
-                        files.join(", ")
-                    )
-                }
+            Self::App(AppEvent::RetiredPatchesInstalled {}) => {
+                f.write_str("Local patches installed (no longer supported)")
             }
             Self::App(AppEvent::ServerStarted {
                 port,

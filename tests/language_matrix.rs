@@ -1,5 +1,6 @@
 //! Run the real scanner and injector with synthetic games and offline caches.
 
+mod pin;
 use rpgmrt::{codes, flow, lang, rpgmaker, scriptcheck};
 use serde_json::{json, Map, Value};
 use std::{
@@ -31,6 +32,7 @@ fn write(path: &Path, text: &str) {
 }
 
 fn command(home: &Path, subcommand: &str, original: &Path) -> String {
+    pin::copy_mode(home);
     let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .arg(subcommand)
         .arg(original)

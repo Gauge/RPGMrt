@@ -126,6 +126,13 @@ enum Command {
     },
     /// List translatable strings in a game
     Scan { path: String },
+    /// Report how a game's working copy was built and what it costs on disk
+    CopyInfo {
+        path: String,
+        /// Target language of the copy (default: from config)
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// Report the text typed inside Script commands, by sink and tier
     Literals {
         path: String,
@@ -152,6 +159,13 @@ enum Command {
         /// Translate everything again, keeping lines marked reviewed
         #[arg(long)]
         again: bool,
+        /// Where translations go: `copy` writes them into the working copy's files;
+        /// `load_time` writes the translation file beside the game's executable and
+        /// leaves the copy's data files original; `draw_time` uses the same file but
+        /// changes nothing in the game's memory and translates text only as it is
+        /// drawn. The game remembers it (default: the game's own choice, else load_time)
+        #[arg(long, value_parser = ["copy", "load_time", "draw_time"])]
+        mode: Option<String>,
     },
     /// Re-check specific extracted lines with their scene context
     Improve {
@@ -214,13 +228,13 @@ enum Command {
         /// Target language of the copy and cache (default: from config)
         #[arg(long)]
         target: Option<String>,
-    },
-    /// Manage user-supplied JavaScript for a single game
-    Patches {
-        /// Original game folder
-        game: String,
-        #[command(flatten)]
-        action: PatchAction,
+        /// Where translations go: `copy` writes them into the working copy's files;
+        /// `load_time` writes the translation file beside the game's executable and
+        /// leaves the copy's data files original; `draw_time` uses the same file but
+        /// changes nothing in the game's memory and translates text only as it is
+        /// drawn. The game remembers it (default: the game's own choice, else load_time)
+        #[arg(long, value_parser = ["copy", "load_time", "draw_time"])]
+        mode: Option<String>,
     },
     /// Launch the translated working copy with Proton
     Launch {
@@ -249,6 +263,10 @@ enum Command {
         height: Option<u32>,
         #[arg(long)]
         refresh: Option<u32>,
+        /// Run the game in this translation mode from now on (as on translate and
+        /// inject); the working copy switches or its plugin is reinstalled first
+        #[arg(long, value_parser = ["copy", "load_time", "draw_time"])]
+        mode: Option<String>,
     },
     /// List installed Proton versions
     Protons,
@@ -257,6 +275,15 @@ enum Command {
         /// Library folder (default: from config)
         #[arg(long)]
         path: Option<String>,
+    },
+    /// Explain what Auto fix does with a play session's untranslated text:
+    /// counts and reason codes per stage, never game text
+    AutofixExplain {
+        /// The original game folder
+        game: String,
+        /// A screen monitor session file name, or "latest"
+        #[arg(long, default_value = "latest")]
+        session: String,
     },
     /// Show the latest coverage report for a game
     Coverage {
@@ -280,54 +307,6 @@ enum Command {
         #[arg(long, default_value_t = 8732)]
         port: u16,
     },
-}
-
-#[derive(Args)]
-#[group(required = true, multiple = false)]
-struct PatchAction {
-    /// Show the store, enabled state and load order
-    #[arg(long)]
-    list: bool,
-    /// Enable the game's registered patches
-    #[arg(long)]
-    enable: bool,
-    /// Disable the game's registered patches
-    #[arg(long)]
-    disable: bool,
-    /// Validate and add a JavaScript file
-    #[arg(long, value_name = "FILE.JS")]
-    add: Option<std::path::PathBuf>,
-    /// Remove a registered file by name (including .js)
-    #[arg(long, value_name = "NAME")]
-    remove: Option<String>,
-}
-
-fn patches(path: &str, action: PatchAction) -> anyhow::Result<()> {
-    let game = detect::Game::detect(path)?;
-    anyhow::ensure!(
-        matches!(game.engine.as_str(), "MV" | "MZ"),
-        "game does not support local plugins"
-    );
-    let store = rpgmrt::patches::Store::for_game(&game.path)?;
-    if let Some(file) = action.add {
-        store.add(&file)?;
-    } else if let Some(name) = action.remove {
-        store.remove(&name)?;
-    } else if !action.list {
-        store.set_enabled(action.enable)?;
-    }
-
-    let list = store.list()?;
-    println!(
-        "Local patches: {} ({})",
-        list.files.len(),
-        if list.enabled { "enabled" } else { "disabled" }
-    );
-    println!("Patch store: {}", store.directory().display());
-    for file in list.files {
-        println!("  {file}");
-    }
-    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -965,7 +944,6 @@ fn main() -> anyhow::Result<()> {
             anyhow::ensure!(failed == 0, "Improve failed for {failed} line(s)");
             Ok(())
         }
-        Command::Patches { game, action } => patches(&game, action),
         Command::Characters {
             game,
             list,
@@ -1063,6 +1041,7 @@ fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::AutofixExplain { game, session } => rpgmrt::autofix::explain::run(&game, &session),
         Command::Coverage { path, target, save } => {
             observe::report_game(&path, target.as_deref(), save.as_deref())
         }
@@ -1125,9 +1104,52 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::CopyInfo { path, target } => {
+            let g = detect::Game::detect(&path)?;
+            let cfgmap = config::try_load_config()?;
+            let tgt = target.unwrap_or_else(|| flow::target_language(&cfgmap));
+            let original = g.path.canonicalize()?;
+            let copy = workdir::copy_path_for(&original, &tgt);
+            anyhow::ensure!(
+                copy.is_dir(),
+                "no working copy at {}",
+                rpgmrt::platform::shown_path(&copy)
+            );
+            let info = workdir::copy_info(&copy, &original)?;
+            let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+            let layout = match info.layout {
+                Some(workdir::Layout::Thin) => "thin",
+                Some(workdir::Layout::Full) => "full",
+                None => "full (built before layouts were recorded)",
+            };
+            println!("Copy:     {}", rpgmrt::platform::shown_path(&copy));
+            println!("Layout:   {layout}");
+            if let Some(built) = info.built {
+                println!(
+                    "Built:    {} cloned, {} linked, {} copied",
+                    built.cloned, built.linked, built.copied
+                );
+            }
+            println!(
+                "Now:      {} cloned, {} linked, {} copied",
+                info.cloned, info.linked, info.copied
+            );
+            println!("Size:     {:.1} MiB of files", mib(info.apparent_bytes));
+            println!(
+                "Used:     {:.1} MiB on disk{}",
+                mib(info.used_bytes),
+                if info.measured {
+                    ""
+                } else {
+                    " (shared extents not measurable here; own files counted in full)"
+                }
+            );
+            Ok(())
+        }
         Command::Scan { path } => {
             let g = detect::Game::detect(&path)?;
             let cfgmap = config::try_load_config()?;
+            flow::take_in_translation_files(&g, &cfgmap, &mut |line| println!("{line}"));
             let cfg = flow::scan_cfg(&cfgmap, &g)?;
             let assets = g.assets();
             let t0 = std::time::Instant::now();
@@ -1259,9 +1281,14 @@ fn main() -> anyhow::Result<()> {
             limit,
             again,
             gpu,
+            mode,
         } => {
             let g = detect::Game::detect(&path)?;
             let mut cfgmap = config::try_load_config()?;
+            if let Some(mode) = mode {
+                switch_mode(&cfgmap, &g, &mode, lang.as_deref(), true)?;
+                cfgmap.insert("translation_mode".into(), mode.into());
+            }
             if let Some(gpu) = gpu {
                 cfgmap.insert("translation_gpu".into(), gpu.into());
             }
@@ -1327,6 +1354,9 @@ fn main() -> anyhow::Result<()> {
                     println!("  {:?}", f.chars().take(100).collect::<String>());
                 }
             }
+            if let Some(notice) = &injected.notice {
+                println!("{notice}");
+            }
             println!("Working copy: {}", injected.workdir.display());
             Ok(())
         }
@@ -1336,10 +1366,18 @@ fn main() -> anyhow::Result<()> {
             replace_saves,
             lang,
             target,
+            mode,
         } => {
             let g = detect::Game::detect(&path)?;
-            let cfgmap = config::try_load_config()?;
+            let mut cfgmap = config::try_load_config()?;
             let mut log = |m: &str| println!("{m}");
+            if let Some(mode) = mode {
+                let plain = !fresh && !replace_saves && target.is_none();
+                if switch_mode(&cfgmap, &g, &mode, lang.as_deref(), plain)? {
+                    return Ok(());
+                }
+                cfgmap.insert("translation_mode".into(), mode.into());
+            }
             let src = flow::game_source_language(&cfgmap, lang.as_deref(), &g.path)?
                 .ok_or_else(|| anyhow::anyhow!(flow::SOURCE_NOT_DETECTED))?;
             let tgt = target.unwrap_or_else(|| flow::target_language(&cfgmap));
@@ -1358,6 +1396,9 @@ fn main() -> anyhow::Result<()> {
                 &pipeline::Ctl::silent(),
             )?;
             println!();
+            if let Some(notice) = &r.notice {
+                println!("{notice}");
+            }
             println!("Working copy: {}", r.workdir.display());
             println!(
                 "Applied {} string(s) and {} Script-command literal(s) across {} file(s); \
@@ -1383,14 +1424,33 @@ fn main() -> anyhow::Result<()> {
             width,
             height,
             refresh,
+            mode,
         } => {
             anyhow::ensure!(
                 cfg!(target_os = "linux") || gpu.as_deref().is_none_or(|id| id == "auto"),
                 "Choose a GPU for the game in Windows Graphics settings."
             );
-            let cfg = config::try_load_config()?;
+            let mut cfg = config::try_load_config()?;
             let configured = flow::target_language(&cfg);
             let mut log = |m: &str| println!("{m}");
+            if let Some(mode) = mode {
+                let g = detect::Game::detect(&path)?;
+                switch_mode(&cfg, &g, &mode, None, true)?;
+                cfg.insert("translation_mode".into(), mode.into());
+                // The plugin's mode parameter follows the choice.
+                let source = flow::game_source_language(&cfg, None, &g.path)?;
+                let mut g_cfg = cfg.clone();
+                rpgmrt::game_mode::apply(&mut g_cfg, &g);
+                flow::prepare_for_play(
+                    &g,
+                    &g_cfg,
+                    source.as_deref(),
+                    false,
+                    false,
+                    &pipeline::Ctl::silent(),
+                    &mut log,
+                )?;
+            }
             let copy = runner::select_launch_copy_with_check(
                 &path,
                 target.as_deref(),
@@ -1414,3 +1474,70 @@ fn main() -> anyhow::Result<()> {
 /// What `rpgmrt models` says about the single model.
 const ONE_MODEL: &str = "The selected model does everything: Translate, Auto fix and the \
                          editor's Improve and judge.";
+
+/// `--mode` is the game's choice from now on, as the game page's toggle is.
+fn remember_mode(
+    cfg: &serde_json::Map<String, serde_json::Value>,
+    game: &detect::Game,
+    mode: &str,
+) -> anyhow::Result<()> {
+    let changes = rpgmrt::game_mode::record_mode_named(cfg, &game.path, mode)?;
+    config::save_config(&changes)
+}
+
+/// `--mode` is the game's choice from now on, and a game whose working copy
+/// is in the other mode switches (when `switch` allows), as the game page's
+/// toggle does, keeping saves. Returns whether it switched. With
+/// `translation_mode` set in the config file, `--mode` only overrides it for
+/// this run, as before.
+fn switch_mode(
+    cfg: &serde_json::Map<String, serde_json::Value>,
+    game: &detect::Game,
+    mode: &str,
+    lang: Option<&str>,
+    switch: bool,
+) -> anyhow::Result<bool> {
+    if rpgmrt::game_mode::set_by_hand(cfg)? {
+        return Ok(false);
+    }
+    let to_copy = mode == "copy";
+    let target = flow::target_language(cfg);
+    let copy = workdir::copy_path_for(&game.path, &target);
+    let switching = rpgmrt::game_mode::wants_copy(cfg, game) != to_copy
+        && workdir::has_target_copy(&copy, &game.path, &target);
+    remember_mode(cfg, game, mode)?;
+    if !switch || !switching {
+        return Ok(false);
+    }
+    let source = flow::game_source_language(cfg, lang, &game.path)?;
+    let mut cfg = cfg.clone();
+    cfg.insert("translation_mode".into(), mode.into());
+    let done = rpgmrt::game_mode::switch(
+        game,
+        &cfg,
+        to_copy,
+        source.as_deref(),
+        &mut |line: &str| println!("{line}"),
+        &pipeline::Ctl::silent(),
+    )?;
+    println!();
+    if let Some(backup) = &done.backup {
+        println!(
+            "Data files changed outside RPGMrt were backed up to {}",
+            backup.display()
+        );
+    }
+    if let Some(notice) = &done.notice {
+        println!("{notice}");
+    }
+    println!(
+        "Switched to {}. Working copy: {}",
+        match mode {
+            "copy" => "a game copy",
+            "draw_time" => "on-screen translation",
+            _ => "load-time translation",
+        },
+        done.copy.display()
+    );
+    Ok(true)
+}

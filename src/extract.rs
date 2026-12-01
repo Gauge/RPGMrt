@@ -5,7 +5,7 @@ use crate::engine::{AssetIndex, ScanCfg};
 use anyhow::Result;
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct EscapeScopes {
     pub rules: crate::codes::EscapeBoundaries,
     pub show_text: BTreeMap<String, isize>,
@@ -218,6 +218,50 @@ impl<'a> Extraction<'a> {
 
     pub fn total(&self) -> usize {
         self.locations.len()
+    }
+
+    /// A copy that outlives the asset index it was scanned with. The index
+    /// is only read while the data is walked, so a finished extraction can be
+    /// kept for a play session and handed to each Auto fix batch.
+    pub(crate) fn detached(&self) -> Extraction<'static> {
+        struct NoAssets;
+        impl AssetIndex for NoAssets {
+            fn is_asset(&self, _value: &str) -> bool {
+                false
+            }
+        }
+        static NO_ASSETS: NoAssets = NoAssets;
+        Extraction {
+            locations: self.locations.clone(),
+            unique: self.unique.clone(),
+            seen: self.seen.clone(),
+            stats: self.stats.clone(),
+            skipped_assets: self.skipped_assets,
+            skipped_code: self.skipped_code,
+            skipped_params: self.skipped_params,
+            plugin_params_typed_accepted: self.plugin_params_typed_accepted,
+            plugin_params_typed_refused: self.plugin_params_typed_refused,
+            plugin_command_args: self.plugin_command_args,
+            actor_changes: self.actor_changes,
+            actor_names: self.actor_names.clone(),
+            name_box_names: self.name_box_names.clone(),
+            name_box_locations: self.name_box_locations.clone(),
+            escape_scopes: self.escape_scopes.clone(),
+            skipped_scripts: self.skipped_scripts,
+            script_literals: self.script_literals.clone(),
+            backstop_names: self.backstop_names.clone(),
+            font_names: self.font_names.clone(),
+            script_lits: self.script_lits.clone(),
+            ordered_dialogue_files: self.ordered_dialogue_files.clone(),
+            script_seen: self.script_seen,
+            script_display: self.script_display,
+            script_refused: self.script_refused,
+            script_broken: self.script_broken,
+            script_sinks: self.script_sinks.clone(),
+            script_examples: self.script_examples.clone(),
+            script_files: self.script_files.clone(),
+            assets: &NO_ASSETS,
+        }
     }
 }
 

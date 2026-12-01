@@ -35,6 +35,8 @@ parser.add_argument("--bin", type=Path, default=Path("target/debug/rpgmrt"))
 parser.add_argument("--proton")
 parser.add_argument("--source", help="override local source detection")
 parser.add_argument("--target", default="English")
+parser.add_argument("--mode", choices=("copy", "load_time", "draw_time"), default="copy",
+                    help="translation_mode for the translated copy")
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--expansion", action="store_true", help="stress text-fit with longer marker prose")
 mode.add_argument("--untreated", action="store_true", help="run the same driver on an untranslated clone")
@@ -113,7 +115,7 @@ def config_for(home, target):
     (home / "config.json").write_text(json.dumps({
         "config_version": 2, "source_language": args.source or "Auto", "target_language": target,
         "connections": [{"id": model, "name": model, "address": endpoint, "model": model}],
-        "active_connection": model,
+        "active_connection": model, "translation_mode": args.mode,
     }))
 
 

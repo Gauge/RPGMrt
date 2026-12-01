@@ -2,6 +2,7 @@
 //! `package.nw/` folder beside the NW.js executable. It is listed, translated
 //! (against a loopback server), injected into a working copy and launched like
 //! any MZ game, and nothing inside the original changes.
+mod pin;
 #[allow(dead_code)]
 mod support;
 
@@ -31,7 +32,12 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 stack.push(path);
-            } else {
+            } else if !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("rpgmrt-translation."))
+            {
+                // The translation file beside Game.exe is the one file
+                // RPGMrt writes in the game's folder.
                 out.insert(path.clone(), fs::read(&path).unwrap());
             }
         }
@@ -64,6 +70,7 @@ fn package_nw_game(library: &Path) -> PathBuf {
 }
 
 fn cli(home: &Path, args: &[&std::ffi::OsStr]) -> (bool, String) {
+    pin::copy_mode(home);
     let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .args(args)
         .env("RPGMRT_HOME", home)

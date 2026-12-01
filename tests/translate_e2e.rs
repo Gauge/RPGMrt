@@ -42,6 +42,8 @@ impl Fixture {
                 "source_language": source_lang,
                 "target_language": "English",
                 "trace_api": trace,
+                // These tests check what copy mode writes into the copy.
+                "translation_mode": "copy",
             })
             .to_string(),
         )
