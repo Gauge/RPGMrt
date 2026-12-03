@@ -225,8 +225,8 @@ keeps the app from fetching one.
 
 ## Verification
 
-Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
-`cargo test` on Linux or Windows. CI runs both native gates.
+Run the full gate, `tools/gate.sh full`, on Linux or Windows. CI runs both
+native gates.
 
 On Linux, install Wine and the x86-64 MinGW-w64 toolchain, then run:
 

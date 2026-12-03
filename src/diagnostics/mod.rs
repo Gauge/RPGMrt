@@ -29,12 +29,10 @@ impl PlayIssues {
         copy: &std::path::Path,
     ) -> anyhow::Result<Self> {
         let game = crate::detect::Game::detect(&copy.to_string_lossy())?;
-        let dir = runlog::runs_dir()
-            .join("play")
-            .join(crate::cache::game_key(original)?);
-        std::fs::create_dir_all(&dir)?;
+        let path = crate::game_store::play_issues(original)?;
+        std::fs::create_dir_all(path.parent().expect("issue log has a parent"))?;
         Ok(Self {
-            path: dir.join("issues.jsonl"),
+            path,
             plugins: issues::PluginIds::new(&game.path.join(&game.js_base).join("plugins")),
             run: format!("play-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             written: 0,
@@ -93,16 +91,11 @@ impl PlayIssues {
     }
 
     fn append(&mut self, issue: &issues::Issue) -> anyhow::Result<()> {
-        use std::io::Write;
         let mut record = serde_json::to_value(issue)?;
         record["v"] = issues::VERSION.into();
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
-        file.write_all(&line)?;
+        crate::game_store::append_jsonl(&self.path, &line)?;
         self.written += 1;
         Ok(())
     }
@@ -110,6 +103,7 @@ impl PlayIssues {
 
 pub(crate) use issues::Seen;
 
+use crate::config::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -264,8 +258,8 @@ pub(crate) fn error_lines(text: &str) -> Vec<String> {
 }
 pub(crate) const TOOLTIP: &str = "Creates a report of crashes or missed text";
 
-pub(crate) fn disabled_reason(engine: &str) -> Option<&'static str> {
-    if !matches!(engine, "MV" | "MZ") {
+pub(crate) fn disabled_reason(engine: crate::engine::EngineKind) -> Option<&'static str> {
+    if !engine.caps().observer {
         return Some("Diagnostics support RPG Maker MV and MZ games.");
     }
     crate::platform::diagnostic::disabled_reason()
@@ -415,7 +409,7 @@ pub(crate) struct Request {
 
 pub(crate) fn diagnose(
     request: Request,
-    cfg: &serde_json::Map<String, Value>,
+    cfg: &Settings,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Stage),
 ) -> anyhow::Result<Finished> {
@@ -476,7 +470,7 @@ fn parse_mode(mode: Option<&str>) -> anyhow::Result<Option<Mode>> {
 /// The request for one game, with the user's language settings.
 pub(crate) fn request_for(
     game: &crate::detect::Game,
-    cfg: &serde_json::Map<String, Value>,
+    cfg: &Settings,
     mode: Option<Mode>,
     minutes: u64,
     seed: u32,
@@ -495,8 +489,9 @@ pub(crate) fn request_for(
     // marker mode needs no model and works for any game.
     let mode = mode.unwrap_or(if translated { Mode::Real } else { Mode::Marker });
     let proton = cfg
-        .get("proton")
-        .and_then(Value::as_str)
+        .playing
+        .proton
+        .as_deref()
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
     Ok(Request {
@@ -578,7 +573,7 @@ pub fn diagnose_cli(args: DiagnoseArgs) -> anyhow::Result<()> {
         anyhow::anyhow!("Name a game folder, or use --repro, --compare or --batch.")
     })?;
     let game = crate::detect::Game::detect(&path)?;
-    if let Some(reason) = disabled_reason(&game.engine) {
+    if let Some(reason) = disabled_reason(game.engine) {
         anyhow::bail!("{reason}");
     }
     let mut request = request_for(&game, &cfg, mode, minutes, seed)?;

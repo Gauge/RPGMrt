@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass
+- [ ] `tools/gate.sh full` passes (fmt, clippy and every test tier)
 - [ ] A bug fix includes a test that fails without the fix
 - [ ] The document that owns each changed fact is updated (CONTRIBUTING I2)
 - [ ] GUI changes were agreed in an issue first

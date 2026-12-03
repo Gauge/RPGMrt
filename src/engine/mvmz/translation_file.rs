@@ -10,106 +10,20 @@
 
 use super::{data, layout, loadtime, textfit};
 use crate::cache::TranslationCache;
+use crate::config::Settings;
 use crate::detect::Game;
 use anyhow::{Context, Result};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-/// Where one game and pair keeps its translation file: beside the launch
-/// executable, or in the working copy's root when the game folder could not
-/// be written.
-#[derive(Clone, Debug)]
-pub(crate) struct Place {
-    pub game: PathBuf,
-    pub dir: PathBuf,
-    pub copy: PathBuf,
-    pub name: String,
-}
+use crate::game_store::write_at;
+pub(crate) use crate::game_store::{read_translation as read, update, GameStore as Place};
 
-/// The game page's line when the file is in the working copy and this run
-/// of RPGMrt has no Inject notice saying why.
+/// Notice for a translation file kept in the working copy.
 pub(crate) const IN_COPY: &str =
     "The game folder can't be written, so the translation file is kept in the working copy";
-
-static DIRS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
-
-impl Place {
-    pub(crate) fn new(game: &Game, source: &str, target: &str) -> Self {
-        let dir = loadtime::translation_dir(game);
-        DIRS.lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(game.path.clone(), dir.clone());
-        Self {
-            game: game.path.clone(),
-            dir,
-            copy: crate::workdir::copy_path_for(&game.path, target),
-            name: loadtime::file_name(source, target),
-        }
-    }
-
-    /// From the game folder alone: the launch executable's folder is read
-    /// once per game and remembered.
-    pub(crate) fn for_path(game: &Path, source: &str, target: &str) -> Self {
-        let known = DIRS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(game)
-            .cloned();
-        if let Some(dir) = known {
-            return Self {
-                game: game.to_path_buf(),
-                dir,
-                copy: crate::workdir::copy_path_for(game, target),
-                name: loadtime::file_name(source, target),
-            };
-        }
-        match game.to_str().map(Game::detect) {
-            Some(Ok(detected)) => Self::new(&detected, source, target),
-            _ => Self {
-                game: game.to_path_buf(),
-                dir: game.to_path_buf(),
-                copy: crate::workdir::copy_path_for(game, target),
-                name: loadtime::file_name(source, target),
-            },
-        }
-    }
-
-    /// The file as it is now, beside the executable first.
-    pub(crate) fn existing(&self) -> Option<PathBuf> {
-        [self.dir.join(&self.name), self.copy.join(&self.name)]
-            .into_iter()
-            .find(|path| path.is_file())
-    }
-}
-
-/// Serialises every rewrite of one game's translation file, across threads
-/// and processes. The lock lives in RPGMrt's state folder: the game folder
-/// holds nothing but the file and its backup.
-fn lock(game: &Path) -> Result<std::fs::File> {
-    let dir = crate::config::state_dir().join("locks");
-    std::fs::create_dir_all(&dir)?;
-    crate::config::lock_file(&dir.join(format!(
-        "translation-{}.lock",
-        crate::cache::game_key(game)?
-    )))
-}
-
-/// Read a translation file, refusing any version but 1.
-pub(crate) fn read(path: &Path) -> Result<Value> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let json: Value = serde_json::from_slice(bytes)
-        .with_context(|| format!("{} is not a translation file", path.display()))?;
-    anyhow::ensure!(
-        json["v"] == loadtime::FORMAT_VERSION && json["files"].is_object(),
-        "{} is not a version {} translation file",
-        path.display(),
-        loadtime::FORMAT_VERSION
-    );
-    Ok(json)
-}
 
 /// A translation file with no translations yet, so live answers and the
 /// seen list have somewhere to go before the first Inject.
@@ -125,59 +39,6 @@ pub(crate) fn skeleton(engine: &str, fingerprint: &str, source: &str, target: &s
     })
 }
 
-/// Write `bytes` where the file is, or beside the executable with the
-/// working copy as the fallback. Returns the path and the game-page notice.
-fn write_at(place: &Place, at: Option<&Path>, bytes: &[u8]) -> Result<(PathBuf, Option<String>)> {
-    let in_copy = |dir: &Path| dir == place.copy;
-    let first = at
-        .and_then(Path::parent)
-        .map_or_else(|| place.dir.clone(), Path::to_path_buf);
-    if in_copy(&first) {
-        crate::workdir::guard_copy(&place.copy, &place.game)?;
-        crate::platform::verify_write(&place.copy, Path::new(&place.name))?;
-        return Ok((
-            loadtime::write_with_backup(&place.copy, &place.name, bytes)?,
-            None,
-        ));
-    }
-    match loadtime::write_with_backup(&first, &place.name, bytes) {
-        Ok(path) => Ok((path, None)),
-        Err(error) => {
-            crate::workdir::guard_copy(&place.copy, &place.game)?;
-            crate::platform::verify_write(&place.copy, Path::new(&place.name))?;
-            let path = loadtime::write_with_backup(&place.copy, &place.name, bytes)?;
-            Ok((
-                path,
-                Some(format!(
-                    "The game folder can't be written ({}), so the translation file is kept in the working copy",
-                    error.root_cause()
-                )),
-            ))
-        }
-    }
-}
-
-/// Change the translation file under the lock. `change` returns whether it
-/// changed anything; only then is the file rewritten (atomically, with the
-/// previous version kept as the backup). `fresh` starts a missing file.
-pub(crate) fn update(
-    place: &Place,
-    fresh: impl FnOnce() -> Value,
-    change: impl FnOnce(&mut Value) -> Result<bool>,
-) -> Result<Option<PathBuf>> {
-    let _lock = lock(&place.game)?;
-    let existing = place.existing();
-    let mut json = match &existing {
-        Some(path) => read(path)?,
-        None => fresh(),
-    };
-    if !change(&mut json)? {
-        return Ok(existing);
-    }
-    let bytes = serde_json::to_vec(&json)?;
-    Ok(Some(write_at(place, existing.as_deref(), &bytes)?.0))
-}
-
 /// Inject's rebuild: the new file keeps the Auto fix entries of the seen
 /// list (and how far that work got) from the version it replaces. Its live
 /// section is folded in: the cache already holds those answers.
@@ -190,7 +51,7 @@ pub(crate) fn rebuild(
 ) -> Result<loadtime::Written> {
     let mut place = Place::new(game, source, target);
     place.copy = copy.to_path_buf();
-    let _lock = lock(&game.path)?;
+    let _lock = crate::game_store::lock_translation(&game.path)?;
     let existing = place.existing();
     if let Some(previous) = existing.as_deref().and_then(|path| read(path).ok()) {
         let carried: Vec<Value> = previous["seen"]
@@ -329,7 +190,7 @@ pub(crate) fn write_live(
     place.copy = copy.to_path_buf();
     let fresh = || {
         skeleton(
-            &game.engine,
+            game.engine.as_str(),
             &loadtime::fingerprint(game),
             &cache.source_lang,
             &cache.target_lang,
@@ -338,7 +199,11 @@ pub(crate) fn write_live(
     let mut written = LiveWritten::default();
     update(&place, fresh, |json| {
         written = merge_live(json, &ops_by_file, &labels, rows);
-        Ok(written != LiveWritten::default())
+        let changed = written != LiveWritten::default();
+        if changed {
+            crate::game_store::check_live_section(&json["live"])?;
+        }
+        Ok(changed)
     })?;
     if written != LiveWritten::default() {
         log(&format!(
@@ -427,7 +292,7 @@ pub(crate) fn merge_live(
 }
 
 /// Whether live answers for this game go into the translation file.
-pub(crate) fn load_time(game: &Game, cfg: &Map<String, Value>) -> bool {
+pub(crate) fn load_time(game: &Game, cfg: &Settings) -> bool {
     crate::game_mode::mode(cfg, game).uses_file()
 }
 
@@ -436,22 +301,24 @@ pub(crate) fn load_time(game: &Game, cfg: &Map<String, Value>) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_live(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     copy: &Path,
     ex: &crate::extract::Extraction<'_>,
     cache: &TranslationCache,
     answered: &BTreeSet<&str>,
     rows: &[Value],
     log: &mut dyn FnMut(&str),
-) -> Result<()> {
-    if load_time(game, cfg) {
-        if answered.is_empty() && rows.is_empty() {
-            return Ok(());
+) -> Result<bool> {
+    crate::game_store::publish_live(copy, log, |log| {
+        if load_time(game, cfg) {
+            if answered.is_empty() && rows.is_empty() {
+                return Ok(());
+            }
+            write_live(game, copy, ex, cache, answered, rows, log).map(|_| ())
+        } else {
+            textfit::append_live(game, copy, rows)
         }
-        write_live(game, copy, ex, cache, answered, rows, log).map(|_| ())
-    } else {
-        textfit::append_live(game, copy, rows)
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -460,18 +327,18 @@ pub(crate) fn publish_live(
 
 /// How far into the plugin's log the issue log has been brought, beside it
 /// in the working copy.
-const REPORTED: &str = "rpgmrt-loadtime.reported";
+use crate::game_store::REPORTED;
 
 /// Operations the plugin skipped because their original changed, not yet in
 /// the local issue log: recorded there now. Returns how many.
 pub(crate) fn report_mismatches(original: &Path, copy: &Path) -> Result<usize> {
     use std::io::{Read, Seek, SeekFrom};
-    let log = copy.join(loadtime::LOG_FILE);
+    let log = crate::game_store::copy_path(copy, loadtime::LOG_FILE);
     let Ok(mut file) = std::fs::File::open(&log) else {
         return Ok(0);
     };
     let len = file.metadata().map_or(0, |meta| meta.len()) as usize;
-    let marker = copy.join(REPORTED);
+    let marker = crate::game_store::copy_path(copy, REPORTED);
     let from = std::fs::read_to_string(&marker)
         .ok()
         .and_then(|text| text.trim().parse::<usize>().ok())
@@ -528,13 +395,13 @@ pub(crate) fn report_mismatches(original: &Path, copy: &Path) -> Result<usize> {
     }
     crate::workdir::guard_copy(copy, original)?;
     crate::platform::verify_write(copy, Path::new(REPORTED))?;
-    std::fs::write(&marker, end.to_string())?;
+    crate::config::atomic_write(&marker, end.to_string().as_bytes())?;
     Ok(found.len())
 }
 
 /// The log was taken by a rebuild: start counting from its beginning.
 pub(crate) fn forget_reported(copy: &Path) {
-    let _ = std::fs::remove_file(copy.join(REPORTED));
+    let _ = std::fs::remove_file(crate::game_store::copy_path(copy, REPORTED));
 }
 
 // ---------------------------------------------------------------------------
@@ -601,9 +468,9 @@ impl TranslationFileStore {
             .and_then(|path| Game::detect(path).ok());
         let (engine, fingerprint) = game
             .as_ref()
-            .map(|game| (game.engine.clone(), loadtime::fingerprint(game)))
+            .map(|game| (game.engine.as_str(), loadtime::fingerprint(game)))
             .unwrap_or_default();
-        skeleton(&engine, &fingerprint, &self.pair.0, &self.pair.1)
+        skeleton(engine, &fingerprint, &self.pair.0, &self.pair.1)
     }
 }
 
@@ -720,8 +587,8 @@ impl std::fmt::Display for Imported {
 /// into the cache as an import does, below any line the player edited or
 /// reviewed. Each file taken in is one Activity entry. Returns the lines
 /// taken in.
-pub(crate) fn take_in(game: &Game, cfg: &Map<String, Value>) -> Result<usize> {
-    if !matches!(game.engine.as_str(), "MV" | "MZ") {
+pub(crate) fn take_in(game: &Game, cfg: &Settings) -> Result<usize> {
+    if !game.engine.is_mv_mz() {
         return Ok(0);
     }
     let dir = loadtime::translation_dir(game);
@@ -734,12 +601,10 @@ pub(crate) fn take_in(game: &Game, cfg: &Map<String, Value>) -> Result<usize> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with("rpgmrt-translation.") && name.ends_with(".json")
-                })
+                .is_some_and(crate::game_store::is_translation_name)
                 && path.is_file()
         })
-        .filter(|path| !loadtime::written_by_rpgmrt(path))
+        .filter(|path| !crate::game_store::translation_is_current(path))
         .collect();
     found.sort();
     let mut lines = 0;
@@ -759,7 +624,7 @@ pub(crate) fn take_in(game: &Game, cfg: &Map<String, Value>) -> Result<usize> {
     Ok(lines)
 }
 
-pub(crate) fn import(game: &Path, from: &Path, cfg: &Map<String, Value>) -> Result<Imported> {
+pub(crate) fn import(game: &Path, from: &Path, cfg: &Settings) -> Result<Imported> {
     let json = read(from)?;
     let source = json["pair"]["source"]
         .as_str()
@@ -770,7 +635,7 @@ pub(crate) fn import(game: &Path, from: &Path, cfg: &Map<String, Value>) -> Resu
         .context("the translation file has no target language")?
         .to_owned();
     anyhow::ensure!(
-        !crate::flow::same_language(&source, &target),
+        !crate::lang::selection::same_language(&source, &target),
         "the translation file's languages are the same"
     );
     let game = Game::detect(game.to_str().context("game path is not valid Unicode")?)?;
@@ -779,7 +644,7 @@ pub(crate) fn import(game: &Path, from: &Path, cfg: &Map<String, Value>) -> Resu
         "choose the original game folder"
     );
     let fingerprint_matches = json["game"]["fingerprint"] == loadtime::fingerprint(&game).as_str();
-    let scan_cfg = crate::flow::scan_cfg(cfg, &game)?;
+    let scan_cfg = crate::engine::scan_cfg(cfg, &game)?;
     let assets = game.assets();
     let ex = crate::extract::extract(&game, scan_cfg.as_ref(), assets.as_ref())?;
     let (answers, unmatched) = recover_answers(&game, &ex, &json);
@@ -808,7 +673,7 @@ pub(crate) fn import(game: &Path, from: &Path, cfg: &Map<String, Value>) -> Resu
     imported.answers = merged.new + merged.replaced;
     let place = Place::new(&game, &source, &target);
     let bytes = std::fs::read(from)?;
-    let _lock = lock(&game.path)?;
+    let _lock = crate::game_store::lock_translation(&game.path)?;
     imported.path = write_at(&place, place.existing().as_deref(), &bytes)?.0;
     Ok(imported)
 }

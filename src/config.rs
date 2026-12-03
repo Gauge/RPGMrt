@@ -13,6 +13,13 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod settings;
+use crate::game_mode::GameMode;
+pub use settings::{GameSettings, Settings, TranslatorSelection};
+
+// Version 4 readers already preserve unknown keys. Keep their stamp for the
+// shared settings envelope; the presence of the legacy maps identifies the
+// per-game records that still need upgrading within that envelope.
 const CONFIG_VERSION: u64 = 4;
 pub const DEFAULT_TEXT_FIT_MIN_FONT_SIZE: i64 = 8;
 const CONNECTIONS: &str = "connections";
@@ -32,23 +39,21 @@ pub enum Translator<'a> {
 
 pub const TRANSLATOR_KEY: &str = "translator";
 
-pub fn translator(cfg: &Map<String, Value>) -> Result<Translator<'_>> {
-    match cfg.get(TRANSLATOR_KEY) {
-        None => {
-            let legacy = get_str(cfg, "managed_model", "").trim();
+pub fn translator(cfg: &Settings) -> Result<Translator<'_>> {
+    match &cfg.connection.translator {
+        Some(TranslatorSelection::Endpoint(_)) => Ok(Translator::Endpoint),
+        Some(TranslatorSelection::Managed { managed }) if !managed.is_empty() => {
+            Ok(Translator::Managed(managed))
+        }
+        None if !cfg.contains_key(TRANSLATOR_KEY) => {
+            let legacy = cfg.connection.managed_model.as_deref().unwrap_or("").trim();
             Ok(if legacy.is_empty() {
                 Translator::Endpoint
             } else {
                 Translator::Managed(legacy)
             })
         }
-        Some(value) if value.as_str() == Some("endpoint") => Ok(Translator::Endpoint),
-        Some(value) => value
-            .get("managed")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(Translator::Managed)
-            .context("invalid translator selection"),
+        _ => anyhow::bail!("invalid translator selection"),
     }
 }
 
@@ -69,21 +74,25 @@ const LEGACY_IMPROVE_MODEL_KEY: &str = "improve_model";
 /// What identifies the selected translator in effective settings: a change in
 /// any of these is a model switch. Endpoint mode resolves the active
 /// connection into the address and model, so both are compared.
-pub fn translator_identity(cfg: &Map<String, Value>) -> (Value, String, String, String) {
+pub fn translator_identity(cfg: &Settings) -> (Value, String, String, String) {
     (
         translator(cfg)
             .map(Translator::setting)
             .unwrap_or(Value::Null),
-        get_str(cfg, ACTIVE_CONNECTION, "").to_owned(),
-        crate::provider::normalize_base(get_str(cfg, "api_url", "")),
-        get_str(cfg, "model", "").to_owned(),
+        cfg.connection
+            .active_connection
+            .as_deref()
+            .unwrap_or("")
+            .to_owned(),
+        crate::provider::normalize_base(cfg.connection.api_url.as_deref().unwrap_or("")),
+        cfg.connection.model.as_deref().unwrap_or("").to_owned(),
     )
 }
 
 /// The settings that select the translator, copied from `from` into `into`
 /// for a run that switches model part way. Everything else in `into` (the
 /// language pair the run settled, per-game options) stays as it was.
-pub fn apply_translator_selection(into: &mut Map<String, Value>, from: &Map<String, Value>) {
+pub fn apply_translator_selection(into: &mut Settings, from: &Settings) {
     const KEYS: [&str; 8] = [
         TRANSLATOR_KEY,
         "managed_model",
@@ -95,9 +104,9 @@ pub fn apply_translator_selection(into: &mut Map<String, Value>, from: &Map<Stri
         KEY_WARNING,
     ];
     for key in KEYS {
-        match from.get(key) {
+        match from.value(key) {
             Some(value) => {
-                into.insert(key.into(), value.clone());
+                into.insert(key.into(), value);
             }
             None => {
                 into.remove(key);
@@ -139,26 +148,30 @@ pub fn cache_dir() -> PathBuf {
 /// probed pick when it does not, so a default name can never be the reason a
 /// run cannot start on somebody else's server.
 pub const DEFAULT_MODEL: &str = "gemma-4-26b-translate";
+pub const DEFAULT_THINKING_EFFORT: &str = "xhigh";
 
-/// Strings one API call carries when the config does not say otherwise.
-///
-/// Measured on the same gateway: 10 strings per call spent 4.3 s per string on
-/// a reasoning model where 40 per call spent 2.5 s, because the fixed cost of a
-/// call — the ~600-token system prompt, the glossary and the thinking pass's own
-/// warm-up — is paid once per call, not once per string. A batch this big still
-/// keeps the whole file's adjacency intact (`make_batches` never crosses a file
-/// boundary, and `batch_chars` caps a call of long lines well before this).
-pub const DEFAULT_BATCH_STRINGS: i64 = 40;
-
-/// Endpoint-only upper bound while discovering what a service can sustain.
-/// The dispatcher still starts at one and requires measured improvement.
-pub(crate) const DEFAULT_PARALLEL_REQUESTS: i64 = 16;
+pub(crate) fn thinking_level(cfg: &Settings) -> &'static str {
+    let level = cfg
+        .translation
+        .thinking_effort
+        .as_deref()
+        .unwrap_or(DEFAULT_THINKING_EFFORT);
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .find(|choice| level.eq_ignore_ascii_case(choice))
+        .unwrap_or("off")
+}
 
 pub fn state_dir() -> PathBuf {
     app_dir().join("state")
 }
 
-pub fn defaults() -> Map<String, Value> {
+pub fn defaults() -> Settings {
+    default_values().into()
+}
+
+fn default_values() -> Map<String, Value> {
+    let request = crate::runtime::request_defaults();
     serde_json::json!({
         "cpu_only": false,
         "library_paths": crate::library::default_library().into_iter().collect::<Vec<_>>(),
@@ -173,9 +186,9 @@ pub fn defaults() -> Map<String, Value> {
         "model": DEFAULT_MODEL,
         "source_language": "auto",
         "target_language": "English",
-        "batch_strings": DEFAULT_BATCH_STRINGS,
-        "batch_chars": 4500,
-        "temperature": 0.3,
+        "batch_strings": request.endpoint_batch_strings,
+        "batch_chars": request.endpoint_batch_chars,
+        "temperature": request.endpoint_temperature,
         "max_tokens": null,
         "timeout": 600,
         // Every request line and every response line, plus the raw body of each
@@ -189,7 +202,7 @@ pub fn defaults() -> Map<String, Value> {
         // minutes. `llm.rs` sends the level only through a parameter the
         // provider probe verified, so an endpoint that cannot take one keeps its
         // own default instead of failing every batch.
-        "thinking_effort": "xhigh",
+        "thinking_effort": DEFAULT_THINKING_EFFORT,
         // Launch is one choice for every game, so it has to survive a restart.
         // Before these keys existed the GUI passed 1280x720 at 60 Hz as literals
         // and whatever Proton build had been picked was forgotten at the next
@@ -315,19 +328,75 @@ fn read_config(path: &Path) -> Result<Map<String, Value>> {
 ///   Version 4 added `improve_model`; no version before 4 wrote the key, so one
 ///   found there is dropped. After 1.0.0 the key is ignored at every version
 ///   (one model does everything); a version 4 file keeps it untouched on disk.
+/// - The legacy per-game maps in versions 1 through 4 become a single
+///   per-game record. Version 4 readers skip the new key.
 fn migrate_settings(saved: &mut Map<String, Value>, version: u64) {
     if version < 4 {
         saved.remove(LEGACY_IMPROVE_MODEL_KEY);
     }
+    migrate_games(saved);
+}
+
+const OLD_GAME_KEYS: [&str; 3] = ["copy_mode_games", "draw_time_games", "auto_fix_games"];
+
+fn old_flags(map: Option<&Value>) -> impl Iterator<Item = (&String, bool)> {
+    map.and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| value.as_bool().map(|flag| (key, flag)))
+}
+
+fn migrate_games(saved: &mut Map<String, Value>) {
+    // Preserve an unrecognized value for this key along with the old maps.
+    if saved.get("games").is_some_and(|value| !value.is_object()) {
+        return;
+    }
+    let [copy, draw, auto_fix] = OLD_GAME_KEYS.map(|key| saved.remove(key));
+    let mut legacy = std::collections::BTreeMap::<String, GameSettings>::new();
+    for (key, copy) in old_flags(copy.as_ref()) {
+        legacy.entry(key.clone()).or_default().mode = Some(crate::game_mode::copy_choice(copy));
+    }
+    for (key, draw) in old_flags(draw.as_ref()) {
+        if draw {
+            let game = legacy.entry(key.clone()).or_default();
+            if game.mode != Some(GameMode::GameCopy) {
+                game.mode = Some(GameMode::ScreenOnly);
+            }
+        }
+    }
+    for (key, auto_fix) in old_flags(auto_fix.as_ref()) {
+        legacy.entry(key.clone()).or_default().auto_fix = Some(auto_fix);
+    }
+    if legacy.is_empty() {
+        return;
+    }
+    let games = saved
+        .entry("games")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(games) = games.as_object_mut() {
+        for (key, game) in legacy {
+            let record = games
+                .entry(key)
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(record) = record.as_object_mut() {
+                if let Some(mode) = game.mode {
+                    record.entry("mode").or_insert_with(|| mode.name().into());
+                }
+                if let Some(auto_fix) = game.auto_fix {
+                    record.entry("auto_fix").or_insert_with(|| auto_fix.into());
+                }
+            }
+        }
+    }
 }
 
 /// Defaults merged with the saved settings, with an error for unreadable files.
-pub fn try_load_config() -> Result<Map<String, Value>> {
+pub fn try_load_config() -> Result<Settings> {
     load_config_at(&config_path())
 }
 
 /// Compatibility helper for callers that can run with default settings.
-pub fn load_config() -> Map<String, Value> {
+pub fn load_config() -> Settings {
     match try_load_config() {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -337,7 +406,7 @@ pub fn load_config() -> Map<String, Value> {
     }
 }
 
-fn load_config_at(path: &Path) -> Result<Map<String, Value>> {
+fn load_config_at(path: &Path) -> Result<Settings> {
     load_config_with(path, keychain::set, keychain::get, keychain::session_only)
 }
 
@@ -346,7 +415,7 @@ fn load_config_with(
     store: impl Fn(&Path, &str, &str) -> bool,
     get: impl Fn(&Path, &str) -> Result<Option<String>>,
     session_only: impl Fn(&Path, &str) -> bool,
-) -> Result<Map<String, Value>> {
+) -> Result<Settings> {
     let mut saved = read_config(path)?;
     if has_legacy_connection(&saved) {
         let _lock = lock_file(&path.with_extension("json.lock"))?;
@@ -361,27 +430,34 @@ fn effective_config(
     mut saved: Map<String, Value>,
     get: impl Fn(&Path, &str) -> Result<Option<String>>,
     session_only: impl Fn(&Path, &str) -> bool,
-) -> Result<Map<String, Value>> {
+) -> Result<Settings> {
     // A stale True must not resurrect translating editor-only echoes.
     saved.remove("translate_editor_meta");
-    let mut cfg = defaults();
-    // Project the legacy key in memory. Other settings saves leave it alone.
-    if !saved.contains_key("library_paths") {
-        if let Some(path) = saved.get("library_path").and_then(Value::as_str) {
-            cfg.insert("library_paths".into(), serde_json::json!([path]));
-        }
-    }
     let deferred = has_legacy_connection(&saved);
-    let selection = translator(&saved)?.setting();
-    if deferred {
-        let address = crate::provider::normalize_base(get_str(&saved, "api_url", ""));
-        let key_address =
-            crate::provider::normalize_base(get_str(&saved, "api_key_endpoint", &address));
-        if selection.as_str() != Some("endpoint") || address.is_empty() || key_address != address {
-            saved.remove("api_key");
+    let legacy_library = !saved.contains_key("library_paths");
+    let mut values = default_values();
+    values.extend(saved);
+    let mut cfg = Settings::from(values);
+    // Project the legacy key in memory. Other settings saves leave it alone.
+    if legacy_library {
+        if let Some(path) = &cfg.paths.library_path {
+            cfg.paths.library_paths = Some(vec![Value::from(path.clone())]);
         }
     }
-    cfg.extend(saved);
+    let selection = translator(&cfg)?.setting();
+    if deferred {
+        let address =
+            crate::provider::normalize_base(cfg.connection.api_url.as_deref().unwrap_or(""));
+        let key_address = crate::provider::normalize_base(
+            cfg.connection
+                .api_key_endpoint
+                .as_deref()
+                .unwrap_or(&address),
+        );
+        if selection != "endpoint" || address.is_empty() || key_address != address {
+            cfg.connection.api_key = Some(String::new());
+        }
+    }
     cfg.insert(TRANSLATOR_KEY.into(), selection);
     apply_connection(path, &mut cfg, get, session_only)?;
     if deferred {
@@ -390,7 +466,7 @@ fn effective_config(
             || DEFERRED_KEY_WARNING.to_owned(),
             |other| format!("{DEFERRED_KEY_WARNING}. {other}"),
         );
-        cfg.insert(KEY_WARNING.into(), warning.into());
+        cfg.connection.connection_key_warning = Some(warning);
     }
     Ok(cfg)
 }
@@ -400,9 +476,34 @@ fn has_legacy_connection(disk: &Map<String, Value>) -> bool {
 }
 
 fn write_config(path: &Path, disk: &Map<String, Value>) -> Result<()> {
+    if let Some(mut previous) = read_object(path)? {
+        if OLD_GAME_KEYS.iter().any(|key| previous.contains_key(*key)) {
+            let version = check_version(
+                previous.get("config_version"),
+                &path.display().to_string(),
+                CONFIG_VERSION,
+            )?;
+            // Connection migration already uses a credential-free backup.
+            previous.remove("api_key");
+            backup_config(path, version, &previous)?;
+        }
+    }
     let mut stamped = disk.clone();
     stamped.insert("config_version".into(), CONFIG_VERSION.into());
     atomic_write(path, &serde_json::to_vec_pretty(&stamped)?)
+}
+
+fn backup_config(path: &Path, version: u64, previous: &Map<String, Value>) -> Result<()> {
+    let backup = path.with_extension(format!("json.v{version}.bak"));
+    if !backup.try_exists()? {
+        atomic_write(&backup, &serde_json::to_vec_pretty(previous)?)?;
+    }
+    anyhow::ensure!(
+        read_object(&backup)?.as_ref() == Some(previous),
+        "could not verify the config backup at {}",
+        backup.display(),
+    );
+    Ok(())
 }
 
 fn migrate_connection(
@@ -413,11 +514,14 @@ fn migrate_connection(
     if !has_legacy_connection(disk) {
         return Ok(());
     }
-    let address = crate::provider::normalize_base(get_str(disk, "api_url", ""));
-    let model = get_str(disk, "model", "").trim().to_owned();
-    let key = get_str(disk, "api_key", "").to_owned();
-    let key_address = crate::provider::normalize_base(get_str(disk, "api_key_endpoint", &address));
-    let mut profiles = connections(disk)?;
+    let settings = Settings::from(disk.clone());
+    let connection = &settings.connection;
+    let address = crate::provider::normalize_base(connection.api_url.as_deref().unwrap_or(""));
+    let model = connection.model.as_deref().unwrap_or("").trim().to_owned();
+    let key = connection.api_key.as_deref().unwrap_or("");
+    let key_address =
+        crate::provider::normalize_base(connection.api_key_endpoint.as_deref().unwrap_or(&address));
+    let mut profiles = connections(&settings)?;
     let mut current = None;
     let mut credential = None;
     if !address.is_empty() {
@@ -459,24 +563,16 @@ fn migrate_connection(
     // Keep the only durable copy of the key in place until the keychain accepts
     // it. A later load can retry without having to recover from a backup.
     if let Some(account) = credential {
-        if !store(path, &account, &key) {
+        if !store(path, &account, key) {
             return Ok(());
         }
     }
-    let backup = path.with_extension("json.v1.bak");
     let mut previous =
         read_object(path)?.context("legacy settings disappeared during migration")?;
     // The keychain already holds the credential, so the backup only needs
     // the other legacy settings.
     previous.remove("api_key");
-    if !backup.try_exists()? {
-        atomic_write(&backup, &serde_json::to_vec_pretty(&previous)?)?;
-    }
-    anyhow::ensure!(
-        read_object(&backup)?.as_ref() == Some(&previous),
-        "could not verify the config backup at {}",
-        backup.display(),
-    );
+    backup_config(path, 1, &previous)?;
     for key in LEGACY_CONNECTION {
         disk.remove(key);
     }
@@ -488,21 +584,25 @@ fn migrate_connection(
     write_config(path, disk)
 }
 
-pub fn connections(cfg: &Map<String, Value>) -> Result<Vec<Connection>> {
-    cfg.get(CONNECTIONS).map_or_else(
-        || Ok(Vec::new()),
-        |value| serde_json::from_value(value.clone()).context("invalid saved connections"),
-    )
+pub fn connections(cfg: &Settings) -> Result<Vec<Connection>> {
+    anyhow::ensure!(
+        cfg.extra(CONNECTIONS).is_none(),
+        "invalid saved connections"
+    );
+    Ok(cfg.connection.connections.clone().unwrap_or_default())
 }
 
-pub fn active_connection(cfg: &Map<String, Value>) -> Result<Option<Connection>> {
-    let Some(id) = cfg.get(ACTIVE_CONNECTION) else {
+pub fn active_connection(cfg: &Settings) -> Result<Option<Connection>> {
+    anyhow::ensure!(
+        cfg.extra(ACTIVE_CONNECTION).is_none(),
+        "invalid active connection"
+    );
+    let Some(id) = &cfg.connection.active_connection else {
         return Ok(None);
     };
-    let id = id.as_str().context("invalid active connection")?;
     connections(cfg)?
         .into_iter()
-        .find(|profile| profile.id == id)
+        .find(|profile| profile.id == *id)
         .context("active connection is missing")
         .map(Some)
 }
@@ -516,35 +616,35 @@ pub fn connection_id(name: &str, address: &str, model: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
-pub fn connection_key_warning(cfg: &Map<String, Value>) -> Option<&str> {
-    cfg.get(KEY_WARNING).and_then(Value::as_str)
+pub fn connection_key_warning(cfg: &Settings) -> Option<&str> {
+    cfg.connection.connection_key_warning.as_deref()
 }
 
 fn apply_connection(
     path: &Path,
-    cfg: &mut Map<String, Value>,
+    cfg: &mut Settings,
     get: impl Fn(&Path, &str) -> Result<Option<String>>,
     session_only: impl Fn(&Path, &str) -> bool,
 ) -> Result<()> {
     let Some(profile) = active_connection(cfg)? else {
         return Ok(());
     };
-    cfg.insert("api_url".into(), profile.address.into());
-    cfg.insert("model".into(), profile.model.into());
+    cfg.connection.api_url = Some(profile.address);
+    cfg.connection.model = Some(profile.model);
     cfg.remove("api_key");
     cfg.remove(KEY_WARNING);
     if profile.has_key && translator(cfg)? == Translator::Endpoint {
         match get(path, &profile.id) {
             Ok(Some(key)) => {
-                cfg.insert("api_key".into(), key.into());
+                cfg.connection.api_key = Some(key);
                 if session_only(path, &profile.id) {
-                    cfg.insert(KEY_WARNING.into(), keychain::SESSION_ONLY.into());
+                    cfg.connection.connection_key_warning = Some(keychain::SESSION_ONLY.into());
                 }
             }
             Ok(None) | Err(_) => {
                 let warning = "The API key could not be read from the OS keychain. Re-enter it in Translator.";
                 eprintln!("{warning}");
-                cfg.insert(KEY_WARNING.into(), warning.into());
+                cfg.connection.connection_key_warning = Some(warning.into());
             }
         }
     }
@@ -569,7 +669,7 @@ fn save_connection_on_disk(
     key: &str,
     store: impl FnOnce(&str, &str) -> bool,
 ) -> Result<()> {
-    let mut profiles = connections(disk)?;
+    let mut profiles = connections(&Settings::from(disk.clone()))?;
     let id = profile.id.clone();
     if let Some(index) = profiles.iter().position(|saved| saved.id == id) {
         // An empty field keeps an existing key on a retest of this profile.
@@ -601,9 +701,39 @@ pub(crate) fn saved_connection_key(id: &str) -> Result<Option<String>> {
     keychain::get(&config_path(), id)
 }
 
+/// Use the effective config's credential for its endpoint, or recover the key for
+/// a saved connection when the caller has only its settings.
+pub(crate) fn endpoint_key(cfg: &Settings) -> Result<String> {
+    let base = crate::provider::normalize_base(cfg.connection.api_url.as_deref().unwrap_or(""));
+    if let Some(key) = cfg
+        .connection
+        .api_key
+        .as_deref()
+        .filter(|key| !key.trim().is_empty())
+    {
+        return Ok(key.to_owned());
+    }
+    if let Some(connection) = active_connection(cfg)?.filter(|connection| {
+        connection.has_key && crate::provider::normalize_base(&connection.address) == base
+    }) {
+        return connection_key(&connection);
+    }
+    Ok(String::new())
+}
+
+pub(crate) fn connection_key(connection: &Connection) -> Result<String> {
+    if !connection.has_key {
+        return Ok(String::new());
+    }
+    let message = "The API key could not be read from the OS keychain. Re-enter it in Translator.";
+    saved_connection_key(&connection.id)
+        .map_err(|_| anyhow::anyhow!(message))?
+        .context(message)
+}
+
 fn select_connection_on_disk(disk: &mut Map<String, Value>, id: &str) -> Result<()> {
     disk.insert(ACTIVE_CONNECTION.into(), id.into());
-    active_connection(disk)?;
+    active_connection(&Settings::from(disk.clone()))?;
     disk.insert(TRANSLATOR_KEY.into(), Translator::Endpoint.setting());
     Ok(())
 }
@@ -623,7 +753,7 @@ fn update_connections_at(
         write_config(path, &disk)?;
         disk
     };
-    let mut cfg = effective_config(path, disk, get, session_only)?;
+    let mut cfg = Map::from(effective_config(path, disk, get, session_only)?);
     cfg.retain(|key, _| {
         [
             CONNECTIONS,
@@ -637,6 +767,29 @@ fn update_connections_at(
         .contains(&key.as_str())
     });
     Ok(cfg)
+}
+
+/// The settings key that lists accepted model licences.
+pub const ACCEPTED_LICENCES_KEY: &str = "accepted_licences";
+
+/// Whether the user accepted `licence` (with its current terms and link),
+/// or it needs no acceptance.
+pub fn licence_accepted(cfg: &Settings, licence: &crate::runtime::Licence) -> bool {
+    licence.accepted_in(
+        cfg.connection
+            .accepted_licences
+            .as_deref()
+            .unwrap_or_default(),
+    )
+}
+
+/// The accepted-licence list with `licence` accepted today, ready to save
+/// under [`ACCEPTED_LICENCES_KEY`].
+pub fn with_accepted_licence(cfg: &Settings, licence: &crate::runtime::Licence) -> Value {
+    let mut accepted = cfg.connection.accepted_licences.clone().unwrap_or_default();
+    accepted.retain(|record| record.licence != licence.id);
+    accepted.push(licence.acceptance(&chrono::Local::now().format("%Y-%m-%d").to_string()));
+    serde_json::to_value(accepted).expect("licence records serialize")
 }
 
 /// Save the caller's explicit settings, preserving every other key on disk.
@@ -661,6 +814,36 @@ fn save_config_at(path: &Path, changes: &Map<String, Value>) -> Result<()> {
     }
     disk.extend(changes.clone());
     write_config(path, &disk)
+}
+
+pub(crate) fn update_game(key: &str, edit: impl FnOnce(&mut GameSettings)) -> Result<GameSettings> {
+    ensure_dirs()?;
+    update_game_at(&config_path(), key, edit)
+}
+
+fn update_game_at(
+    path: &Path,
+    key: &str,
+    edit: impl FnOnce(&mut GameSettings),
+) -> Result<GameSettings> {
+    let _lock = lock_file(&path.with_extension("json.lock"))?;
+    let mut disk = read_config(path)?;
+    migrate_connection(path, &mut disk, keychain::set)?;
+    let games = disk
+        .entry("games")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .context("invalid saved games")?;
+    let mut game = games
+        .get(key)
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context("invalid saved game settings")?
+        .unwrap_or_default();
+    edit(&mut game);
+    games.insert(key.into(), serde_json::to_value(&game)?);
+    write_config(path, &disk)?;
+    Ok(game)
 }
 
 pub(crate) fn lock_file(path: &Path) -> Result<fs::File> {
@@ -704,39 +887,166 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("could not create {}", tmp.display())),
         }
     };
-    file.write_all(bytes)
-        .with_context(|| format!("could not write {}", tmp.display()))?;
-    file.sync_all()
-        .with_context(|| format!("could not sync {}", tmp.display()))?;
+    let staged = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(&tmp, path).with_context(|| {
-        format!(
-            "could not replace {} with {}",
-            path.display(),
-            tmp.display()
-        )
-    })
-}
-
-pub fn get_str<'a>(cfg: &'a Map<String, Value>, key: &str, def: &'a str) -> &'a str {
-    cfg.get(key).and_then(|v| v.as_str()).unwrap_or(def)
-}
-
-pub fn get_i64(cfg: &Map<String, Value>, key: &str, def: i64) -> i64 {
-    cfg.get(key).and_then(|v| v.as_i64()).unwrap_or(def)
-}
-
-pub fn get_f64(cfg: &Map<String, Value>, key: &str, def: f64) -> f64 {
-    cfg.get(key).and_then(|v| v.as_f64()).unwrap_or(def)
-}
-
-pub fn get_bool(cfg: &Map<String, Value>, key: &str, def: bool) -> bool {
-    cfg.get(key).and_then(|v| v.as_bool()).unwrap_or(def)
+    let result = staged
+        .with_context(|| format!("could not stage {}", tmp.display()))
+        .and_then(|()| {
+            let mut attempt = fs::rename(&tmp, path);
+            for millis in [10, 20] {
+                if !attempt
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(millis));
+                attempt = fs::rename(&tmp, path);
+            }
+            attempt.with_context(|| {
+                format!(
+                    "could not replace {} with {}",
+                    path.display(),
+                    tmp.display()
+                )
+            })
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_game_maps_migrate_every_combination_and_round_trip() {
+        let dir = crate::platform::tests::TestDir::new();
+        let path = dir.0.join("config.json");
+        let mut old = serde_json::json!({
+            "config_version": 4,
+            "copy_mode_games": {},
+            "draw_time_games": {},
+            "auto_fix_games": {},
+            "translation_mode": "draw_time",
+            "working_copy": "full",
+            "copy_mode_default": true,
+            "target_language": "English",
+            "future": {"nested": ["preserve", 123456789012345678901234567890u128]}
+        });
+        let mut expected = std::collections::BTreeMap::new();
+        for copy in [None, Some(false), Some(true)] {
+            for draw in [None, Some(false), Some(true)] {
+                for auto_fix in [None, Some(false), Some(true)] {
+                    let key = format!("{:064x}", expected.len());
+                    for (field, value) in OLD_GAME_KEYS.into_iter().zip([copy, draw, auto_fix]) {
+                        if let Some(value) = value {
+                            old[field][&key] = Value::Bool(value);
+                        }
+                    }
+                    let mode = match (copy, draw) {
+                        (Some(true), _) => Some(GameMode::GameCopy),
+                        (_, Some(true)) => Some(GameMode::ScreenOnly),
+                        (Some(false), _) => Some(GameMode::LoadTime),
+                        _ => None,
+                    };
+                    expected.insert(key, (mode, auto_fix));
+                }
+            }
+        }
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let cfg = load_config_at(&path).unwrap();
+        for (key, &(mode, auto_fix)) in &expected {
+            assert_eq!(
+                cfg.game(key).map(|g| (g.mode, g.auto_fix)),
+                (mode.is_some() || auto_fix.is_some()).then_some((mode, auto_fix)),
+                "{key}",
+            );
+        }
+        assert_eq!(
+            GameMode::explicit(&cfg).unwrap(),
+            Some(GameMode::ScreenOnly)
+        );
+        assert_eq!(cfg.playing.working_copy.as_deref(), Some("full"));
+        assert_eq!(cfg.extra("future"), Some(&old["future"]));
+        assert_eq!(read_object(&path).unwrap().as_ref(), old.as_object());
+
+        let changes = Map::from_iter([("gamescope".into(), false.into())]);
+        save_config_at(&path, &changes).unwrap();
+        let saved = read_object(&path).unwrap().unwrap();
+        assert!(OLD_GAME_KEYS.iter().all(|key| !saved.contains_key(*key)));
+        assert_eq!(saved["config_version"], 4);
+        assert_eq!(saved["translation_mode"], old["translation_mode"]);
+        assert_eq!(saved["working_copy"], old["working_copy"]);
+        assert_eq!(saved["future"], old["future"]);
+        assert!(!saved.contains_key("launch_width"));
+        assert_eq!(
+            read_object(&path.with_extension("json.v4.bak"))
+                .unwrap()
+                .as_ref(),
+            old.as_object(),
+        );
+        let round_trip: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(round_trip, cfg);
+        let mut cfg = cfg;
+        cfg.playing.gamescope = Some(false);
+        assert_eq!(load_config_at(&path).unwrap(), cfg);
+    }
+
+    #[test]
+    fn a_game_edit_merges_with_the_latest_disk_record() {
+        let dir = crate::platform::tests::TestDir::new();
+        let path = dir.0.join("config.json");
+        let old = serde_json::json!({
+            "config_version": 4,
+            "games": {"a": {"future_game_key": []}},
+            "auto_fix_games": {"a": true},
+            "copy_mode_games": {"b": true},
+            "future": {"intact": true}
+        });
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        update_game_at(&path, "a", |game| game.mode = Some(GameMode::ScreenOnly)).unwrap();
+        update_game_at(&path, "b", |game| game.auto_fix = Some(false)).unwrap();
+        let cfg = load_config_at(&path).unwrap();
+        let a = cfg.game("a").unwrap();
+        let b = cfg.game("b").unwrap();
+        assert_eq!(
+            (a.mode, a.auto_fix),
+            (Some(GameMode::ScreenOnly), Some(true))
+        );
+        assert_eq!(
+            (b.mode, b.auto_fix),
+            (Some(GameMode::GameCopy), Some(false))
+        );
+        assert_eq!(
+            cfg.extra("future"),
+            Some(&serde_json::json!({"intact":true}))
+        );
+        let disk = read_object(&path).unwrap().unwrap();
+        assert_eq!(disk["games"]["a"]["future_game_key"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn an_older_game_map_keeps_a_backup_with_its_source_version() {
+        for version in 1..CONFIG_VERSION {
+            let dir = crate::platform::tests::TestDir::new();
+            let path = dir.0.join("config.json");
+            let old = serde_json::json!({
+                "config_version": version,
+                "auto_fix_games": {"fixture": false},
+            });
+            fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            let cfg = load_config_at(&path).unwrap();
+            assert_eq!(cfg.game("fixture").unwrap().mode, None);
+            assert_eq!(cfg.game("fixture").unwrap().auto_fix, Some(false));
+            save_config_at(&path, &Map::from_iter([("gamescope".into(), true.into())])).unwrap();
+            let backup = path.with_extension(format!("json.v{version}.bak"));
+            assert_eq!(read_object(&backup).unwrap().as_ref(), old.as_object());
+        }
+    }
 
     #[test]
     fn a_settings_file_with_a_byte_order_mark_is_read() {
@@ -785,10 +1095,13 @@ mod tests {
         };
         let effective = load();
         assert_eq!(translator(&effective).unwrap(), Translator::Endpoint);
-        assert_eq!(effective["api_url"], "http://127.0.0.1:11434");
-        assert_eq!(effective["api_key"], "synthetic-key");
-        assert_eq!(effective["model"], "synthetic-model");
-        assert_eq!(effective["future_key"], true);
+        assert_eq!(
+            effective.value("api_url").unwrap(),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(effective.value("api_key").unwrap(), "synthetic-key");
+        assert_eq!(effective.value("model").unwrap(), "synthetic-model");
+        assert_eq!(effective.value("future_key").unwrap(), true);
         let disk = read_object(&path).unwrap().unwrap();
         assert_eq!(disk["config_version"], CONFIG_VERSION);
         for key in LEGACY_CONNECTION {
@@ -812,7 +1125,7 @@ mod tests {
         assert_eq!(translator(&effective).unwrap(), managed);
         assert!(!effective.contains_key("api_key"));
         save_config_at(&path, &patch(Translator::Endpoint)).unwrap();
-        assert_eq!(load()["api_key"], "synthetic-key");
+        assert_eq!(load().value("api_key").unwrap(), "synthetic-key");
 
         fs::write(&path, r#"{"managed_model":"old-model"}"#).unwrap();
         assert_eq!(
@@ -850,8 +1163,8 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read(&path).unwrap(), legacy);
         assert!(!backup.exists());
-        assert_eq!(cfg["api_key"], "legacy-fixture-key");
-        assert_eq!(cfg["model"], "fixture-model");
+        assert_eq!(cfg.value("api_key").unwrap(), "legacy-fixture-key");
+        assert_eq!(cfg.value("model").unwrap(), "fixture-model");
         assert_eq!(connection_key_warning(&cfg), Some("No system keychain is available, so the API key stays in config.json as before. It moves to the keychain once one is available"));
 
         let stored = std::cell::RefCell::new(None);
@@ -871,7 +1184,7 @@ mod tests {
             |_, _| false,
         )
         .unwrap();
-        assert_eq!(cfg["api_key"], "legacy-fixture-key");
+        assert_eq!(cfg.value("api_key").unwrap(), "legacy-fixture-key");
         assert!(connection_key_warning(&cfg).is_none());
         assert_eq!(
             read_object(&path).unwrap().unwrap()["config_version"],
@@ -918,7 +1231,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg["api_key"], "new-fixture-key");
-        assert_eq!(connection_key_warning(&cfg), Some(keychain::SESSION_ONLY));
+        assert_eq!(
+            connection_key_warning(&cfg.clone().into()),
+            Some(keychain::SESSION_ONLY)
+        );
         assert!(!fs::read_to_string(&path)
             .unwrap()
             .contains("new-fixture-key"));
@@ -933,8 +1249,8 @@ mod tests {
 
     #[test]
     fn defaults_have_the_shared_keys() {
-        let d = defaults();
-        assert_eq!(d["batch_strings"], DEFAULT_BATCH_STRINGS);
+        let d = default_values();
+        assert_eq!(d["batch_strings"], 40);
         assert_eq!(d["source_language"], "auto");
         assert!(d["max_tokens"].is_null());
         // The shipped model default is the measured fast alias, and it is only a
@@ -951,7 +1267,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("rpgmrt-no-config-{}.json", std::process::id()));
         let cfg = load_config_at(&path).unwrap();
-        for k in defaults().keys() {
+        for k in default_values().keys() {
             assert!(cfg.contains_key(k), "missing key after load: {k}");
         }
     }
@@ -970,9 +1286,9 @@ mod tests {
                                "proton":"Test build","gamescope":false,"config_version":CONFIG_VERSION}),
         );
         let current = load_config_at(&path).unwrap();
-        assert_eq!(current["source_language"], "auto");
-        assert_eq!(current["launch_width"], 1280);
-        assert_eq!(current["proton"], "Test build");
+        assert_eq!(current.value("source_language").unwrap(), "auto");
+        assert_eq!(current.value("launch_width").unwrap(), 1280);
+        assert_eq!(current.value("proton").unwrap(), "Test build");
         assert!(!current.contains_key("config_version"));
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -993,7 +1309,7 @@ mod tests {
             translator(&loaded).unwrap(),
             Translator::Managed("index-translate-2b")
         );
-        assert_eq!(loaded["launch_width"], 1280);
+        assert_eq!(loaded.value("launch_width").unwrap(), 1280);
         // Saving other settings neither migrates the key nor fails on it.
         let changes = serde_json::json!({"gamescope": false});
         save_config_at(&path, changes.as_object().unwrap()).unwrap();
@@ -1014,12 +1330,12 @@ mod tests {
 
     #[test]
     fn a_switch_copies_only_the_translator_selection() {
-        let mut running = Map::from_iter([
+        let mut running = Settings::from_iter([
             (TRANSLATOR_KEY.into(), Translator::Managed("a").setting()),
             ("source_language".into(), "Japanese".into()),
             ("api_url".into(), "http://old/v1".into()),
         ]);
-        let chosen = Map::from_iter([
+        let chosen = Settings::from_iter([
             (TRANSLATOR_KEY.into(), Translator::Endpoint.setting()),
             (ACTIVE_CONNECTION.into(), "b".into()),
             ("model".into(), "large".into()),
@@ -1028,9 +1344,9 @@ mod tests {
         assert_ne!(translator_identity(&running), translator_identity(&chosen));
         apply_translator_selection(&mut running, &chosen);
         assert_eq!(translator(&running).unwrap(), Translator::Endpoint);
-        assert_eq!(running["model"], "large");
+        assert_eq!(running.value("model").unwrap(), "large");
         assert!(!running.contains_key("api_url"));
-        assert_eq!(running["source_language"], "Japanese");
+        assert_eq!(running.value("source_language").unwrap(), "Japanese");
         assert_eq!(translator_identity(&running), translator_identity(&chosen));
     }
 
@@ -1041,11 +1357,23 @@ mod tests {
         let path = dir.join("config.json");
         for version in [1, 2] {
             fs::write(&path, format!(r#"{{"config_version":{version}}}"#)).unwrap();
-            assert_eq!(load_config_at(&path).unwrap()["text_fit_min_font_size"], 8);
+            assert_eq!(
+                load_config_at(&path)
+                    .unwrap()
+                    .value("text_fit_min_font_size")
+                    .unwrap(),
+                8
+            );
             let selected =
                 serde_json::json!({"text_fit_min_font_size": 12, "config_version": version});
             fs::write(&path, selected.to_string()).unwrap();
-            assert_eq!(load_config_at(&path).unwrap()["text_fit_min_font_size"], 12);
+            assert_eq!(
+                load_config_at(&path)
+                    .unwrap()
+                    .value("text_fit_min_font_size")
+                    .unwrap(),
+                12
+            );
             let changes = serde_json::json!({"gamescope": false});
             save_config_at(&path, changes.as_object().unwrap()).unwrap();
             let saved = read_object(&path).unwrap().unwrap();
@@ -1110,8 +1438,11 @@ mod tests {
             |_, _| true,
         )
         .unwrap();
-        assert_eq!(deferred["api_url"], new);
-        assert_ne!(get_str(&deferred, "api_key", ""), "fixture-key");
+        assert_eq!(deferred.value("api_url").unwrap(), new);
+        assert_ne!(
+            deferred.connection.api_key.as_deref().unwrap_or(""),
+            "fixture-key"
+        );
         assert_eq!(
             read_object(&path).unwrap().unwrap()["api_key"],
             "fixture-key"
@@ -1130,7 +1461,7 @@ mod tests {
             |_, _| true,
         )
         .unwrap();
-        assert_eq!(effective["api_url"], new);
+        assert_eq!(effective.value("api_url").unwrap(), new);
         assert!(!effective.contains_key("api_key"));
         let profiles = connections(&effective).unwrap();
         assert_eq!(profiles.len(), 2);

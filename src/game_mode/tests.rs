@@ -18,13 +18,13 @@ impl Drop for Scratch {
     }
 }
 
-fn game(root: &Path, engine: &str) -> Game {
+fn game(root: &Path, engine: crate::engine::EngineKind) -> Game {
     std::fs::create_dir_all(root.join("data")).unwrap();
     std::fs::create_dir_all(root.join("js")).unwrap();
     std::fs::write(root.join("js/plugins.js"), "var $plugins =\n[\n];\n").unwrap();
     Game {
         path: root.canonicalize().unwrap(),
-        engine: engine.into(),
+        engine,
         exe: None,
         title: "Example".into(),
         js_base: "js".into(),
@@ -32,60 +32,57 @@ fn game(root: &Path, engine: &str) -> Game {
     }
 }
 
-fn cfg(value: Value) -> Map<String, Value> {
-    value.as_object().unwrap().clone()
+fn cfg(value: Value) -> Settings {
+    serde_json::from_value(value).unwrap()
 }
 
 #[test]
 fn a_new_game_is_translated_as_it_loads_in_a_thin_copy() {
     let dir = Scratch::new("defaults");
-    let game = game(&dir.0.join("Game"), "MZ");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
     let defaults = config::defaults();
     assert!(!default_copy(&defaults));
     assert!(!defaults.contains_key("translation_mode"));
     assert!(!defaults.contains_key("working_copy"));
-    assert_eq!(mode(&defaults, &game), TranslationMode::LoadTime);
+    assert_eq!(mode(&defaults, &game), GameMode::LoadTime);
     assert_eq!(layout(&defaults, &game), Layout::Thin);
 }
 
 #[test]
 fn the_settings_default_puts_new_games_in_a_full_game_copy() {
     let dir = Scratch::new("default-on");
-    let game = game(&dir.0.join("Game"), "MV");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mv);
     let settings = cfg(json!({ DEFAULT_KEY: true }));
-    assert_eq!(mode(&settings, &game), TranslationMode::Copy);
+    assert_eq!(mode(&settings, &game), GameMode::GameCopy);
     assert_eq!(layout(&settings, &game), Layout::Full);
 }
 
 #[test]
 fn a_game_keeps_its_own_choice_whatever_the_default() {
     let dir = Scratch::new("per-game");
-    let game = game(&dir.0.join("Game"), "MZ");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
     let mut settings = cfg(json!({ DEFAULT_KEY: false }));
-    let games = record(&settings, &game.path, true).unwrap();
-    settings.insert(GAMES_KEY.into(), games);
-    assert_eq!(recorded(&settings, &game.path), Some(true));
-    assert_eq!(mode(&settings, &game), TranslationMode::Copy);
+    record_fixture(&mut settings, &game.path, copy_choice(true));
+    assert_eq!(recorded(&settings, &game.path), Some(GameMode::GameCopy));
+    assert_eq!(mode(&settings, &game), GameMode::GameCopy);
     // Changing the default never switches a game that has a choice.
     settings.insert(DEFAULT_KEY.into(), true.into());
-    let games = record(&settings, &game.path, false).unwrap();
-    settings.insert(GAMES_KEY.into(), games);
-    assert_eq!(mode(&settings, &game), TranslationMode::LoadTime);
+    record_fixture(&mut settings, &game.path, copy_choice(false));
+    assert_eq!(mode(&settings, &game), GameMode::LoadTime);
     assert_eq!(layout(&settings, &game), Layout::Thin);
     // Set by hand, translation_mode and working_copy win.
     settings.insert("translation_mode".into(), "copy".into());
     settings.insert("working_copy".into(), "thin".into());
-    assert_eq!(mode(&settings, &game), TranslationMode::Copy);
+    assert_eq!(mode(&settings, &game), GameMode::GameCopy);
     assert_eq!(layout(&settings, &game), Layout::Thin);
 }
 
 #[test]
 fn other_engines_are_always_in_a_game_copy() {
     let dir = Scratch::new("engine");
-    let game = game(&dir.0.join("Game"), "VXAce");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::VxAce);
     let mut settings = config::defaults();
-    let games = record(&settings, &game.path, false).unwrap();
-    settings.insert(GAMES_KEY.into(), games);
+    record_fixture(&mut settings, &game.path, copy_choice(false));
     assert!(wants_copy(&settings, &game));
     assert_eq!(layout(&settings, &game), Layout::Full);
 }
@@ -93,25 +90,25 @@ fn other_engines_are_always_in_a_game_copy() {
 #[test]
 fn a_game_without_a_plugin_list_is_written_into_a_game_copy() {
     let dir = Scratch::new("no-plugins");
-    let game = game(&dir.0.join("Game"), "MZ");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
     std::fs::remove_file(game.path.join("js/plugins.js")).unwrap();
-    assert_eq!(mode(&config::defaults(), &game), TranslationMode::Copy);
+    assert_eq!(mode(&config::defaults(), &game), GameMode::GameCopy);
 }
 
 #[test]
 fn apply_writes_the_games_mode_into_its_settings() {
     let dir = Scratch::new("apply");
-    let game = game(&dir.0.join("Game"), "MZ");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
     let mut settings = config::defaults();
     apply(&mut settings, &game);
-    assert_eq!(settings["translation_mode"], "load_time");
-    assert_eq!(settings["working_copy"], "thin");
+    assert_eq!(settings.value("translation_mode").unwrap(), "load_time");
+    assert_eq!(settings.value("working_copy").unwrap(), "thin");
 }
 
 #[test]
 fn changes_outside_rpgmrt_are_told_from_what_inject_wrote_and_backed_up() {
     let dir = Scratch::new("outside");
-    let game = game(&dir.0.join("Game"), "MZ");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
     let copy = dir.0.join("copy");
     std::fs::create_dir_all(copy.join("data")).unwrap();
     for (name, original, ours) in [
@@ -145,7 +142,7 @@ fn changes_outside_rpgmrt_are_told_from_what_inject_wrote_and_backed_up() {
     assert!(changes.unrecorded.is_empty());
 
     let backup = back_up(&copy, &changes.outside).unwrap().unwrap();
-    assert!(backup.starts_with(copy.join(BACKUP_DIR)));
+    assert!(backup.starts_with(crate::game_store::copy_path(copy.as_ref(), BACKUP_DIR)));
     assert!(backup
         .file_name()
         .unwrap()
@@ -162,33 +159,40 @@ fn changes_outside_rpgmrt_are_told_from_what_inject_wrote_and_backed_up() {
     assert_eq!(back_up(&copy, &[]).unwrap(), None);
 
     forget_written(&copy).unwrap();
-    assert!(!copy.join(WRITTEN).exists());
+    assert!(!crate::game_store::copy_path(copy.as_ref(), WRITTEN).exists());
     forget_written(&copy).unwrap();
 }
 
 #[test]
 fn a_game_can_be_translated_on_screen_only() {
     let dir = Scratch::new("draw-time");
-    let game = game(&dir.0.join("Game"), "MZ");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
     let mut settings = config::defaults();
-    settings.extend(record_mode_named(&settings, &game.path, "draw_time").unwrap());
-    assert!(recorded_draw_time(&settings, &game.path));
-    assert_eq!(recorded(&settings, &game.path), Some(false));
-    assert_eq!(mode(&settings, &game), TranslationMode::DrawTime);
+    record_fixture(
+        &mut settings,
+        &game.path,
+        GameMode::parse("draw_time").unwrap(),
+    );
+    assert_eq!(recorded(&settings, &game.path), Some(GameMode::ScreenOnly));
+    assert_eq!(mode(&settings, &game), GameMode::ScreenOnly);
     assert_eq!(layout(&settings, &game), Layout::Thin);
     let mut job = settings.clone();
     apply(&mut job, &game);
-    assert_eq!(job["translation_mode"], "draw_time");
-    assert_eq!(job["working_copy"], "thin");
+    assert_eq!(job.value("translation_mode").unwrap(), "draw_time");
+    assert_eq!(job.value("working_copy").unwrap(), "thin");
     // Set by hand, translation_mode wins.
     let mut by_hand = settings.clone();
     by_hand.insert("translation_mode".into(), "load_time".into());
-    assert_eq!(mode(&by_hand, &game), TranslationMode::LoadTime);
+    assert_eq!(mode(&by_hand, &game), GameMode::LoadTime);
     // Choosing a game copy, then load-time, clears the on-screen choice.
-    settings.extend(record_mode_named(&settings, &game.path, "copy").unwrap());
-    assert!(!recorded_draw_time(&settings, &game.path));
-    assert_eq!(mode(&settings, &game), TranslationMode::Copy);
-    settings.extend(record_mode_named(&settings, &game.path, "load_time").unwrap());
-    assert_eq!(mode(&settings, &game), TranslationMode::LoadTime);
-    assert!(record_mode_named(&settings, &game.path, "thin").is_err());
+    record_fixture(&mut settings, &game.path, GameMode::parse("copy").unwrap());
+    assert_ne!(recorded(&settings, &game.path), Some(GameMode::ScreenOnly));
+    assert_eq!(mode(&settings, &game), GameMode::GameCopy);
+    record_fixture(
+        &mut settings,
+        &game.path,
+        GameMode::parse("load_time").unwrap(),
+    );
+    assert_eq!(mode(&settings, &game), GameMode::LoadTime);
+    assert!(GameMode::parse("thin").is_err());
 }

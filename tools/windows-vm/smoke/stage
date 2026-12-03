@@ -41,8 +41,8 @@ fetch() { # url dest sha256
     echo "$3  $2" | sha256sum -c --quiet || die "checksum mismatch: $2"
 }
 # Self Host files exactly as RPGMrt pins them (src/runtime/release.rs, catalogue/models.json).
-fetch https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/a0c709d9fac510f2c807aa3af52872340dc37a4a/Hy-MT2-1.8B-Q4_K_M.gguf \
-    "$stage/models/Hy-MT2-1.8B-Q4_K_M.gguf" dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699
+fetch https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf \
+    "$stage/models/Hy-MT3-1.8B-Q4_K_M.gguf" bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942
 fetch https://github.com/ggml-org/llama.cpp/releases/download/b12627/llama-b12627-bin-win-cpu-x64.zip \
     "$stage/runtime/llama-b12627-bin-win-cpu-x64.zip" 323bad725d5bb5317af225974372456f91b92201f0d860cf16b73fa858f23972
 fetch https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5/Microsoft.VC.14.44.17.14.CRT.Redist.X64.base.vsix \

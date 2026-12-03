@@ -41,6 +41,9 @@ if (process.argv.includes("--popups")) {
     console.error = (...args) => errors.push(args);
 }
 global.document = {};
+if (process.argv.includes("--errors")) {
+    document.fonts = {addEventListener(name, fn) { listeners["fonts-" + name] = fn; }};
+}
 global.Scene_Base = class Scene_Base {
     isStarted() { return true; }
 };
@@ -78,6 +81,17 @@ class CustomMenu extends Scene_Base {
     chooseActor() { assert.fail("the menu walk must not choose an actor"); }
 }
 global.Scene_Menu = CustomMenu;
+if (process.env.SYNTHETIC_MENU_OFF) {
+    // The game turns the main menu off in its first map event, or, with
+    // SYNTHETIC_MENU_OFF=late, part-way through the map's first second.
+    global.$gameSystem = {
+        isMenuEnabled() { return process.env.SYNTHETIC_MENU_OFF === "late" && clock < 700; },
+    };
+    Scene_Map.prototype.callMenu = () => assert.fail("the check must not open a disabled menu");
+    global.Scene_Menu = class extends Scene_Base {
+        constructor() { super(); assert.fail("the check must not open a disabled menu"); }
+    };
+}
 global.SceneManager = {
     isCurrentSceneStarted() { return true; },
     _scene: new Scene_Boot(),
@@ -231,6 +245,13 @@ if (process.argv.includes("--errors")) {
     listeners.error({error, filename: "js/plugins/Next.js"});
     listeners.unhandledrejection({reason: error});
     FontManager.throwLoadError("Synthetic");
+    // A family the engine does not wait for is optional; GameFont is not.
+    // A script a plugin adds is optional; one the plugin loader adds is not.
+    listeners.error({target: {tagName: "SCRIPT", src: "js/plugins/extra/optional.js"}});
+    listeners.error({target: {tagName: "SCRIPT", src: "js/plugins/Required.js", _url: "js/plugins/Required.js"}});
+    listeners["fonts-loadingerror"]({fontfaces: [{family: "Optional Title"}, {family: '"GameFont"'}]});
+    // A family MZ's FontManager registered is required too.
+    listeners["fonts-loadingerror"]({fontfaces: [{family: "Synthetic"}]});
     const audio = new XMLHttpRequest();
     audio.open("GET", "audio/bgm/Synthetic.ogg");
     audio.status = 404;
@@ -246,6 +267,9 @@ StorageManager.save();
 assert(StorageManager.saveObject() instanceof Promise);
 if (process.env.RPGMRT_BOOT_CHECK === "1") {
     assert.equal(saved, 0, "boot check must leave existing saves alone");
+    if (process.env.SYNTHETIC_EARLY_ERROR) {
+        listeners.error({error: new TypeError("early"), filename: "js/plugins/Next.js"});
+    }
     for (let n = 0; n < 60 && tick; n++) {
         clock += 100;
         tick();

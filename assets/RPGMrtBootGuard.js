@@ -1,4 +1,4 @@
-// RPGMrt boot guard v5. Installed first in the MV/MZ plugin list.
+// RPGMrt boot guard v6. Installed first in the MV/MZ plugin list.
 // Bitmap.prototype.drawText is shared by every RPGMrt script and replaced
 // here, before the game's plugins load (see rpgmrtDrawTextHooks).
 (function () {
@@ -275,7 +275,13 @@
         window.addEventListener("error", function (event) {
             var target = event.target;
             if (target && target !== window && (target.src || target.href)) {
-                record("resource", "Browser resource failed to load", target.src || target.href);
+                // The engine's plugin loader marks its scripts with _url and
+                // reports their failure itself. Another script a plugin adds
+                // is optional to the game: code that needed it fails visibly.
+                var optional = target.tagName === "SCRIPT" && !target._url;
+                record(optional ? "resource-optional" : "resource",
+                    optional ? "Optional script failed to load" : "Browser resource failed to load",
+                    target.src || target.href);
             } else {
                 errorKind(event.error, "Uncaught script error", event.filename);
             }
@@ -424,7 +430,15 @@
             document.fonts.addEventListener("loadingerror", function (event) {
                 for (var i = 0; i < event.fontfaces.length; i++) {
                     var family = event.fontfaces[i].family;
-                    record("resource", "Font failed to load", fontUrls[family] || family);
+                    var name = String(family).replace(/^["']|["']$/g, "");
+                    // MV waits only for GameFont and draws any other family
+                    // with a system font; MZ reports its fonts through
+                    // FontManager. Another family's failure is not an error.
+                    var required = name === "GameFont" || (typeof FontManager !== "undefined" &&
+                        FontManager._urls && Object.prototype.hasOwnProperty.call(FontManager._urls, name));
+                    record(required ? "resource" : "font",
+                        required ? "Font failed to load" : "Optional font failed to load",
+                        fontUrls[family] || fontUrls[name] || family);
                 }
             });
         }
@@ -537,6 +551,7 @@
             var mapClass;
             var menuClass;
             var waitUntil;
+            var mapSince;
             var commands = [];
 
             function ready() {
@@ -582,6 +597,17 @@
                     }
                     if (typeof Scene_Map === "undefined" || !(scene instanceof Scene_Map) ||
                         typeof scene.callMenu !== "function") return;
+                    // Let the map run its first event commands, which may
+                    // turn the main menu off before a player could open it.
+                    if (mapSince === undefined) mapSince = Date.now();
+                    if (Date.now() < mapSince + 1000) return;
+                    if (typeof $gameSystem !== "undefined" && $gameSystem &&
+                        typeof $gameSystem.isMenuEnabled === "function" && !$gameSystem.isMenuEnabled()) {
+                        // A player cannot open it either: the scene check ends here.
+                        record("menu-off", "The game has the main menu turned off");
+                        clearInterval(timer);
+                        return;
+                    }
                     // The map has finished starting. A pending intro message
                     // can keep canMove false indefinitely in a headless check.
                     record("menu-check", "Opening the main menu");

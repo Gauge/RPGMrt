@@ -1,13 +1,14 @@
 //! MV/MZ data traversal and display rules.
 use super::text::{is_translatable, looks_like_code};
 use super::{data, formatspec, layout, plugins_meta, text_codes, variables};
+use crate::config::Settings;
 use crate::detect::Game;
 use crate::extract::{Extraction, ScriptLit, ScriptMode, Seg};
 use crate::jslex;
 use crate::rpgmaker::has_letter;
 use crate::sinks;
 use plugins_meta::{Dispatch, Field, Kind, Plugin};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 pub(super) struct ScanCfg {
     pub translate_plugin_params: bool,
@@ -47,8 +48,7 @@ impl Default for ScanCfg {
 }
 
 impl ScanCfg {
-    pub(super) fn load(game: &Game, cfg: &Map<String, Value>) -> anyhow::Result<Self> {
-        use crate::config::{get_bool, get_str};
+    pub(super) fn load(game: &Game, cfg: &Settings) -> anyhow::Result<Self> {
         let js = layout::js_path(game, "");
         let plugins = load_plugins(game);
         let font_names = game_font_names(game, &plugins);
@@ -61,19 +61,20 @@ impl ScanCfg {
         Ok(Self {
             plugins,
             variables,
-            data_languages: crate::flow::game_source_language(cfg, None, &game.path)?
-                .map(|source| (source, crate::flow::target_language(cfg))),
-            dispatch: Dispatch::load(&js, &game.engine),
+            data_languages: crate::lang::selection::game_source_language(cfg, None, &game.path)?
+                .map(|source| (source, crate::lang::selection::target_language(cfg))),
+            dispatch: Dispatch::load(&js, game.engine.as_str()),
             name_boxes: text_codes::has_name_boxes(game),
             comment_evidence: Default::default(),
             display_headers,
-            translate_plugin_sources: get_bool(cfg, "translate_plugin_sources", false),
-            translate_plugin_params: get_bool(cfg, "translate_plugin_params", true),
-            script_literals: ScriptMode::parse(get_str(
-                cfg,
-                "translate_script_literals",
-                "allowlist",
-            )),
+            translate_plugin_sources: cfg.translation.translate_plugin_sources.unwrap_or(false),
+            translate_plugin_params: cfg.translation.translate_plugin_params.unwrap_or(true),
+            script_literals: ScriptMode::parse(
+                cfg.translation
+                    .translate_script_literals
+                    .as_deref()
+                    .unwrap_or("allowlist"),
+            ),
             font_names,
             sinks,
         })
@@ -168,11 +169,11 @@ pub(super) fn extract_plugin_parameters(
     game: &Game,
     ex: &mut Extraction<'_>,
 ) -> anyhow::Result<()> {
-    if crate::config::get_bool(
-        &crate::config::try_load_config()?,
-        "translate_plugin_params",
-        true,
-    ) {
+    if (crate::config::try_load_config()?)
+        .translation
+        .translate_plugin_params
+        .unwrap_or(true)
+    {
         let plugins = load_plugins(game);
         extract_plugins(
             ex,
@@ -204,7 +205,14 @@ impl crate::engine::ScanCfg for ScanCfg {
         }
         self.prime_fonts(ex);
         if let Ok((value, _)) = data::load_data_file(&layout::data_path(game, file)) {
-            walk_any(ex, &value, &mut Vec::new(), file, &game.engine, self);
+            walk_any(
+                ex,
+                &value,
+                &mut Vec::new(),
+                file,
+                game.engine.as_str(),
+                self,
+            );
         }
     }
 
@@ -274,11 +282,11 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn add_proven(&mut self, relfile: &str, path: &[Seg], value: &str) {
+    pub(crate) fn add_proven(&mut self, relfile: &str, path: &[Seg], value: &str) {
         self.add_proven_when(relfile, path, value, is_translatable);
     }
 
-    fn add_proven_when(
+    pub(crate) fn add_proven_when(
         &mut self,
         relfile: &str,
         path: &[Seg],
@@ -820,7 +828,7 @@ fn add_value(ex: &mut Extraction, relfile: &str, path: &mut Vec<Seg>, value: &Va
     }
 }
 
-fn is_prose_with_quotes(text: &str) -> bool {
+pub(crate) fn is_prose_with_quotes(text: &str) -> bool {
     is_translatable(text)
         || serde_json::from_str::<String>(text).is_ok_and(|quoted| is_translatable(&quoted))
 }
@@ -1814,6 +1822,74 @@ mod tests {
     }
 
     #[test]
+    fn lookup_escape_lines_are_neither_asked_nor_rewritten() {
+        let dir = crate::platform::tests::TestDir::new();
+        let game = Game {
+            path: dir.0.join("source"),
+            engine: crate::engine::EngineKind::Mz,
+            exe: None,
+            title: String::new(),
+            js_base: "js".into(),
+            data_base: "data".into(),
+        };
+        let file = "Map001.json";
+        let copy = dir.0.join("copy");
+        std::fs::create_dir_all(game.path.join("data")).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        let sources = [
+            r"\tr{LOOKUP_ENTRY_1}",
+            r"<tag>\tr{LOOKUP_ENTRY_2}</tag>",
+            "LOOKUP_ENTRY_3",
+            "GAME_OVER",
+            r"Open \tr{LOOKUP_ENTRY_1} now",
+        ];
+        let rows = sources.map(|text| serde_json::json!({"code": 401, "parameters": [text]}));
+        let original = serde_json::json!({"events":[null, {"pages":[{"list":rows}]}]});
+        std::fs::write(game.path.join("data").join(file), original.to_string()).unwrap();
+        let assets = game.assets();
+        let ex = extract(&game, &cfg(), assets.as_ref()).unwrap();
+        assert_eq!(ex.unique, sources[4..]);
+        assert_eq!(
+            crate::codes::mask_codes(sources[4]),
+            ("Open §1§ now".into(), vec![sources[0].into()])
+        );
+
+        let mut cache =
+            crate::cache::TranslationCache::at(dir.0.join("pair.json"), "English", "French")
+                .unwrap();
+        let answers = [
+            r"\tr{ALTERED_ENTRY}",
+            r"<tag>\tr{ALTERED_ENTRY}</tag>",
+            "ALTERED_ENTRY",
+            "Partie terminée",
+            r"Ouvrez \tr{LOOKUP_ENTRY_1} maintenant",
+        ];
+        for (source, answer) in sources.into_iter().zip(answers) {
+            cache.put(source, answer);
+        }
+        let locations: Vec<_> = ex
+            .locations
+            .iter()
+            .map(|(_, path, text)| (path, text.clone()))
+            .collect();
+        let edits = crate::engine::FileEdits {
+            locations: &locations,
+            scripts: &[],
+            name_boxes: &[],
+            names: &Default::default(),
+            escape_scopes: &ex.escape_scopes,
+        };
+        assert_eq!(
+            data::apply_file(&game, &copy, file, edits, &cache, &mut |_| {}).unwrap(),
+            (1, 0, 0)
+        );
+        let (patched, _) = data::load_data_file(&copy.join("data").join(file)).unwrap();
+        let patched = patched["events"][1]["pages"][0]["list"].as_array().unwrap();
+        assert_eq!(&patched[..4], &rows[..4]);
+        assert_eq!(patched[4]["parameters"][0], answers[4]);
+    }
+
+    #[test]
     fn package_identity_is_never_offered_for_translation() {
         let dir = crate::platform::tests::TestDir::new();
         for rel in ["", "www"] {
@@ -2510,7 +2586,7 @@ function lookup(row) { return byName.get(row.Lookup); }
         )
         .unwrap();
         let scfg = ScanCfg {
-            sinks: sinks::Sinks::load(&serde_json::Map::new(), &dir).unwrap(),
+            sinks: sinks::Sinks::load(&Settings::default(), &dir).unwrap(),
             ..cfg()
         };
         let assets = AssetIndex::build(std::path::Path::new("/nonexistent-game"), "");

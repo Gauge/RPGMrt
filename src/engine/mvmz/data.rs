@@ -14,6 +14,9 @@ use std::path::Path;
 
 /// A standard MV/MZ JSON file or a custom MV `var DataXxx = ...;` file.
 pub fn load_data_file(path: &std::path::Path) -> Result<(Value, Option<String>)> {
+    if let Some(value) = crate::engine::foreign_data_json(path) {
+        return Ok((value?, None));
+    }
     let raw = std::fs::read_to_string(path)?;
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     if path.extension().map(|e| e == "json").unwrap_or(false) {
@@ -197,7 +200,7 @@ pub(crate) fn read_parameter_text(value: &Value, path: &[Seg]) -> Option<String>
 
 /// The translation must keep the shape of the field it lands in: an editor
 /// that stored an indented, newline-terminated string should stay that way.
-pub(super) fn keep_layout(original: &str, translated: &str) -> String {
+pub(crate) fn keep_layout(original: &str, translated: &str) -> String {
     let lead: String = original.chars().take_while(|c| c.is_whitespace()).collect();
     let trail: String = original
         .chars()

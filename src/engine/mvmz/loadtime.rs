@@ -13,13 +13,14 @@
 
 use super::{data, layout, loadtime_plugins, plugins, textfit};
 use crate::cache::TranslationCache;
+use crate::config::Settings;
 use crate::detect::Game;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub(crate) const FORMAT_VERSION: u64 = 1;
+pub(crate) use crate::game_store::TRANSLATION_VERSION as FORMAT_VERSION;
 pub(crate) const PLUGIN_NAME: &str = "RPGMrtLoadTime";
 const PLUGIN_FILE: &str = "RPGMrtLoadTime.js";
 /// The same script, installed first in the plugin list: it rewrites the
@@ -31,59 +32,9 @@ pub(crate) const PLUGIN_SOURCE: &str = include_str!("../../../assets/RPGMrtLoadT
 const PLUGIN_DESCRIPTION: &str = "RPGMrt load-time translation";
 /// The plugin's local log in the working copy: operation mismatches and
 /// per-file timing. It holds locations and hashes, never game text.
-pub(crate) const LOG_FILE: &str = "rpgmrt-loadtime.jsonl";
+pub(crate) use crate::game_store::LOG_FILE;
 
-/// `copy` writes translations into the working copy's files; `load_time`
-/// keeps them in the translation file and applies them as data loads;
-/// `draw_time` keeps them in the same file but applies every one only where
-/// text reaches the screen, so the game's memory keeps every original value.
-/// Each game has its own (`game_mode`); `translation_mode` in the settings
-/// overrides it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TranslationMode {
-    Copy,
-    LoadTime,
-    DrawTime,
-}
-
-impl TranslationMode {
-    /// `translation_mode` when it is set by hand or by `--mode`.
-    pub fn explicit(cfg: &Map<String, Value>) -> Result<Option<Self>> {
-        match cfg.get("translation_mode") {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(mode)) => Self::parse(mode).map(Some),
-            Some(other) => bail!(
-                "translation_mode must be \"copy\", \"load_time\" or \"draw_time\", not {other}"
-            ),
-        }
-    }
-
-    pub fn parse(mode: &str) -> Result<Self> {
-        match mode {
-            "copy" => Ok(Self::Copy),
-            "load_time" => Ok(Self::LoadTime),
-            "draw_time" => Ok(Self::DrawTime),
-            other => bail!(
-                "translation_mode must be \"copy\", \"load_time\" or \"draw_time\", not {other:?}"
-            ),
-        }
-    }
-
-    /// The setting's value for this mode.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Copy => "copy",
-            Self::LoadTime => "load_time",
-            Self::DrawTime => "draw_time",
-        }
-    }
-
-    /// Whether the game runs from the translation file with a thin copy
-    /// whose data files stay original (load-time and draw-time).
-    pub fn uses_file(self) -> bool {
-        self != Self::Copy
-    }
-}
+pub use crate::game_mode::GameMode as TranslationMode;
 
 // ---------------------------------------------------------------------------
 // The `was` hash
@@ -594,29 +545,7 @@ fn find_choices(value: &Value, at: &mut Vec<String>, found: &mut dyn FnMut(&[Str
 // The translation file
 // ---------------------------------------------------------------------------
 
-pub(crate) fn file_name(source: &str, target: &str) -> String {
-    let slug = |language: &str| -> String {
-        crate::lang::canonical_lang_key(language)
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() {
-                    ch.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
-    format!("rpgmrt-translation.{}-{}.json", slug(source), slug(target))
-}
-
-/// The folder holding the game's launch executable, in the original game.
-pub(crate) fn translation_dir(game: &Game) -> PathBuf {
-    game.exe
-        .as_deref()
-        .and_then(|exe| game.path.join(exe).parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| game.path.clone())
-}
+pub(crate) use crate::game_store::{file_name, translation_dir};
 
 pub(crate) struct Built {
     pub json: Value,
@@ -737,65 +666,7 @@ pub(crate) struct Written {
     pub bytes: usize,
 }
 
-/// Write `bytes` as `name` in `dir`, atomically, keeping the previous
-/// version as `<name>.bak`. Unchanged content is left alone.
-pub(crate) fn write_with_backup(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let path = dir.join(name);
-    match std::fs::read(&path) {
-        Ok(previous) if previous == bytes => {
-            record_written(&path, bytes);
-            return Ok(path);
-        }
-        Ok(previous) => {
-            crate::config::atomic_write(&dir.join(format!("{name}.bak")), &previous)?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-    }
-    crate::config::atomic_write(&path, bytes)?;
-    record_written(&path, bytes);
-    Ok(path)
-}
-
-/// Where RPGMrt remembers what it last wrote to a translation file, so a file
-/// it didn't write (copied in from another player) can be taken in.
-fn written_record(path: &Path) -> PathBuf {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    crate::config::state_dir()
-        .join("translation-files")
-        .join(format!(
-            "{}.sha256",
-            crate::rpgmaker::text_key(&path.to_string_lossy())
-        ))
-}
-
-fn digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn record_written(path: &Path, bytes: &[u8]) {
-    let record = written_record(path);
-    let saved = record
-        .parent()
-        .map(std::fs::create_dir_all)
-        .transpose()
-        .and_then(|_| std::fs::write(&record, digest(bytes)));
-    if let Err(error) = saved {
-        eprintln!(
-            "could not record the translation file {}: {error}",
-            path.display()
-        );
-    }
-}
-
-/// Whether RPGMrt wrote the translation file at `path` as it is now.
-pub(crate) fn written_by_rpgmrt(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    std::fs::read_to_string(written_record(path)).is_ok_and(|saved| saved.trim() == digest(&bytes))
-}
+pub(crate) use crate::game_store::write_with_backup;
 
 /// The one file RPGMrt writes into the original game folder, beside its
 /// launch executable. When that folder is not writable, the working copy's
@@ -854,7 +725,7 @@ pub(crate) fn write_file(
 ) -> Result<Option<String>> {
     let started = std::time::Instant::now();
     let tag = match install_plugin {
-        Some(TranslationMode::DrawTime) => "draw-time",
+        Some(TranslationMode::ScreenOnly) => "draw-time",
         Some(_) => "load-time",
         None => "translation file",
     };
@@ -875,7 +746,7 @@ pub(crate) fn write_file(
     )?;
     if queued > 0 {
         // Kept in `seen`; this Translate regenerated their operations.
-        let _ = std::fs::remove_file(copy.join(LOG_FILE));
+        let _ = std::fs::remove_file(crate::game_store::copy_path(copy, LOG_FILE));
         super::translation_file::forget_reported(copy);
     }
     if let Some(mode) = install_plugin {
@@ -919,7 +790,7 @@ pub(crate) fn write_file(
 /// Mismatches the plugin logged in earlier sessions, as `seen` entries
 /// queued for this Translate. The caller clears the log once they are kept.
 pub(crate) fn take_mismatches(copy: &Path) -> Vec<Value> {
-    let log = copy.join(LOG_FILE);
+    let log = crate::game_store::copy_path(copy, LOG_FILE);
     let Ok(raw) = std::fs::read_to_string(&log) else {
         return Vec::new();
     };
@@ -1113,7 +984,7 @@ pub(crate) fn restore_data_files(game: &Game, copy: &Path) -> Result<usize> {
 pub(crate) fn install_for_play(
     game: &Game,
     copy: &Path,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     source: Option<&str>,
     target: &str,
 ) -> Result<Option<String>> {
@@ -1133,13 +1004,17 @@ pub(crate) fn install_for_play(
         Some(file) => file,
         // Live answers need a file to arrive in before the first Inject.
         None => {
-            let empty =
-                super::translation_file::skeleton(&game.engine, &fingerprint(game), source, target);
+            let empty = super::translation_file::skeleton(
+                game.engine.as_str(),
+                &fingerprint(game),
+                source,
+                target,
+            );
             write(game, copy, &name, &serde_json::to_vec(&empty)?)?.path
         }
     };
     install(game, copy, &file, &source_ranges(source, target), mode)?;
-    let tag = if mode == TranslationMode::DrawTime {
+    let tag = if mode == TranslationMode::ScreenOnly {
         "draw-time"
     } else {
         "load-time"
@@ -1317,33 +1192,33 @@ mod tests {
     #[test]
     fn mode_parses_only_its_three_names() {
         let cfg = |value: Value| {
-            json!({"translation_mode": value})
-                .as_object()
-                .unwrap()
-                .clone()
+            serde_json::from_value::<Settings>(json!({"translation_mode": value})).unwrap()
         };
-        assert_eq!(TranslationMode::explicit(&Map::new()).unwrap(), None);
+        assert_eq!(
+            TranslationMode::explicit(&Settings::default()).unwrap(),
+            None
+        );
         assert_eq!(
             TranslationMode::explicit(&cfg(json!("load_time"))).unwrap(),
             Some(TranslationMode::LoadTime)
         );
         assert_eq!(
             TranslationMode::explicit(&cfg(json!("copy"))).unwrap(),
-            Some(TranslationMode::Copy)
+            Some(TranslationMode::GameCopy)
         );
         assert_eq!(
             TranslationMode::explicit(&cfg(json!("draw_time"))).unwrap(),
-            Some(TranslationMode::DrawTime)
+            Some(TranslationMode::ScreenOnly)
         );
         for mode in [
-            TranslationMode::Copy,
+            TranslationMode::GameCopy,
             TranslationMode::LoadTime,
-            TranslationMode::DrawTime,
+            TranslationMode::ScreenOnly,
         ] {
             assert_eq!(TranslationMode::parse(mode.name()).unwrap(), mode);
         }
-        assert!(!TranslationMode::Copy.uses_file());
-        assert!(TranslationMode::DrawTime.uses_file());
+        assert!(!TranslationMode::GameCopy.uses_file());
+        assert!(TranslationMode::ScreenOnly.uses_file());
         assert!(TranslationMode::explicit(&cfg(json!("thin"))).is_err());
         assert!(TranslationMode::explicit(&cfg(json!(true))).is_err());
     }

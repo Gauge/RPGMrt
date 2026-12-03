@@ -934,15 +934,25 @@ optionalFallbackFont().catch(error => {
         let poll;
         let diagnostics = 0;
         let stopped = 0;
+        let reportZeroInode = false;
+        function identity(info) {
+            if (reportZeroInode) info.dev = info.ino = 0;
+            return info;
+        }
         const run = runtime(true, {}, "window.__rpgmrtLiveTableError = report", {
             Buffer,
             process: { cwd: () => join(root, "www"), versions: {} },
             require(name) {
                 if (name !== "fs") return require(name);
-                return { ...fs, readSync(fd, buffer, start, count, offset) {
-                    offsets.push(offset);
-                    return fs.readSync(fd, buffer, start, count, offset);
-                }};
+                return {
+                    ...fs,
+                    lstatSync: file => identity(fs.lstatSync(file)),
+                    fstatSync: fd => identity(fs.fstatSync(fd)),
+                    readSync(fd, buffer, start, count, offset) {
+                        offsets.push(offset);
+                        return fs.readSync(fd, buffer, start, count, offset);
+                    },
+                };
             },
             setInterval(callback, milliseconds) {
                 assert.equal(milliseconds, 2500);
@@ -984,6 +994,34 @@ optionalFallbackFont().catch(error => {
         run('win.drawText("Bells 17 / 25", 0, 0, 440)');
         assert.equal(run("drawn[4].text"), "Cloches 17 sur 25");
         assert.equal(run("byteState()"), state);
+
+        // Compaction atomically replaces the file while the reader is live.
+        const replacement = table + ".tmp";
+        fs.writeFileSync(replacement, JSON.stringify({
+            v: 1, exact: ["Runtime greeting", "Salut"],
+        }) + "\n");
+        fs.renameSync(replacement, table);
+        poll();
+        assert.equal(offsets.at(-1), 0);
+        assert.equal(diagnostics, 0);
+        run("win.drawText(data.entries[0], 0, 0, 440); log.drawLineText(0)");
+        assert.equal(run("drawn[5].text"), "Salut");
+        assert.equal(run("drawn[6].text"), "Mira a trouvé 42 objets");
+
+        // Some older runtimes cannot distinguish replacements by file ID.
+        reportZeroInode = true;
+        poll();
+        append({ v: 1, exact: ["Another greeting", "Bonjour"] });
+        poll();
+        fs.writeFileSync(replacement, JSON.stringify({
+            v: 1, exact: ["Runtime greeting", "Hola"],
+        }) + "\n");
+        fs.renameSync(replacement, table);
+        poll();
+        assert.equal(offsets.at(-1), 0);
+        assert.equal(diagnostics, 0);
+        run("win.drawText(data.entries[0], 0, 0, 440)");
+        assert.equal(run("drawn[7].text"), "Hola");
 
         fs.appendFileSync(table, "{malformed}\n");
         assert.doesNotThrow(poll);
@@ -1883,6 +1921,30 @@ for (const mz of [false, true]) {
     assert.equal(run("shownText()"), "The slime took 37 damage!", "a log line swaps through its numeric row");
     run('drawn.length = 0; $gameMessage._texts = ["\\\\C[2]ハロルド\\\\C[0]は剣を手に入れた！"]; win.startMessage(); type();');
     assert.equal(run("page()"), "Harold got a sword!", "a coloured message line is swapped whole");
+}
+// The coloured name inside a line has a row of its own as well. The whole
+// line's answer still wins: swapping only the name would leave the rest of
+// the line in the source language. A line with no whole answer still swaps
+// its pieces.
+for (const mz of [false, true]) {
+    const table = JSON.stringify({
+        version: 1,
+        exact: [["ハロルド", "Harold"], ["スライム", "Slime"],
+            ["ハロルドは剣を手に入れた！", "Harold got a sword!"]],
+        patterns: [],
+        numeric: [[["スライムに", 0, "のダメージ！"], ["The slime took ", 0, " damage!"]]],
+    });
+    const run = runtime(mz, { backstop: table }, messageEngine + String.raw`
+        function Window_PartyLog() { Window_Base.call(this, 400, 200); }
+        Window_PartyLog.prototype = Object.create(Window_Base.prototype);
+        Window_PartyLog.prototype.constructor = Window_PartyLog;
+        function shownText() { return drawn.map(function(d) { return d.text; }).join(""); }`);
+    run('drawn.length = 0; new Window_PartyLog().drawTextEx("\\\\C[2]スライム\\\\C[0]に12のダメージ！", 0, 0)');
+    assert.equal(run("shownText()"), "The slime took 12 damage!", "the whole log line wins over its name");
+    run('drawn.length = 0; $gameMessage._texts = ["\\\\C[2]ハロルド\\\\C[0]は剣を手に入れた！"]; win.startMessage(); type();');
+    assert.equal(run("page()"), "Harold got a sword!", "the whole message line wins over its name");
+    run('drawn.length = 0; new Window_PartyLog().drawTextEx("\\\\C[2]ハロルド\\\\C[0]が来た。", 0, 0)');
+    assert.equal(run("shownText()"), "Haroldが来た。", "with no whole answer the name alone is swapped");
 }
 // Draw-time translation: the load-time plugin in draw_time mode swaps a
 // short source block for its long English answer as the message window reads

@@ -149,7 +149,7 @@ def signature(events):
     errors = frozenset((event["kind"], event["message"], resource_path(event.get("path", "")))
                        for event in events if event["kind"] in ENGINE_ERROR_KINDS)
     scenes = frozenset((event["kind"], event["message"]) for event in events
-                       if event["kind"] in {"boot", "menu", "menu-command", "menu-complete"})
+                       if event["kind"] in {"boot", "menu", "menu-command", "menu-complete", "menu-off"})
     if not errors:
         return None
     if any(event["kind"] in {"crash", "wine_error", "wine_exception"} for event in events):
@@ -282,7 +282,7 @@ def original_boot(game, home, env):
                 events = records(log, "original")
                 if any(event["kind"] in ENGINE_ERROR_KINDS for event in events):
                     break
-                if observed_until is None and any(event["kind"] == "menu-complete"
+                if observed_until is None and any(event["kind"] in ("menu-complete", "menu-off")
                         for event in events):
                     observed_until = now + args.seconds
                     deadline = max(deadline, observed_until + 1)
@@ -302,6 +302,135 @@ def original_boot(game, home, env):
     if completed:
         return "Completed menu check", None
     return "Original did not complete the menu check and observation interval", None
+
+
+def engine_of(game, env):
+    scanned = execute([binary, "scan", game], env)
+    match = re.search(r"^Engine:\s+(\S+)$", scanned.stdout, re.MULTILINE)
+    return match[1] if match else None
+
+
+# RPG Maker VX Ace has no plugin to report its scenes, so its check is a
+# smoke check: start Game.exe headless and watch its windows. RGSS3 reports a
+# script or data load error in a dialog and exits once it is answered; a game
+# that boots keeps exactly one window. Startup dialogs are answered with
+# Enter, as a player would, and counted. Headless gamescope screenshots come
+# back black, so the screen itself is not judged. RGSS3 needs an audio device
+# to start: it gets ALSA's null device, so nothing is played.
+SMOKE_SCRIPT = r"""
+export ALSA_CONFIG_PATH="$SMOKE_ALSA"
+list_windows() {
+    for window in $(xdotool search --onlyvisible --name . 2>/dev/null); do
+        kind=$(xprop -id "$window" _NET_WM_WINDOW_TYPE 2>/dev/null | sed -n 's/.*_NET_WM_WINDOW_TYPE_//p')
+        printf '%s\t%s\t%s\n' "$window" "${kind:-NORMAL}" \
+            "$(xdotool getwindowgeometry "$window" 2>/dev/null | sed -n 's/.*Geometry: //p')"
+    done
+}
+# Build the prefix first: its setup notice is not the game's.
+"$PROTON" run wineboot -u >/dev/null 2>&1
+"$PROTON" run "$EXE" >/dev/null 2>&1 &
+pid=$!
+: > "$WINDOWS"
+for step in $(seq 1 120); do
+    sleep 2
+    [ -n "$(list_windows)" ] && break
+done
+for attempt in 1 2 3; do
+    sleep 6
+    dialog=$(list_windows | awk -F '\t' '$2 == "DIALOG" { print $1; exit }')
+    [ -z "$dialog" ] && break
+    echo "dialog" >> "$WINDOWS"
+    xdotool windowactivate --sync "$dialog" key Return 2>/dev/null || xdotool key Return
+done
+sleep "$WAIT"
+echo "final" >> "$WINDOWS"
+list_windows >> "$WINDOWS"
+kill "$pid" 2>/dev/null
+exit 0
+"""
+
+
+def smoke_boot(folder, root, env, tag, wait=20):
+    exes = sorted(path for path in folder.iterdir()
+                  if path.suffix.lower() == ".exe" and path.is_file())
+    executable = next((exe for exe in exes if "game" in exe.name.lower()), next(iter(exes), None))
+    if executable is None:
+        return "No supported executable"
+    proton, steam = proton_program(env)
+    # One prefix per game: creating one takes minutes.
+    prefix = root / "proton"
+    prefix.mkdir(exist_ok=True)
+    user_home = root / "home"
+    user_home.mkdir(exist_ok=True)
+    silent = root / "null-asound.conf"
+    silent.write_text("pcm.!default { type null }\n")
+    windows = root / f"{tag}.windows"
+    env = env | {"STEAM_COMPAT_DATA_PATH": str(prefix), "STEAM_RUNTIME": "0",
+                 "STEAM_COMPAT_CLIENT_INSTALL_PATH": str(steam),
+                 "STEAM_COMPAT_LIBRARY_PATHS": str(steam / "steamapps"),
+                 "HOME": str(user_home), "PROTON": str(proton), "EXE": str(executable),
+                 "WAIT": str(wait), "WINDOWS": str(windows),
+                 "WINEDLLOVERRIDES": "winepulse.drv=d", "PULSE_SERVER": "unix:/nonexistent",
+                 "SMOKE_ALSA": str(silent)}
+    env.pop("WINEPREFIX", None)
+    command = isolated(["gamescope", "--backend", "headless", "-w", "544", "-h", "416",
+                        "-W", "544", "-H", "416", "--", "bash", "-c", SMOKE_SCRIPT])
+    with subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as process:
+        try:
+            deadline = time.monotonic() + 360
+            while process.poll() is None and time.monotonic() < deadline:
+                if windows.is_file() and "final" in windows.read_text().split():
+                    time.sleep(3)
+                    break
+                time.sleep(1)
+        finally:
+            stop_original(process)
+    lines = windows.read_text().splitlines() if windows.is_file() else []
+    if windows.is_file():
+        shutil.copyfile(windows, report_dir / f"{folder.name}-{tag}.windows")
+    if "final" not in lines:
+        return "No result (timed out)"
+    dialogs = lines.count("dialog")
+    final = [line for line in lines[lines.index("final") + 1:] if line.strip()]
+    note = f"; {dialogs} startup dialog(s) answered" if dialogs else ""
+    if not final:
+        return "Game exited" + note
+    kinds = [line.split("\t") + ["", ""] for line in final]
+    sized = [tuple(int(n) for n in fields[2].split("x")) for fields in kinds
+             if re.fullmatch(r"\d+x\d+", fields[2])]
+    if any(fields[1] == "DIALOG" for fields in kinds):
+        return f"Dialog open ({len(final)} windows)" + note
+    if any(width >= 544 and height >= 416 for width, height in sized):
+        return f"Running, game window shown ({len(final)} windows)" + note
+    return f"No game-sized window ({len(final)} windows)" + note
+
+
+def check_vxace(label, game, home, env):
+    original_root = home / "original"
+    original_root.mkdir()
+    snapshot = original_root / game.name
+    if execute(["cp", "-a", "--reflink=auto", "--", game, snapshot], env).returncode:
+        return f"| {label} | — | Original test copy could not be created | — | Smoke check unavailable |", False
+    translation = execute([binary, "translate", "--lang", args.source, game], env)
+    if translation.returncode or "Working copy:" not in translation.stdout:
+        return f"| {label} | — | Translation failed | — | Translated boot unavailable |", False
+    injection = execute([binary, "inject", "--lang", args.source, game], env)
+    if injection.returncode or not re.search(r"Applied [1-9]\d* string", injection.stdout):
+        return f"| {label} | — | No marked translations applied | — | Translated boot unavailable |", False
+    copies = [path for path in (home / "games").iterdir() if (path / ".rpgmrt-source").is_file()]
+    if len(copies) != 1:
+        return f"| {label} | — | Working copy not found | — | Translated boot unavailable |", False
+    copy = copies[0]
+    if any(path.suffix.lower() == ".rgss3a" for path in copy.iterdir()):
+        return f"| {label} | — | Archive still in the copy | — | Smoke check failed |", False
+    original = snapshot / detected_root(game, home).relative_to(game)
+    before = smoke_boot(original, home, env, "original")
+    after = smoke_boot(copy, home, env, "translated")
+    passed = after == before and after.startswith("Running")
+    verdict = ("Smoke check passed" if passed else
+               "Original fails too" if after == before else "Smoke check failed")
+    return f"| {label} | — (VX Ace smoke check) | {after} | {before} | {verdict} |", passed
 
 
 def label_for(index):
@@ -346,6 +475,8 @@ def check_one(case):
         if args.mode != "default":
             config["translation_mode"] = args.mode
         (home / "config.json").write_text(json.dumps(config))
+        if engine_of(game, env) == "VXAce":
+            return check_vxace(label, game, home, env)
         baseline = boot(game, env)
         before = boot_details(baseline)
         if before == "No supported executable" and any(

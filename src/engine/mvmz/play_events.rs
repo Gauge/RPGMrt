@@ -17,7 +17,7 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-pub(crate) const EVENTS_FILE: &str = "rpgmrt-events.jsonl";
+pub(crate) use crate::game_store::EVENTS_FILE;
 
 /// At most this many bytes are read per check, and a row longer than this is
 /// dropped.
@@ -49,7 +49,7 @@ fn held(copy: &Path) -> bool {
 fn create(game: &crate::detect::Game, copy: &Path, truncate: bool) -> anyhow::Result<()> {
     crate::workdir::guard_copy(copy, &game.path)?;
     crate::platform::verify_write(copy, Path::new(EVENTS_FILE))?;
-    let path = copy.join(EVENTS_FILE);
+    let path = crate::game_store::copy_path(copy, EVENTS_FILE);
     match fs::symlink_metadata(&path) {
         Ok(meta) if !meta.is_file() => anyhow::bail!(
             "the play events file is not a regular file: {}",
@@ -58,7 +58,7 @@ fn create(game: &crate::detect::Game, copy: &Path, truncate: bool) -> anyhow::Re
         Ok(_) if !truncate => return Ok(()),
         _ => {}
     }
-    fs::write(&path, b"")?;
+    crate::config::atomic_write(&path, b"")?;
     Ok(())
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn end(copy: &Path) {
     if held(copy) {
         return;
     }
-    let path = copy.join(EVENTS_FILE);
+    let path = crate::game_store::copy_path(copy, EVENTS_FILE);
     if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
         let _ = fs::remove_file(path);
     }
@@ -132,7 +132,7 @@ pub(crate) struct Feed {
 impl Feed {
     pub(crate) fn new(copy: &Path) -> Self {
         Self {
-            path: copy.join(EVENTS_FILE),
+            path: crate::game_store::copy_path(copy, EVENTS_FILE),
             offset: 0,
             tail: Vec::new(),
         }
@@ -495,6 +495,7 @@ mod tests {
         assert!(feed.read().is_empty(), "nothing new");
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         io::Write::write_all(&mut file, "ne\":\"村\"}\n{\"v\":1,\"map\":3}\n".as_bytes()).unwrap();
+        drop(file);
         assert_eq!(feed.read(), [Event::Line("村".into()), Event::Map(3)]);
         // A new session truncates the file: the feed starts over.
         fs::write(&path, "{\"v\":1,\"map\":9}\n").unwrap();

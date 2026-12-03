@@ -37,7 +37,8 @@ assert.ok(message.includes(":voice[VoiceAsset,90]"));
 assert.ok(message.includes(":page"));
 SceneManager._scene = new Scene_Title();
 SceneManager.onSceneStart();
-for (let n = 0; n < 24 && tick; n++) {
+// The guard lets the map run for 1 s before opening the menu.
+for (let n = 0; n < 40 && tick; n++) {
     clock += 100;
     tick();
 }

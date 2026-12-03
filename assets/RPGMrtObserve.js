@@ -130,6 +130,7 @@ try {
   var LOG_CAP = 60;
   // Only the disposable diagnostic feed needs provenance stacks.
   var diagnostic = process.env.RPGMRT_DIAGNOSTIC === "1";
+  var keepFullFeed = diagnostic || !!process.env.RPGMRT_EXPLORER;
   var sitesSeen = Object.create(null);
   var sitesCount = 0;
   var pendingSites = [];
@@ -166,18 +167,117 @@ try {
   var HTTP_ON = params.http === "true";
   var URL = "http://127.0.0.1:" + pnum("port", 8732) + "/feed";
   var MAX_BYTES = 8 * 1024 * 1024;
+  var fileBytes = 0;
+  var rotationSequence = 0;
+  var rotating = false;
+  var deferred = [];
+  var deferredBytes = 0;
+  var writeFailures = 0;
+  if (FS) {
+    try { fileBytes = FS.statSync(FILE).size; }
+    catch (e) { /* first write creates it */ }
+  }
 
-  function rotateIfNeeded() {
-    // Playing without a collector must not grow a file forever: a fresh
-    // session on a huge leftover file starts clean.
+  function writeSnapshot(line) {
+    var size = Buffer.byteLength(line, "utf8");
+    if (rotating) {
+      if (deferredBytes + size > MAX_BYTES) return false;
+      deferred.push({ line: line, size: size });
+      deferredBytes += size;
+      return true;
+    }
+    // Explorer coverage and diagnostics both read the whole feed after exit.
+    if (keepFullFeed || fileBytes + size <= MAX_BYTES) {
+      FS.appendFileSync(FILE, line);
+      fileBytes += size;
+      writeFailures = 0;
+      return true;
+    }
+    if (size > MAX_BYTES) return false;
+    // Leave the most recent complete snapshots for a reader between polls.
+    var keep = Math.min(MAX_BYTES / 2, MAX_BYTES - size, fileBytes);
+    var tail = typeof Buffer.alloc === "function" ? Buffer.alloc(keep) : new Buffer(keep);
+    var retained = 0;
+    if (keep) {
+      var fd = FS.openSync(FILE, "r");
+      try { retained = FS.readSync(fd, tail, 0, keep, fileBytes - keep); }
+      finally { FS.closeSync(fd); }
+    }
+    var start = 0;
+    if (keep < fileBytes) {
+      while (start < retained && tail[start++] !== 10) { /* next row */ }
+    }
+    var end = retained;
+    while (end > start && tail[end - 1] !== 10) end--;
+    var row = typeof Buffer.from === "function" ? Buffer.from(line, "utf8") : new Buffer(line, "utf8");
+    var compact = Buffer.concat([tail.slice(start, end), row]);
+    var temp, output;
+    for (var attempt = 0; ; attempt++) {
+      temp = FILE + ".tmp-" + process.pid + "-" + Date.now() + "-" + rotationSequence++;
+      try { output = FS.openSync(temp, "wx"); break; }
+      catch (error) { if (error.code !== "EEXIST" || attempt >= 2) throw error; }
+    }
     try {
-      var st = FS.statSync(FILE);
-      if (st.size > MAX_BYTES) FS.writeFileSync(FILE, "");
-    } catch (e) {
-      /* first write creates it */
+      try { FS.writeFileSync(output, compact); }
+      finally { FS.closeSync(output); }
+    } catch (error) {
+      try { FS.unlinkSync(temp); } catch (ignored) { /* best effort */ }
+      throw error;
+    }
+    rotating = true;
+    finishRotation(temp, compact.length, 0);
+    return true;
+  }
+
+  function finishRotation(temp, size, attempt) {
+    if (attempt && !_rpgmrtCapturing()) {
+      try { FS.unlinkSync(temp); } catch (ignored) { /* best effort */ }
+      rotating = false;
+      deferred = [];
+      deferredBytes = 0;
+      return;
+    }
+    try {
+      FS.renameSync(temp, FILE);
+      fileBytes = size;
+      writeFailures = 0;
+    } catch (error) {
+      var sharing = error.code === "EPERM" || error.code === "EBUSY" || error.code === "EACCES";
+      if (sharing && attempt < 2) {
+        // A reader or antivirus can briefly hold the destination on Windows.
+        setTimeout(function () { finishRotation(temp, size, attempt + 1); }, 15 * (attempt + 1));
+        return;
+      }
+      try { FS.unlinkSync(temp); } catch (ignored) { /* best effort */ }
+      if (!sharing) writeFailed(error);
+    }
+    rotating = false;
+    while (FS && !rotating && deferred.length) {
+      var next = deferred.shift();
+      deferredBytes -= next.size;
+      writeLocal(next.line);
     }
   }
-  if (FS) rotateIfNeeded();
+
+  function writeFailed(error) {
+    lastError = String(error);
+    if (error.code === "EEXIST") return;
+    if (error.code !== "EROFS" && ++writeFailures < 3) return;
+    FS = null;
+    deferred = [];
+    deferredBytes = 0;
+    try { console.warn("RPGMrtObserve: could not write the monitor feed: " + lastError); }
+    catch (ignored) { /* diagnostics must not interrupt the game */ }
+  }
+
+  function writeLocal(line) {
+    try {
+      return writeSnapshot(line);
+    } catch (error) {
+      writeFailed(error);
+      return false;
+    }
+  }
 
   function send(payload) {
     if (disabled || !enabled) return;
@@ -188,15 +288,7 @@ try {
       disabled = true; // unserializable: stop, do not spin
       return;
     }
-    if (FS) {
-      try {
-        FS.appendFileSync(FILE, line);
-        return;
-      } catch (e) {
-        FS = null; // folder read-only: fall through to HTTP
-        lastError = String(e);
-      }
-    }
+    if (FS && writeLocal(line)) return;
     // The disposable diagnostic snapshots can contain bitmap stacks.
     if (!HTTP_ON || diagnostic) return;
     if (failCount >= 3 && Date.now() < (send._coolUntil || 0)) return;
@@ -214,7 +306,8 @@ try {
       };
       xhr.send(line);
     } catch (e) {
-      disabled = true; // no XHR at all: stop trying, keep playing
+      HTTP_ON = false; // A missing XHR must not interrupt the local feed.
+      if (!FS) disabled = true;
       lastError = String(e);
     }
   }

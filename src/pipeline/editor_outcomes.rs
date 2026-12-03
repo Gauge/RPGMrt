@@ -1,12 +1,9 @@
 //! Durable, text-free diagnostics for the editor.
 
-use crate::{cache, config, lang};
+use crate::config;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -28,13 +25,7 @@ struct Record {
     entries: BTreeMap<String, Outcome>,
 }
 
-fn path(game: &Path, source: &str, target: &str) -> Result<PathBuf> {
-    Ok(config::state_dir().join(format!(
-        "editor-outcomes-{}-{}",
-        cache::game_key(game)?,
-        lang::cache_file_name(source, target)
-    )))
-}
+use crate::game_store::editor_outcomes_path as path;
 
 fn read(path: &Path) -> Result<Record> {
     let Some(data) = config::read_object(path)? else {
@@ -93,6 +84,10 @@ impl Run {
                 }),
             ),
         );
+    }
+
+    pub(super) fn merge(&mut self, mut batch: Self) {
+        self.updates.append(&mut batch.updates);
     }
 
     pub(crate) fn publish(self, game: &Path, source: &str, target: &str) -> Result<()> {

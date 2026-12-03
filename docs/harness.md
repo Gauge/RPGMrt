@@ -14,7 +14,7 @@ can connect messages in the same conversation. A common-event call connects
 messages only when its commands and nested calls can be classified as
 presentation. Speaker labels refer to the zero-based row index
 in the system prompt. Applicable pronouns and glossary renderings are
-context alongside the unchanged exact-count JSON request. Follow
+context alongside the unchanged JSON array request. Follow
 [Characters and pronouns](characters.md) for precedence and editing.
 
 
@@ -181,6 +181,10 @@ page or common event, in command order).
 3. **Batch output cap: allowed** (2026-11-23). Runaway batches can fill the
    model context before they stop. Enable a cap per profile only after a
    comparison shows accuracy within the uncapped runs' variation.
+4. **External single-line retries** use `max_tokens: 8000` when no smaller
+   guard applies (owner, 2026-12-02). RPGMrt discards truncated answers. When
+   an HTTP 400 or 422 names `max_tokens`, it replays the request once without
+   the limit and remembers the rejection for that connection.
 
 ### Sizing and recovering a batch
 
@@ -207,6 +211,21 @@ that arrive below the cap.
 
 The profiles and their limits are in the
 [prompt profiles](local-hosting.md#prompt-profiles).
+
+### Validating answers after decoding
+
+Before storing a model answer, Translate checks for a leading JSON separator
+inside the decoded string. It strips the separator only if the source has
+neither character and the remainder supplies positive target-language evidence,
+keeps the control codes and clears a conservative length check. Otherwise it
+re-asks the line.
+
+Translate uses the benchmark's visible length ratios for collapsed answers,
+with additional evidence such as a single character, punctuation or only a
+speaker label. It skips this check for Chinese, Japanese and Korean targets,
+where one character can carry a word. An all-caps English echo on a Latin-script
+target needs evidence of an untranslated label to trigger a retry. Glossary
+terms and compact indicators can still be kept.
 
 ## Results
 

@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub(crate) const PROFILE: &str = ".rpgmrt/nw-profile";
+pub(crate) use crate::game_store::PROFILE;
 const STORES: [&str; 2] = ["Local Storage", "IndexedDB"];
 
 fn directory(path: &Path) -> Result<bool> {
@@ -287,14 +287,17 @@ pub(crate) fn find_original(root: &Path, log: &mut dyn FnMut(&str)) -> Result<Op
 /// Refuse links in the managed profile's path, including an intermediate
 /// directory. Profile children can legitimately contain Chromium lock links.
 pub(crate) fn managed_profile_exists(copy: &Path) -> Result<bool> {
-    if !directory(&copy.join(".rpgmrt"))? {
+    if !directory(&crate::game_store::copy_path(
+        copy,
+        crate::game_store::PRIVATE_DIR,
+    ))? {
         return Ok(false);
     }
-    directory(&copy.join(PROFILE))
+    directory(&crate::game_store::copy_path(copy, PROFILE))
 }
 
 pub(crate) fn initialize(copy: &Path, seed: Option<&Seed>) -> Result<()> {
-    let profile = copy.join(PROFILE);
+    let profile = crate::game_store::copy_path(copy, PROFILE);
     ensure!(
         !managed_profile_exists(copy)?,
         "NW.js profile already exists at {}",

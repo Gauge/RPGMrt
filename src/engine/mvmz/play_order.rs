@@ -26,7 +26,7 @@ pub(crate) struct PlayOrder {
 
 impl PlayOrder {
     pub(crate) fn load(game: &Game) -> Option<Self> {
-        if !matches!(game.engine.as_str(), "MV" | "MZ") {
+        if !game.engine.is_mv_mz() {
             return None;
         }
         let data = game.path.join(&game.data_base);
@@ -160,7 +160,7 @@ mod tests {
         }
         Game {
             path: root,
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             exe: None,
             title: name.into(),
             js_base: "js".into(),
@@ -252,7 +252,7 @@ mod tests {
         fs::remove_dir_all(&g.path).unwrap();
 
         let mut other = fixture("other-engine", true);
-        other.engine = "unknown".into();
+        other.engine = crate::engine::EngineKind::Unknown;
         assert!(PlayOrder::load(&other).is_none());
         fs::remove_dir_all(&other.path).unwrap();
     }

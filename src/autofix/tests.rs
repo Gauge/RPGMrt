@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Settings;
 use serde_json::json;
 
 fn item(text: &str, seen: bool) -> Item {
@@ -7,6 +8,7 @@ fn item(text: &str, seen: bool) -> Item {
         source: None,
         runtime_only: false,
         seen,
+        shown: None,
     }
 }
 
@@ -16,6 +18,7 @@ fn runtime(text: &str) -> Item {
         source: None,
         runtime_only: true,
         seen: true,
+        shown: None,
     }
 }
 
@@ -62,14 +65,68 @@ fn each_line_is_queued_once_per_session_and_the_seen_line_goes_first() {
 fn a_batch_is_ready_at_eight_lines_and_the_rest_follows_without_a_wait() {
     let now = Instant::now();
     let mut queue = Queue::default();
-    for n in 0..BATCH_LINES + 3 {
+    for n in 0..Shape::default().lines + 3 {
         queue.offer(item(&format!("line {n}"), false), now);
     }
     assert!(queue.ready(now), "eight lines do not wait for two seconds");
-    assert_eq!(queue.take_batch().len(), BATCH_LINES);
+    assert_eq!(queue.take_batch().len(), Shape::default().lines);
     queue.finish(&done(&[], &[]));
     assert!(queue.ready(Instant::now()));
     assert_eq!(queue.take_batch().len(), 3);
+}
+
+/// With a backlog a batch fills every server slot, each request within the
+/// model's lines and characters, and goes without the trickle's wait.
+#[test]
+fn a_backlog_fills_every_slot_and_a_trickle_waits() {
+    let now = Instant::now();
+    let shape = Shape {
+        slots: 4,
+        lines: 8,
+        chars: 100,
+    };
+    let mut queue = Queue::default();
+    queue.set_shape(shape);
+    // A trickle: below one request's worth, it waits for more lines.
+    for n in 0..3 {
+        queue.offer(item(&format!("area {n}"), false), now);
+    }
+    assert!(!queue.ready(now + Duration::from_millis(1_900)));
+    assert!(queue.ready(now + BATCH_WAIT));
+    // A backlog of 50 lines, with seen lines offered last.
+    for n in 3..45 {
+        queue.offer(item(&format!("area {n}"), false), now);
+    }
+    for n in 0..5 {
+        queue.offer(item(&format!("seen {n}"), true), now);
+    }
+    assert!(queue.ready(now), "a backlog goes at once");
+    let batch: Vec<_> = queue.take_batch().into_iter().map(|i| i.text).collect();
+    assert_eq!(batch.len(), 32, "four requests of eight lines");
+    let seen: Vec<_> = (0..5).map(|n| format!("seen {n}")).collect();
+    assert_eq!(batch[..5], seen[..], "seen lines go first");
+    assert_eq!(batch[5], "area 0");
+    queue.finish(&done(&[], &[]));
+    assert!(queue.ready(now), "the rest follows without a wait");
+    assert_eq!(queue.take_batch().len(), 18);
+    queue.finish(&done(&[], &[]));
+
+    // Long lines: each request is bounded by the characters it may carry.
+    let long = "長".repeat(40);
+    for n in 0..20 {
+        queue.offer(item(&format!("{long}{n:02}"), false), now);
+    }
+    assert!(queue.ready(now), "two long lines fill a request");
+    assert_eq!(
+        queue.take_batch().len(),
+        8,
+        "two lines in each of four requests"
+    );
+    queue.finish(&done(&[], &[]));
+
+    // One slot keeps the old batch of one request.
+    queue.set_shape(Shape::default());
+    assert_eq!(queue.take_batch().len(), 8);
 }
 
 #[test]
@@ -140,15 +197,12 @@ fn runtime_only_answers_become_live_backstop_rows() {
 /// its choice. Auto fix's default sits beside it; each game remembers its own.
 #[test]
 fn the_settings_keep_the_old_key_and_each_game_remembers_auto_fix() {
-    let old: Map<String, Value> =
+    let old: Settings =
         serde_json::from_value(json!({"config_version": 4, "measure_coverage": false})).unwrap();
-    assert!(!config::get_bool(&old, "measure_coverage", true));
-    assert!(config::get_bool(
-        &config::defaults(),
-        "measure_coverage",
-        false
-    ));
-    assert!(config::get_bool(&config::defaults(), DEFAULT_KEY, false));
+    assert_eq!(old.diagnostics.measure_coverage, Some(false));
+    let defaults = config::defaults();
+    assert_eq!(defaults.diagnostics.measure_coverage, Some(true));
+    assert_eq!(defaults.playing.auto_fix_default, Some(true));
     assert_eq!(
         crate::gui::settings_monitoring_label(),
         "Active Translation Monitoring"
@@ -162,7 +216,10 @@ fn the_settings_keep_the_old_key_and_each_game_remembers_auto_fix() {
     assert!(!enabled_for(&cfg, "game-a", true, true));
     cfg.insert(DEFAULT_KEY.into(), false.into());
     assert!(!enabled_for(&cfg, "game-a", true, false));
-    cfg.insert(GAMES_KEY.into(), json!({"game-a": true, "game-b": false}));
+    cfg.insert(
+        "games".into(),
+        json!({"game-a": {"auto_fix": true}, "game-b": {"auto_fix": false}}),
+    );
     assert!(
         enabled_for(&cfg, "game-a", false, true),
         "the game's own choice wins"
@@ -174,7 +231,7 @@ fn the_settings_keep_the_old_key_and_each_game_remembers_auto_fix() {
 #[test]
 fn the_low_hardware_tier_starts_auto_fix_off() {
     let managed = config::Translator::Managed("index-translate-2b").setting();
-    let cfg = Map::from_iter([(config::TRANSLATOR_KEY.into(), managed)]);
+    let cfg = Settings::from_iter([(config::TRANSLATOR_KEY.into(), managed)]);
     let cpu = crate::runtime::Hardware::preview("cpu");
     assert!(hardware_reason(&cfg, Some(&cpu)).is_some());
     let laptop = crate::runtime::Hardware::preview("laptop");
@@ -190,7 +247,7 @@ fn the_prewarm_only_starts_self_host_on_capable_hardware() {
     let session = crate::runtime::ManagedSession::default();
     let cpu = crate::runtime::Hardware::preview("cpu");
     let managed = config::Translator::Managed("index-translate-2b").setting();
-    let cfg = Map::from_iter([(config::TRANSLATOR_KEY.into(), managed)]);
+    let cfg = Settings::from_iter([(config::TRANSLATOR_KEY.into(), managed)]);
     let mut log = |_: &str| {};
     assert_eq!(
         prewarm(&cfg, (&session, &cpu), &mut log, &Ctl::default()).unwrap(),
@@ -212,8 +269,11 @@ fn the_prewarm_only_starts_self_host_on_capable_hardware() {
 }
 
 mod batch;
+mod context_ab;
 mod e2e;
+mod growing;
 mod loadtime_live;
+mod parallel;
 #[cfg(target_os = "linux")]
 mod responsive;
 mod sample;
@@ -225,6 +285,6 @@ mod stop_continue;
 #[test]
 fn an_answer_without_a_live_row_is_not_fixed() {
     let kind = plan::Kind::Extracted("一行だけ".into());
-    assert!(plan::rows_for(&kind, "Two\nlines").is_empty());
-    assert!(!plan::rows_for(&kind, "Only one line").is_empty());
+    assert!(publish::rows_for(&kind, "Two\nlines").is_empty());
+    assert!(!publish::rows_for(&kind, "Only one line").is_empty());
 }

@@ -28,6 +28,7 @@ mod window_state;
 use self::platform::reveal_path;
 use self::widgets::*;
 use crate::cache;
+use crate::config::Settings;
 use crate::config::{self};
 use crate::flow;
 use crate::library::{self, Entry};
@@ -57,7 +58,6 @@ pub enum JobKind {
     Probe,
     /// Ask only for the model list — cheaper than a probe, and the Settings menu
     /// needs it on its own.
-    Models,
     Download,
     /// Check and add a GGUF file of the user's own.
     AddModel,
@@ -77,7 +77,6 @@ impl JobKind {
             JobKind::Diagnose => "Running diagnostics",
             JobKind::ClearCache => "Clearing the cache",
             JobKind::Probe => "Checking the endpoint",
-            JobKind::Models => "Listing models",
             JobKind::Download => "Downloading a model",
             JobKind::AddModel => "Checking a model file",
             JobKind::Switch => "Switching how the game is translated",
@@ -103,7 +102,6 @@ impl JobKind {
             JobKind::Diagnose => "diagnostics",
             JobKind::ClearCache => "cache",
             JobKind::Probe => "endpoint",
-            JobKind::Models => "models",
             JobKind::Download => "download",
             JobKind::AddModel => "model file check",
             JobKind::Switch => "switch",
@@ -148,8 +146,9 @@ enum Msg {
     /// What the endpoint at `base` offered when it was listed. Carries the base it
     /// describes, because a model list belongs to one endpoint and nothing else.
     Models {
+        request: u64,
         base: String,
-        models: Vec<String>,
+        result: Result<Vec<provider::EndpointModel>, String>,
     },
 }
 
@@ -226,7 +225,7 @@ struct GameJob {
 }
 
 pub struct App {
-    cfg: Map<String, Value>,
+    cfg: Settings,
     entries: Vec<Entry>,
     filter: String,
     group: Group,
@@ -311,6 +310,8 @@ pub struct App {
     system: system_check::SystemCheck,
     translator: translator::TranslatorPage,
     confirm_rebuild: bool,
+    /// A download waiting for its model's licence to be accepted.
+    licence_prompt: Option<translator::DownloadRequest>,
     replace_saves: bool,
     error_details: bool,
     /// The lines each game's last Translate left untranslated.
@@ -322,7 +323,10 @@ pub struct App {
     /// The models the endpoint at `models_at` offers, as they were last listed.
     /// Empty means *never listed*, which is not the same claim as an endpoint that
     /// serves nothing — the menu says so differently.
-    models: Vec<String>,
+    models: Vec<provider::EndpointModel>,
+    model_list_request: u64,
+    model_list_pending: bool,
+    model_list_error: Option<(String, String)>,
     /// Which endpoint [`models`] describes. A list belongs to one server: leaving
     /// another server's models in the menu after the URL is edited would be an
     /// invitation to pick a name this endpoint has never heard of.
@@ -416,6 +420,7 @@ impl Default for App {
             system: Default::default(),
             translator: translator::TranslatorPage::default(),
             confirm_rebuild: false,
+            licence_prompt: None,
             replace_saves: false,
             error_details: false,
             untranslated: Default::default(),
@@ -424,6 +429,9 @@ impl Default for App {
             api_key: String::new(),
             model: String::new(),
             models: Vec::new(),
+            model_list_request: 0,
+            model_list_pending: false,
+            model_list_error: None,
             models_at: String::new(),
             model_filter: String::new(),
             source: String::new(),
@@ -502,26 +510,32 @@ impl App {
     /// Initialize editable settings from the effective configuration.
     fn read_settings(&mut self) {
         let cfg = self.cfg.clone();
-        let s = |k: &str, d: &str| config::get_str(&cfg, k, d).to_string();
-        self.api_url = s("api_url", "");
+        self.api_url = cfg.connection.api_url.unwrap_or_default();
         self.api_key.clear();
-        self.model = s("model", config::DEFAULT_MODEL);
-        self.source = s("source_language", "auto");
-        self.target = s("target_language", "English");
-        self.proton = s("proton", "");
-        self.gamescope = config::get_bool(&cfg, "gamescope", false);
-        self.gamescope_fullscreen = config::get_bool(&cfg, "gamescope_fullscreen", false);
-        self.fit_enabled = config::get_bool(&cfg, "text_fit_enabled", true);
+        self.model = cfg
+            .connection
+            .model
+            .unwrap_or_else(|| config::DEFAULT_MODEL.to_owned());
+        self.source = cfg
+            .translation
+            .source_language
+            .unwrap_or_else(|| "auto".to_owned());
+        self.target = cfg
+            .translation
+            .target_language
+            .unwrap_or_else(|| "English".to_owned());
+        self.proton = cfg.playing.proton.unwrap_or_default();
+        self.gamescope = cfg.playing.gamescope.unwrap_or(false);
+        self.gamescope_fullscreen = cfg.playing.gamescope_fullscreen.unwrap_or(false);
+        self.fit_enabled = cfg.text_fit.text_fit_enabled.unwrap_or(true);
         self.fit_min_font = format_count(
-            config::get_i64(
-                &cfg,
-                "text_fit_min_font_size",
-                config::DEFAULT_TEXT_FIT_MIN_FONT_SIZE,
-            )
-            .clamp(config::DEFAULT_TEXT_FIT_MIN_FONT_SIZE, 96),
+            cfg.text_fit
+                .text_fit_min_font_size
+                .unwrap_or(config::DEFAULT_TEXT_FIT_MIN_FONT_SIZE)
+                .clamp(config::DEFAULT_TEXT_FIT_MIN_FONT_SIZE, 96),
         );
-        self.monitor = config::get_bool(&cfg, "measure_coverage", true);
-        self.tracer = config::get_bool(&cfg, "trace_api", false);
+        self.monitor = cfg.diagnostics.measure_coverage.unwrap_or(true);
+        self.tracer = cfg.diagnostics.trace_api.unwrap_or(false);
         self.load_model_choices();
     }
 
@@ -681,51 +695,28 @@ impl App {
 
     /// The config as the screen would run it — the pair on the Game row and the
     /// saved translator. Endpoint form drafts only take effect after testing.
-    fn cfg_form(&self) -> Map<String, Value> {
+    fn cfg_form(&self) -> Settings {
         let mut cfg = self.cfg.clone();
-        for (k, v) in [
-            ("source_language", self.source.clone()),
-            ("target_language", self.target.clone()),
-        ] {
-            cfg.insert(k.into(), v.into());
-        }
-        // Jobs run in the selected game's own mode.
+        cfg.translation.source_language = Some(self.source.clone());
+        cfg.translation.target_language = Some(self.target.clone());
         if let Some(entry) = self.selected_entry() {
-            let copy = self.game_copy(entry);
-            let draw_time =
-                match crate::engine::mvmz::loadtime::TranslationMode::explicit(&self.cfg) {
-                    Ok(Some(mode)) => {
-                        mode == crate::engine::mvmz::loadtime::TranslationMode::DrawTime
-                    }
-                    _ => crate::game_mode::recorded_draw_time(&self.cfg, &entry.path),
-                };
-            let file_mode = if draw_time { "draw_time" } else { "load_time" };
-            cfg.insert(
-                "translation_mode".into(),
-                if copy { "copy" } else { file_mode }.into(),
-            );
+            let mode = self.selected_mode(entry);
+            cfg.playing.translation_mode = Some(mode);
             if !self.cfg.contains_key("working_copy") {
-                cfg.insert(
-                    "working_copy".into(),
-                    if copy { "full" } else { "thin" }.into(),
-                );
+                let layout = crate::game_mode::layout_for(&cfg, entry.engine.caps(), mode);
+                crate::game_mode::apply_mode(&mut cfg, mode, layout);
             }
         }
         cfg
     }
 
-    /// Whether this game is written into a game copy ("Write translations
-    /// into a game copy"), rather than translated as it loads.
+    fn selected_mode(&self, entry: &library::Entry) -> crate::game_mode::GameMode {
+        crate::game_mode::library_mode(&self.cfg, &entry.path, entry.engine.caps())
+    }
+
+    /// Whether this game is written into a game copy.
     fn game_copy(&self, entry: &library::Entry) -> bool {
-        if !crate::game_mode::supports_load_time(&entry.engine) {
-            return true;
-        }
-        if let Ok(Some(mode)) = crate::engine::mvmz::loadtime::TranslationMode::explicit(&self.cfg)
-        {
-            return mode == crate::engine::mvmz::loadtime::TranslationMode::Copy;
-        }
-        crate::game_mode::recorded(&self.cfg, &entry.path)
-            .unwrap_or_else(|| crate::game_mode::default_copy(&self.cfg))
+        self.selected_mode(entry) == crate::game_mode::GameMode::GameCopy
     }
 
     /// Whether the selected game is translated as it loads.

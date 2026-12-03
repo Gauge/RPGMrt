@@ -1,35 +1,11 @@
 //! Connection metadata and discovery for services the user can select.
 
+use crate::config::Settings;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-/// A service's Retry-After applies to the connection, including workers
-/// attempting recovery on different lines from the same translation run.
-#[derive(Default)]
-pub(crate) struct RequestCooldown(Mutex<Option<Instant>>);
-
-impl RequestCooldown {
-    pub(crate) fn defer(&self, delay: Duration) {
-        let now = Instant::now();
-        // Retain a deadline beyond the retry budget, even when the remote
-        // server supplies a delay too large for Instant to represent.
-        let deadline = now + delay.min(Duration::from_secs(86400));
-        let mut until = self.0.lock().expect("request cooldown");
-        *until = Some(until.map_or(deadline, |old| old.max(deadline)));
-    }
-
-    pub(crate) fn remaining(&self) -> Option<Duration> {
-        self.0
-            .lock()
-            .expect("request cooldown")
-            .and_then(|until| until.checked_duration_since(Instant::now()))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
     pub id: String,
@@ -111,10 +87,7 @@ pub struct TokenEstimate {
 }
 
 impl TokenEstimate {
-    pub(crate) fn for_lines<'a>(
-        lines: impl IntoIterator<Item = &'a str>,
-        cfg: &crate::config::Map<String, crate::config::Value>,
-    ) -> Self {
+    pub(crate) fn for_lines<'a>(lines: impl IntoIterator<Item = &'a str>, cfg: &Settings) -> Self {
         Self::for_line_sizes(
             lines
                 .into_iter()
@@ -125,11 +98,18 @@ impl TokenEstimate {
 
     pub(crate) fn for_line_sizes(
         lines: impl IntoIterator<Item = (usize, usize)>,
-        cfg: &crate::config::Map<String, crate::config::Value>,
+        cfg: &Settings,
     ) -> Self {
-        use crate::config::{get_i64, DEFAULT_BATCH_STRINGS};
-        let max_lines = get_i64(cfg, "batch_strings", DEFAULT_BATCH_STRINGS).max(1) as usize;
-        let max_chars = get_i64(cfg, "batch_chars", 4500).max(1) as usize;
+        let max_lines = cfg
+            .translation
+            .batch_strings
+            .unwrap_or(crate::runtime::request_defaults().endpoint_batch_strings)
+            .max(1) as usize;
+        let max_chars = cfg
+            .translation
+            .batch_chars
+            .unwrap_or(crate::runtime::request_defaults().endpoint_batch_chars)
+            .max(1) as usize;
         let mut estimate = Self::default();
         let (mut chars, mut count) = (0, 0);
         for (bytes, line_chars) in lines {

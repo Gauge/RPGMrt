@@ -72,7 +72,7 @@ fn optional_data(game: &Game, file: &str) -> Result<Value> {
 
 fn optional_database(game: &Game, stem: &str) -> Result<Value> {
     let data = optional_data(game, &format!("{stem}.json"))?;
-    if data.is_null() && game.engine == "MV" {
+    if data.is_null() && matches!(game.engine, crate::engine::EngineKind::Mv) {
         return optional_data(game, &format!("{stem}.js"));
     }
     Ok(data)
@@ -167,7 +167,7 @@ impl SpeakerPlugins {
     fn load(game: &Game) -> Self {
         let js = super::layout::js_path(game, "");
         let mut result = Self {
-            dispatch: plugins_meta::Dispatch::load(&js, &game.engine),
+            dispatch: plugins_meta::Dispatch::load(&js, game.engine.as_str()),
             name_boxes: text_codes::has_name_boxes(game),
             ..Self::default()
         };
@@ -942,7 +942,7 @@ impl<'a> SceneIndex<'a> {
                     list,
                     &portraits,
                     file_kind == "CommonEvents",
-                    game.engine == "MZ",
+                    matches!(game.engine, crate::engine::EngineKind::Mz),
                     &common,
                     &plugins,
                 ) {
@@ -1039,7 +1039,7 @@ impl<'a> SceneIndex<'a> {
                             list,
                             &self.portraits,
                             file_kind == "CommonEvents",
-                            self.game.engine == "MZ",
+                            matches!(self.game.engine, crate::engine::EngineKind::Mz),
                             &self.common,
                             &self.plugins,
                         )
@@ -1251,7 +1251,7 @@ mod tests {
         std::fs::create_dir_all(root.join("data")).unwrap();
         let game = Game {
             path: root.clone(),
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             exe: None,
             title: "Face ownership fixture".into(),
             js_base: "js".into(),

@@ -6,7 +6,10 @@ Settings use shipped defaults until you change a value. The GUI validates and
 saves each edit to `config.json` and keeps other keys, including keys from other
 versions of RPGMrt. Confirm a typed value with Enter or leave the field to save it. You can also edit the file directly. RPGMrt sets
 `config_version` to `4` on save. An omitted version means v1. A newer
-config version reports an error and the file is kept.
+config version reports an error and the file is kept. Older v4 readers can
+still read the shared settings keys. When RPGMrt first saves settings with
+legacy per-game maps, it keeps the previous file as `config.json.v4.bak`
+(or the corresponding backup for its version).
 
 | Keys | Default | Effect |
 |---|---|---|
@@ -29,7 +32,6 @@ config version reports an error and the file is kept.
 | `library_paths` | Linux: `["~/.steam/steam/steamapps/common/RPGM_games"]`. Windows: Steam's `steamapps\common` folder when Steam is installed (`SteamPath` under `HKCU\Software\Valve\Steam`), otherwise `[]` | Folders scanned by the GUI and `library`. An empty list disables discovery. When this key is absent, the old `library_path` is read as a one-item list. Editing the folders in Settings replaces that legacy key. |
 | `measure_coverage` | true | **Active Translation Monitoring** (Settings → Playing games; the key keeps its original name): start the [screen-text monitor](observe.md) when launching a game from the GUI. [Auto fix](live-translation.md#auto-fix) starts it for its own sessions even when this is off. |
 | `auto_fix_default` | true | **Auto fix by default**: a game with no choice of its own starts with [Auto fix](live-translation.md#auto-fix) on once it has any translation. |
-| `auto_fix_games` | absent | Each game's own Auto fix choice, `{"<game key>": true \| false}`, written when the toggle on the game page is used. |
 | `translator` | `"endpoint"` | Select the active connection, or use `{"managed":"catalogue-id"}` for a managed model, or `{"managed":"user-…"}` for a GGUF added under [Bring your own model](local-hosting.md#bring-your-own-model). When absent, the old `managed_model` key still selects its catalogue model. |
 | `improve_model` | ignored | Removed after 1.0.0: one model does everything, so the selected `translator` also does Auto fix's retries and the editor's Improve and judge. A key left by 1.0.0 is ignored and kept as it is; it is never read or turned into the translator. |
 | `translation_gpu` | auto | Managed translation device. Accepts `auto`, `cpu`, or a GPU ID from `rpgmrt hardware`. |
@@ -40,14 +42,17 @@ config version reports an error and the file is kept.
 | `setup_completed` | absent | Marks a completed or skipped first-run wizard. The wizard appears when `config.json` is absent. |
 | `text_fit_*` | enabled, min font 8 px | Text fitting. Set **Smallest font size** under **Playing games** or set `text_fit_min_font_size` to a whole number from 8 through 96. Earlier configs use 8 px when the key is absent and retain explicitly chosen sizes within this range. See [Text fitting](text-fit.md). |
 | `copy_mode_default` | false | **Write new games into a game copy** (Settings → Playing games). Off: new MV and MZ games use load-time translation, with the [translation file](translation-file.md) beside the game's executable and a thin working copy. On: new games get a full working copy with the translations written into its files. Each game remembers its own choice; changing this never switches a game that already has one. |
-| `copy_mode_games` | absent | Each game's choice, by game key: `true` for a game copy, `false` for load-time translation. Set from the game page's **⋯** menu (**Write translations into a game copy**) or by `--mode` on `translate`, `inject` and `launch`, which also switch a game that already has a working copy. A game with no entry that already has a full working copy with translated data files (made before 1.1) is recorded as a game copy the first time it is seen. Engines other than MV and MZ always use a game copy. |
-| `draw_time_games` | absent | Games translated on screen only, by game key (`true`). Set by `--mode draw_time` on `translate`, `inject` and `launch`; any other `--mode` removes the game's entry. A game copy choice in `copy_mode_games` wins over it. A game with no entry whose working copy already runs the plugin in draw-time mode keeps that mode. |
+| `games` | absent | One record per game key. The optional `mode` is `"load_time"`, `"draw_time"` or `"copy"`. Set it from the game page's **⋯** menu or with `--mode` on `translate`, `inject` and `launch`. The optional `auto_fix` boolean is set by the game page toggle. Omitted choices inherit the existing working copy's mode or the applicable default. Engines without load-time translation always use a game copy. |
 | `translation_mode` | absent | Overrides every game's choice when set by hand: `"copy"` writes translations into the working copy's files; `"load_time"` keeps them in the translation file and leaves the copy's data files original; `"draw_time"` uses the same file and copy, but changes nothing in the game's memory and applies every translation where text is drawn ([The translation file](translation-file.md#translate-on-screen-only)). |
 | `working_copy` | absent | Overrides how working copies are built when set by hand: `"thin"` clones or hard-links what the game only reads, `"full"` copies every file (clones still apply). Without it, load-time translation builds a thin copy and a game copy a full one. |
 | `text_backstop_enabled` | `true` | Apply cached runtime text substitutions when drawing. Re-inject to apply a setting change. |
 | `keep_activity_log` | true | Save typed Activity events locally, including any game text they contain. Set under **Settings → Activity**. |
 | `activity_keep_days`, `activity_keep_mb` | 30, 200 | Maximum age in days since a session started and total size of saved Activity logs in MB (1 MB = 1,000,000 bytes). RPGMrt prunes the oldest saved sessions first and keeps files still being written. |
 | `trace_api` | false | also dump the raw body of every API call to the log — see *What a call is doing* below |
+
+RPGMrt reads the old `copy_mode_games`, `draw_time_games` and
+`auto_fix_games` maps and combines them under `games` on save. When both
+old mode flags are true, the game copy choice wins.
 
 ## Expert translation overrides
 
@@ -62,7 +67,7 @@ when the GUI saves other settings.
 | `batch_strings`, `batch_chars` | 40, 4500 | Limits on strings and source characters per batch. |
 | `parallel_requests` | 16 | Maximum in-flight batches (1–64). Each run starts at one. RPGMrt increases concurrency as successful throughput rises and backs off on rate limits, latency increases or errors. |
 | `temperature`, `timeout` | 0.3, 600 | Request sampling temperature and time-out in seconds (minimum 30). |
-| `no_thinking`, `thinking_effort` | false, `"xhigh"` | `no_thinking` overrides the level. RPGMrt sends a reasoning control the endpoint has proved it can interpret, and reports when a reasoning endpoint cannot switch thinking off. Source-language detection always requests thinking off. |
+| `no_thinking`, `thinking_effort` | false, `"xhigh"` | The **Thinking** menu in **Translator → In use** edits these shared settings when a connection's control has been measured. **Off** sets `no_thinking` and keeps the saved level. Choosing a level or **On** clears that override. **On** uses the default if the saved level is off. The file also accepts `"off"` (or `"none"`), `"minimal"`, and `"max"`. A verified budget control uses `"low"` through `"xhigh"`. Tuned models manage thinking themselves. Source-language detection always requests thinking off. |
 | `max_tokens` | null | Legacy endpoint cap for non-translation requests that have no stage cap. The retry ladder raises a cap for empty replies at a token limit. |
 
 On first read, a config with the v1 endpoint fields `api_url`, `api_key` or

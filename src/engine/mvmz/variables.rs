@@ -418,7 +418,7 @@ impl Evidence {
                 || super::formatspec::map_display(&file, &[]).is_some()
                 || super::formatspec::system_display(&file, &[]).is_some();
             match data::load_data_file(&layout::data_path(game, &file)) {
-                Ok((value, _)) => evidence.walk(&value, &game.engine, stock, &mut input),
+                Ok((value, _)) => evidence.walk(&value, game.engine.as_str(), stock, &mut input),
                 Err(_) => evidence.opaque = true,
             }
         }
@@ -431,7 +431,7 @@ impl Evidence {
             }
             if let Some(params) = plugins_meta::parameters(entry) {
                 let value = Value::Object(params.clone());
-                evidence.walk(&value, &game.engine, false, &mut input);
+                evidence.walk(&value, game.engine.as_str(), false, &mut input);
             }
         }
         // Preserve the manual popup policy for games that opt into it, but

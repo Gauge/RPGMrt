@@ -179,7 +179,7 @@ pub(super) fn display_language(name: &str) -> String {
 ///   is a real setup, not a mistake for the menu to erase.
 pub(super) fn model_menu(
     current: &str,
-    served: &[String],
+    served: &[provider::EndpointModel],
     verdicts: &[(String, Option<bool>)],
 ) -> Vec<(String, String)> {
     let mark = |n: &str| match verdicts.iter().find(|(m, _)| m == n).map(|(_, t)| *t) {
@@ -187,17 +187,25 @@ pub(super) fn model_menu(
         Some(Some(false)) => Some("answers directly"),
         _ => None,
     };
-    let mut names: Vec<&String> = served.iter().collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    let mut rows: Vec<(String, String)> = names
-        .into_iter()
-        .map(|n| match mark(n) {
-            Some(v) => (n.clone(), format!("{n} · {v}")),
-            None => (n.clone(), n.clone()),
+    let mut rows: Vec<(String, String)> = served
+        .iter()
+        .map(|model| {
+            let mut label = model
+                .name
+                .as_ref()
+                .map_or_else(|| model.id.clone(), |name| format!("{name} ({})", model.id));
+            if let Some(context) = model.context_window {
+                label.push_str(&format!(" · {} tokens", format_count(context)));
+            }
+            if let Some(verdict) = mark(&model.id) {
+                label.push_str(&format!(" · {verdict}"));
+            }
+            (model.id.clone(), label)
         })
         .collect();
+    rows.sort_by_key(|(_, label)| label.to_lowercase());
     let cur = current.trim();
-    if !cur.is_empty() && !served.iter().any(|m| m == cur) {
+    if !cur.is_empty() && !served.iter().any(|m| m.id == cur) {
         rows.push((
             cur.to_string(),
             format!("{cur} · not listed by this endpoint"),
@@ -265,7 +273,7 @@ pub(super) fn model_combo(
             let q = filter.trim().to_lowercase();
             let shown: Vec<&(String, String)> = rows
                 .iter()
-                .filter(|(name, _)| q.is_empty() || name.to_lowercase().contains(&q))
+                .filter(|(_, label)| q.is_empty() || label.to_lowercase().contains(&q))
                 .collect();
             if shown.is_empty() {
                 ui.label(dim(&format!(

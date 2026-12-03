@@ -7,10 +7,10 @@
 //! every later batch. A fingerprint of the files the scan reads (and of the
 //! settings that steer it) decides when it must be read again.
 
+use crate::config::Settings;
 use crate::detect::Game;
 use crate::engine::mvmz::lookahead::Candidate;
 use crate::extract::Extraction;
-use serde_json::{Map, Value};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,7 +45,7 @@ pub(crate) struct Scan {
     /// in the fingerprint. Computed on first use.
     lookahead: OnceLock<Vec<Candidate>>,
     /// Drawn text back to the extracted line it came from.
-    pub(crate) resolver: crate::autofix::resolve::Resolver,
+    pub(crate) resolver: crate::engine::mvmz::resolve::Resolver,
     /// Each location's scene group, read on first use.
     groups: OnceLock<Vec<crate::engine::mvmz::scenes::Group>>,
 }
@@ -54,7 +54,9 @@ impl Scan {
     pub(crate) fn new(fingerprint: u64, ex: Extraction<'static>) -> Self {
         Self {
             fingerprint,
-            resolver: crate::autofix::resolve::Resolver::new(ex.unique.iter().map(String::as_str)),
+            resolver: crate::engine::mvmz::resolve::Resolver::new(
+                ex.unique.iter().map(String::as_str),
+            ),
             ex,
             lookahead: OnceLock::new(),
             groups: OnceLock::new(),
@@ -68,7 +70,7 @@ impl Scan {
         if let Some(groups) = self.groups.get() {
             return Ok(groups);
         }
-        let groups = crate::improve::scene::groups(game, &self.ex)?;
+        let groups = super::scene::groups(game, &self.ex)?;
         Ok(self.groups.get_or_init(|| groups))
     }
 
@@ -96,7 +98,7 @@ impl ScanMemo {
     pub(crate) fn get_or_scan(
         &self,
         game: &Game,
-        cfg: &Map<String, Value>,
+        cfg: &Settings,
         scan: impl FnOnce() -> anyhow::Result<Extraction<'static>>,
     ) -> anyhow::Result<(Arc<Scan>, bool)> {
         let _building = self
@@ -141,16 +143,7 @@ impl ScanMemo {
     }
 }
 
-/// Files RPGMrt itself writes into a game folder: the translation file and
-/// its backup, its plugins, logs, live tables and monitor feeds. None of them
-/// is game data a scan reads, and they change while the game is played.
-fn written_by_rpgmrt(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("rpgmrt")
-        || lower.starts_with(".rpgmrt")
-        || lower.starts_with("translatortextfit")
-        || lower.ends_with(".bak")
-}
+use crate::game_store::written_by_rpgmrt;
 
 thread_local! {
     static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -166,21 +159,23 @@ pub(crate) fn walks_on_this_thread() -> usize {
 /// The scan's inputs: every file it can read, by size and modification time,
 /// the settings above and the language pair. Files RPGMrt writes are left
 /// out, so its own writes during play never make the scan stale.
-pub(crate) fn fingerprint(game: &Game, cfg: &Map<String, Value>) -> u64 {
+pub(crate) fn fingerprint(game: &Game, cfg: &Settings) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for key in SCAN_KEYS
         .iter()
         .chain(&["source_language", "target_language"])
     {
         key.hash(&mut hasher);
-        cfg.get(*key).map(Value::to_string).hash(&mut hasher);
+        cfg.value(key)
+            .map(|value| value.to_string())
+            .hash(&mut hasher);
     }
     let mut files = Vec::new();
     walk(&game.path, &game.path, &mut files);
     files.sort();
     files.hash(&mut hasher);
     // A source detected and saved later also changes the scan.
-    crate::flow::game_source_language(cfg, None, &game.path)
+    crate::lang::selection::game_source_language(cfg, None, &game.path)
         .ok()
         .flatten()
         .hash(&mut hasher);
@@ -281,7 +276,7 @@ mod tests {
     #[test]
     fn files_rpgmrt_writes_during_play_keep_the_session_scan() {
         let game = fixture("writes");
-        let cfg = Map::new();
+        let cfg = Settings::default();
         let memo = ScanMemo::default();
         let (_, reused) = memo.get_or_scan(&game, &cfg, || Ok(empty())).unwrap();
         assert!(!reused);
@@ -303,7 +298,8 @@ mod tests {
         // A live write rewrites the translation file again.
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(
-            game.path.join("rpgmrt-translation.japanese-english.json"),
+            game.path
+                .join(crate::game_store::file_name("Japanese", "English")),
             r#"{"live": [1]}"#,
         )
         .unwrap();
@@ -321,7 +317,7 @@ mod tests {
     #[test]
     fn the_ui_side_never_walks_or_waits_for_a_scan() {
         let game = fixture("current");
-        let cfg = Map::new();
+        let cfg = Settings::default();
         let memo = Arc::new(ScanMemo::default());
         memo.get_or_scan(&game, &cfg, || Ok(empty())).unwrap();
         // A data file changes; the next batch's scan is slow.

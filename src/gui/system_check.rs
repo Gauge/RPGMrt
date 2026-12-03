@@ -407,7 +407,7 @@ impl App {
                 // Check again in Settings reports in place; it doesn't pop up.
                 self.system.popup = None;
             }
-            let mut popup = config::get_bool(&self.cfg, requirements::POPUP_KEY, true);
+            let mut popup = self.cfg.diagnostics.system_check_popup.unwrap_or(true);
             if ui
                 .checkbox(&mut popup, "Show a popup when something is missing")
                 .changed()

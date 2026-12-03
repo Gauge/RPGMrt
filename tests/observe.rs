@@ -86,6 +86,151 @@ fn feed_accepts_legacy_and_current_snapshots_and_refuses_future_versions() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn near_full_monitor_feed() -> String {
+    let mut old = String::new();
+    let padding = "x".repeat(48 * 1024);
+    for tick in 1..=170 {
+        old.push_str(&format!(
+            "{{\"v\":3,\"tick\":{tick},\"text\":\"{padding}\"}}\n"
+        ));
+    }
+    let final_row = "{\"v\":3,\"tick\":9001,\"text\":\"";
+    let fill = 8 * 1024 * 1024 - old.len() - final_row.len() - 4;
+    old.push_str(final_row);
+    old.extend(std::iter::repeat_n('x', fill));
+    old.push_str("\"}\n");
+    old
+}
+
+fn stage_observer(dir: &std::path::Path) -> &'static str {
+    let name = "RPGMrtObserve.js";
+    std::fs::write(dir.join(name), PLUGIN_JS).unwrap();
+    name
+}
+
+fn write_monitor_snapshots(dir: &std::path::Path, mode: Option<&str>) -> Vec<u8> {
+    let fixture = "typewriter_monitor.js";
+    std::fs::write(dir.join(fixture), include_bytes!("typewriter_monitor.js")).unwrap();
+    let mut command = std::process::Command::new("node");
+    command
+        .args([fixture, stage_observer(dir)])
+        .arg(
+            serde_json::json!({
+                "frame": ["[", "]"], "text": "synthetic text", "testRotation": mode.is_none()
+            })
+            .to_string(),
+        )
+        .env("RPGMRT_OBSERVE", "fixture")
+        .env_remove("RPGMRT_DIAGNOSTIC")
+        .env_remove("RPGMRT_EXPLORER")
+        .current_dir(dir);
+    match mode {
+        Some("diagnostic") => command.env("RPGMRT_DIAGNOSTIC", "1"),
+        Some("explorer") => command.env("RPGMRT_EXPLORER", "{}"),
+        _ => &mut command,
+    };
+    let output = command
+        .output()
+        .expect("Node.js is required for the observer plugin fixtures");
+    assert!(output.status.success(), "{output:?}");
+    output.stdout
+}
+
+#[test]
+fn monitor_plugin_rotates_after_sharing_errors_and_keeps_recent_complete_rows() {
+    let dir = tempdir("bounded-plugin");
+    let feed = dir.join(FEED_FILE);
+    std::fs::write(&feed, near_full_monitor_feed()).unwrap();
+    let transport: Value = serde_json::from_slice(&write_monitor_snapshots(&dir, None)).unwrap();
+    assert_eq!(transport["renames"], 6);
+    let temps = transport["tempNames"].as_array().unwrap();
+    assert_eq!(temps.len(), 3);
+    assert_ne!(temps[0], temps[1]);
+    assert_ne!(temps[1], temps[2]);
+    let retained = std::fs::read_to_string(&feed).unwrap();
+    assert!(retained.len() <= 8 * 1024 * 1024);
+    let rows: Vec<Value> = retained
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(rows.iter().any(|row| row["tick"] == 9001));
+    assert!(!rows
+        .iter()
+        .any(|row| row.get("text").is_some() && row["tick"] == 1));
+    assert!(rows.last().unwrap().get("text").is_none());
+    assert!(!std::fs::read_dir(&dir).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tmp-")
+    }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn explorer_and_diagnostics_keep_the_whole_monitor_feed() {
+    let original = near_full_monitor_feed();
+    for mode in ["explorer", "diagnostic"] {
+        let dir = tempdir(mode);
+        let feed = dir.join(FEED_FILE);
+        std::fs::write(&feed, &original).unwrap();
+        write_monitor_snapshots(&dir, Some(mode));
+        let finished = std::fs::read_to_string(&feed).unwrap();
+        assert!(finished.len() > 8 * 1024 * 1024, "{mode}");
+        assert!(finished.starts_with(&original), "{mode}");
+        assert!(finished[original.len()..]
+            .lines()
+            .all(|line| serde_json::from_str::<Value>(line).is_ok()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn monitor_tail_mirrors_a_replaced_feed_without_replaying_its_overlap() {
+    let dir = tempdir("tail-rotation");
+    let feed = dir.join(FEED_FILE);
+    let collector = Collector::new(dir.clone()).unwrap();
+    let snapshot = |tick| format!("{{\"v\":3,\"tick\":{tick}}}\n");
+    std::fs::write(&feed, snapshot(1) + &snapshot(2)).unwrap();
+    let mut polls = 0;
+    tail_and_display(
+        &feed,
+        &collector,
+        || {
+            polls += 1;
+            if polls == 2 {
+                let temp = feed.with_extension("tmp");
+                std::fs::write(&temp, snapshot(2) + &snapshot(3) + &snapshot(4)).unwrap();
+                std::fs::rename(temp, &feed).unwrap();
+            }
+            polls == 2
+        },
+        &mut |_| {},
+    );
+    let mirror = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("feed-")
+        })
+        .unwrap();
+    let ticks: Vec<_> = std::fs::read_to_string(mirror)
+        .unwrap()
+        .lines()
+        .map(|row| {
+            serde_json::from_str::<Value>(row).unwrap()["tick"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ticks, [1, 2, 3, 4]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn serves_feed_and_status() {
     let dir = tempdir("serve");
@@ -1075,7 +1220,7 @@ assert.equal(JSON.stringify(snapshot).includes(first), false);
 "#;
     let output = std::process::Command::new("node")
         .args(["-e", script])
-        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/RPGMrtObserve.js"))
+        .arg(stage_observer(&dir))
         .env("RPGMRT_OBSERVE", "fixture")
         .current_dir(&dir)
         .output()
@@ -1202,7 +1347,7 @@ assert.deepEqual(snapshots[1].overflow, []);
 "#;
     let output = std::process::Command::new("node")
         .args(["-e", script])
-        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/RPGMrtObserve.js"))
+        .arg(stage_observer(&dir))
         .env("RPGMRT_OBSERVE", "fixture")
         .current_dir(&dir)
         .output()
@@ -1255,7 +1400,7 @@ assert.deepEqual(visible, [answer]);
 "#;
     let output = std::process::Command::new("node")
         .args(["-e", script])
-        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/RPGMrtObserve.js"))
+        .arg(stage_observer(&dir))
         .env("RPGMRT_OBSERVE", "fixture")
         .current_dir(&dir)
         .output()

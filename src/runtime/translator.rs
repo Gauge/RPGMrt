@@ -1,8 +1,13 @@
-use super::{catalogue_models, CatalogueEntry, DownloadProgress, Fit, Hardware, ManagedModel};
+use super::{
+    catalogue_models, prompt_profile, CatalogueEntry, DeviceKind, DownloadProgress, Fit, Hardware,
+    LanguagePair, ManagedModel,
+};
 use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// A release catalogue model, or a GGUF the user added (`user-…` IDs).
@@ -15,17 +20,75 @@ pub fn catalogue_model(id: &str) -> Result<&'static CatalogueEntry> {
         .with_context(|| format!("Catalogue model {id} is unavailable"))
 }
 
+#[cfg(test)]
 const FAST: &str = "index-translate-2b";
-const RECOMMENDED: &str = "index-translate-9b";
+#[cfg(test)]
+const INDEX_9B: &str = "index-translate-9b";
 
-/// Returns the recommended model and the fast option, when available.
-///
-/// Follows the hardware tiers. The low and
-/// mid tiers (no usable GPU, a built-in GPU whatever its shared memory, or up
-/// to 6 GB of dedicated VRAM) get the fast small model: Index 9B on the CPU
-/// runs about 14 lines/min, and in one tight slot on 6 GB it misses the
-/// mid-tier target. From 8 GB of dedicated VRAM the 9B is recommended when it
-/// fits the GPU. A GPU the probe cannot classify counts as discrete.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecommendationTiers {
+    cpu: String,
+    small_gpu: String,
+    mid_gpu: String,
+    large_gpu: String,
+    large_gpu_above_gib: u64,
+}
+
+type Recommendations = HashMap<Option<LanguagePair>, RecommendationTiers>;
+
+fn recommendation_table() -> Result<&'static Recommendations> {
+    static TABLE: OnceLock<Result<Recommendations, String>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let load = || -> Result<Recommendations> {
+                let rows: HashMap<String, RecommendationTiers> =
+                    serde_json::from_str(include_str!("../../catalogue/recommendations.json"))
+                        .context("read catalogue recommendations")?;
+                let mut table = HashMap::new();
+                for (key, tiers) in rows {
+                    let pair = if key == "*" {
+                        None
+                    } else {
+                        Some(LanguagePair::parse(&key)?)
+                    };
+                    for id in [
+                        &tiers.cpu,
+                        &tiers.small_gpu,
+                        &tiers.mid_gpu,
+                        &tiers.large_gpu,
+                    ] {
+                        let entry = catalogue_models()?
+                            .find(|entry| entry.id == *id)
+                            .with_context(|| format!("Unknown recommended catalogue model {id}"))?;
+                        anyhow::ensure!(
+                            entry.replaced_by.is_none(),
+                            "Recommended model {id} was replaced"
+                        );
+                        let profile = prompt_profile(&entry.prompt_profile)?;
+                        anyhow::ensure!(
+                            pair.as_ref().map_or_else(
+                                || profile.directions.is_empty(),
+                                |pair| pair.supported_by(profile)
+                            ),
+                            "Recommended model {id} does not support {key}"
+                        );
+                    }
+                    anyhow::ensure!(
+                        table.insert(pair, tiers).is_none(),
+                        "Duplicate recommendation for {key}"
+                    );
+                }
+                anyhow::ensure!(table.contains_key(&None), "Missing wildcard recommendation");
+                Ok(table)
+            };
+            load().map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// The recommendation for an unknown pair and its small, CPU-capable option.
 pub fn recommendation(
     hardware: &Hardware,
     cpu_only: bool,
@@ -33,25 +96,57 @@ pub fn recommendation(
     Option<&'static CatalogueEntry>,
     Option<&'static CatalogueEntry>,
 )> {
-    // Above the mid tier; 8 GB cards that report a little under 8 GiB count.
-    const MID_TIER_MAX_VRAM_BYTES: u64 = 6 << 30;
-    let fast = catalogue_model(FAST)?;
-    let fast = (fast.match_hardware(hardware, cpu_only).fit != Fit::WontFit).then_some(fast);
-    // The MVP recommendation uses the Japanese → English quality trial.
-    // Per-pair recommendations need their own measurements.
-    let preferred = catalogue_model(RECOMMENDED)?;
-    let upper_tier = hardware
+    let table = recommendation_table()?;
+    pick_recommendation(&table[&None], hardware, cpu_only)
+}
+
+/// The recommendation for a known pair, falling back to the wildcard policy.
+pub fn recommendation_for_pair(
+    pair: &LanguagePair,
+    hardware: &Hardware,
+    cpu_only: bool,
+) -> Result<Option<&'static CatalogueEntry>> {
+    let table = recommendation_table()?;
+    let tiers = table.get(&Some(pair.clone())).unwrap_or(&table[&None]);
+    Ok(pick_recommendation(tiers, hardware, cpu_only)?.0)
+}
+
+fn pick_recommendation(
+    tiers: &RecommendationTiers,
+    hardware: &Hardware,
+    cpu_only: bool,
+) -> Result<(
+    Option<&'static CatalogueEntry>,
+    Option<&'static CatalogueEntry>,
+)> {
+    const GIB: u64 = 1 << 30;
+    let gpu = hardware
         .select(cpu_only)
         .gpu_index
-        .map(|index| &hardware.gpus[index])
-        .filter(|gpu| gpu.kind != super::DeviceKind::Integrated)
-        .and_then(|gpu| gpu.vram_bytes)
-        .is_some_and(|bytes| bytes > MID_TIER_MAX_VRAM_BYTES);
-    let fits_gpu = matches!(
-        preferred.match_hardware(hardware, cpu_only).fit,
-        Fit::Recommended | Fit::TightGpu
-    );
-    Ok(((upper_tier && fits_gpu).then_some(preferred).or(fast), fast))
+        .map(|i| &hardware.gpus[i]);
+    let gpu_tiers = [&tiers.small_gpu, &tiers.mid_gpu, &tiers.large_gpu];
+    let gpu_tier_count = match gpu {
+        Some(gpu) if gpu.kind == DeviceKind::Integrated => usize::from(gpu.usable_vram().is_some()),
+        Some(gpu) => match gpu.vram_bytes {
+            Some(bytes) if bytes > tiers.large_gpu_above_gib * GIB => 3,
+            Some(bytes) if bytes >= 7 * GIB / 2 => 2,
+            Some(_) => 1,
+            None => 0,
+        },
+        None => 0,
+    };
+    let fast = catalogue_model(&tiers.cpu)?;
+    let fast = (fast.match_hardware(hardware, cpu_only).fit != Fit::WontFit).then_some(fast);
+    for id in gpu_tiers[..gpu_tier_count].iter().rev() {
+        let candidate = catalogue_model(id)?;
+        if matches!(
+            candidate.match_hardware(hardware, cpu_only).fit,
+            Fit::Recommended | Fit::TightGpu
+        ) {
+            return Ok((Some(candidate), fast));
+        }
+    }
+    Ok((fast, fast))
 }
 
 #[derive(Default)]
@@ -79,17 +174,22 @@ impl ManagedSession {
     ) -> Result<Arc<ManagedModel>> {
         let entry = catalogue_model(id)?;
         let (_, device, _) = entry.placement(hardware, cpu_only);
-        self.ensure_model(entry, device, || {
-            #[cfg(all(test, target_os = "linux"))]
-            if let Some(executable) = &self.fixture {
-                return ManagedModel::start_fixture(home, entry, executable);
-            }
-            ManagedModel::start(home, entry, hardware, cpu_only, progress)
-        })
+        self.ensure_model(
+            entry,
+            device,
+            |model| model.health(Duration::ZERO),
+            || {
+                #[cfg(all(test, target_os = "linux"))]
+                if let Some(executable) = &self.fixture {
+                    return ManagedModel::start_fixture(home, entry, executable);
+                }
+                ManagedModel::start(home, entry, hardware, cpu_only, progress)
+            },
+        )
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    fn with_fake_server(executable: std::path::PathBuf) -> Self {
+    pub(crate) fn with_fake_server(executable: std::path::PathBuf) -> Self {
         Self {
             fixture: Some(executable),
             ..Self::default()
@@ -100,27 +200,45 @@ impl ManagedSession {
         &self,
         entry: &'static CatalogueEntry,
         device: super::Device,
+        health: impl Fn(&ManagedModel) -> Result<()>,
         start: impl FnOnce() -> Result<ManagedModel>,
     ) -> Result<Arc<ManagedModel>> {
-        let (generation, previous) = {
-            let mut state = self.state.lock().expect("managed session state");
-            if let Some((active, current, model)) = &state.model {
-                if *active == entry.id
-                    && current.same_placement(&device)
-                    && model.endpoint(Duration::ZERO).is_ok()
-                {
-                    return Ok(model.clone());
+        let (generation, previous) = loop {
+            let (generation, observed) = {
+                let state = self.state.lock().expect("managed session state");
+                if state.starting {
+                    bail!("The managed translator is already starting");
                 }
-            }
+                (state.generation, state.model.clone())
+            };
+            let reusable = observed.as_ref().is_some_and(|(id, current, model)| {
+                *id == entry.id && current.same_placement(&device) && health(model).is_ok()
+            });
+            let mut state = self.state.lock().expect("managed session state");
+            anyhow::ensure!(
+                state.generation == generation,
+                "The managed translator selection changed during startup"
+            );
             if state.starting {
                 bail!("The managed translator is already starting");
             }
+            let same_model = match (&observed, &state.model) {
+                (Some((_, _, observed)), Some((_, _, current))) => Arc::ptr_eq(observed, current),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same_model {
+                continue;
+            }
+            if reusable {
+                return Ok(observed.expect("a reusable model was observed").2);
+            }
             state.starting = true;
-            (state.generation, state.model.take())
+            break (generation, state.model.take());
         };
         let result = (|| {
             if let Some((_, _, old)) = previous {
-                old.shutdown()?;
+                old.backend().stop()?;
             }
             start().map(Arc::new)
         })();
@@ -129,7 +247,7 @@ impl ManagedSession {
         let model = result?;
         if state.generation != generation {
             drop(state);
-            model.shutdown()?;
+            model.backend().stop()?;
             bail!("The managed translator selection changed during startup");
         }
         state.model = Some((&entry.id, device, model.clone()));
@@ -144,6 +262,17 @@ impl ManagedSession {
             .model
             .as_ref()
             .map(|(id, _, _)| *id)
+    }
+
+    /// The parallel slots of `id`'s running server, if that model is running.
+    pub(crate) fn active_slots(&self, id: &str) -> Option<usize> {
+        self.state
+            .lock()
+            .expect("managed session state")
+            .model
+            .as_ref()
+            .filter(|(active, _, _)| *active == id)
+            .map(|(_, _, model)| model.capacity().map_or(1, |capacity| capacity.max()))
     }
 
     pub(crate) fn active_device(&self) -> Option<crate::activity::TranslatorDevice> {
@@ -162,7 +291,7 @@ impl ManagedSession {
             state.model.take()
         };
         if let Some((_, _, model)) = model {
-            model.shutdown()?;
+            model.backend().stop()?;
         }
         Ok(())
     }
@@ -172,6 +301,70 @@ impl ManagedSession {
 mod tests {
     use super::*;
     use crate::runtime::{DeviceKind, Gpu};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn session_reads_and_stop_can_run_during_a_health_check() {
+        use crate::runtime::tests::TestHome;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+        use std::thread;
+
+        let home = TestHome::new();
+        let script = home.path().join("sidecar");
+        std::fs::write(&script, "#!/bin/bash\nprintf RCT1\nIFS= read -r command\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let entry = catalogue_model("quickmt-ja-en-v2").unwrap();
+        let session = Arc::new(ManagedSession::with_fake_server(script));
+        let hardware = Hardware::default();
+        thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    session
+                        .ensure(home.path(), &entry.id, &hardware, true, |_| {
+                            ControlFlow::Continue(())
+                        })
+                        .unwrap()
+                })
+                .join()
+                .unwrap()
+        });
+
+        let (started, checking) = mpsc::channel();
+        let (release, finish) = mpsc::channel();
+        let (stopped, stop_result) = mpsc::channel();
+        let worker = {
+            let session = session.clone();
+            thread::spawn(move || {
+                session.ensure_model(
+                    entry,
+                    hardware.select(true),
+                    |_| {
+                        started.send(()).unwrap();
+                        finish.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(())
+                    },
+                    || panic!("a stopped selection must not restart"),
+                )
+            })
+        };
+        checking.recv_timeout(Duration::from_secs(3)).unwrap();
+        let stopper = thread::spawn(move || {
+            let device = session.active_device();
+            stopped.send((device, session.stop())).unwrap();
+        });
+        let result = stop_result.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        let (device, stopped) = result.expect("the health check held the session lock");
+        assert!(matches!(
+            device,
+            Some(crate::activity::TranslatorDevice::Cpu)
+        ));
+        stopped.unwrap();
+        let error = worker.join().unwrap().err().unwrap();
+        assert!(error.to_string().contains("selection changed"));
+        stopper.join().unwrap();
+    }
 
     const GIB: u64 = 1 << 30;
 
@@ -197,102 +390,142 @@ mod tests {
         }
     }
 
-    fn picks(hardware: &Hardware, cpu_only: bool) -> (Option<&'static str>, Option<&'static str>) {
-        let (recommended, fast) = recommendation(hardware, cpu_only).unwrap();
-        (
-            recommended.map(|model| model.id.as_str()),
-            fast.map(|model| model.id.as_str()),
-        )
-    }
+    const PLAMO_SMALL: &str = "plamo-3-translate-0-8b";
+    const PLAMO_MID: &str = "plamo-3-translate-2b";
 
-    #[test]
-    fn cpu_only_pcs_get_index_2b_never_the_slow_9b() {
-        // Plenty of RAM for the 9B on the CPU, but it would take hours.
-        let no_gpu = synthetic(64, None);
-        assert_eq!(picks(&no_gpu, false), (Some(FAST), Some(FAST)));
-        // A capable GPU with the CPU-only switch on is the CPU tier too.
-        let laptop = synthetic(22, Some(8));
-        assert_eq!(picks(&laptop, true), (Some(FAST), Some(FAST)));
+    fn hardware_cases() -> Vec<(&'static str, Hardware, bool, &'static str, &'static str)> {
+        let mut reported = synthetic(22, Some(8));
+        reported.gpus[0].vram_bytes = Some(7782 << 20); // 7.6 GiB
+        let mut integrated = synthetic(32, Some(2));
+        integrated.gpus[0].kind = DeviceKind::Integrated;
+        integrated.gpus[0].shared_vram_bytes = Some(16 * GIB);
         let mut unverified = synthetic(32, Some(8));
         unverified.gpus[0].vram_bytes = None;
-        assert_eq!(picks(&unverified, false), (Some(FAST), Some(FAST)));
-    }
-
-    #[test]
-    fn four_gb_gpus_get_index_2b() {
-        assert_eq!(
-            picks(&synthetic(16, Some(4)), false),
-            (Some(FAST), Some(FAST))
-        );
-        assert_eq!(
-            picks(&synthetic(7, Some(4)), false),
-            (Some(FAST), Some(FAST))
-        );
-        assert_eq!(
-            picks(&synthetic(16, Some(2)), false),
-            (Some(FAST), Some(FAST))
-        );
-    }
-
-    #[test]
-    fn six_gb_and_smaller_mid_tier_gpus_get_index_2b() {
-        // The 9B fits 6 GB in one tight slot, but misses the mid-tier target.
-        for vram in [5, 6] {
-            assert_eq!(
-                picks(&synthetic(16, Some(vram)), false),
-                (Some(FAST), Some(FAST)),
-                "{vram} GB"
-            );
-        }
-    }
-
-    #[test]
-    fn built_in_gpus_get_index_2b_whatever_their_shared_memory() {
-        let mut igpu = synthetic(32, Some(2));
-        igpu.gpus[0].kind = DeviceKind::Integrated;
-        igpu.gpus[0].shared_vram_bytes = Some(16 * GIB);
-        assert_eq!(picks(&igpu, false), (Some(FAST), Some(FAST)));
-        igpu.gpus[0].vram_bytes = Some(8 * GIB);
-        assert_eq!(picks(&igpu, false), (Some(FAST), Some(FAST)));
-        igpu.gpus[0].vram_bytes = None;
-        assert_eq!(picks(&igpu, false), (Some(FAST), Some(FAST)));
-    }
-
-    #[test]
-    fn gpus_the_probe_cannot_classify_count_as_discrete() {
-        let mut unknown = synthetic(22, Some(8));
+        let mut unusable = synthetic(32, Some(12));
+        unusable.gpus[0].cuda_uuid = None;
+        let mut unknown = synthetic(32, Some(12));
         unknown.gpus[0].kind = DeviceKind::Unknown;
-        assert_eq!(picks(&unknown, false), (Some(RECOMMENDED), Some(FAST)));
-        unknown.gpus[0].vram_bytes = Some(6 * GIB);
-        assert_eq!(picks(&unknown, false), (Some(FAST), Some(FAST)));
+
+        vec![
+            ("CPU", synthetic(64, None), false, PLAMO_SMALL, FAST),
+            (
+                "forced CPU",
+                synthetic(22, Some(12)),
+                true,
+                PLAMO_SMALL,
+                FAST,
+            ),
+            ("unverified VRAM", unverified, false, PLAMO_SMALL, FAST),
+            ("no GPU backend", unusable, false, PLAMO_SMALL, FAST),
+            ("2 GiB", synthetic(16, Some(2)), false, PLAMO_SMALL, FAST),
+            ("4 GiB", synthetic(16, Some(4)), false, PLAMO_MID, FAST),
+            ("6 GiB", synthetic(16, Some(6)), false, PLAMO_MID, FAST),
+            ("8 GiB reporting 7.6", reported, false, PLAMO_MID, INDEX_9B),
+            ("8 GiB", synthetic(22, Some(8)), false, PLAMO_MID, INDEX_9B),
+            ("12 GiB", synthetic(32, Some(12)), false, INDEX_9B, INDEX_9B),
+            (
+                "12 GiB unknown GPU kind",
+                unknown,
+                false,
+                INDEX_9B,
+                INDEX_9B,
+            ),
+            ("integrated", integrated, false, PLAMO_SMALL, FAST),
+        ]
     }
 
     #[test]
-    fn eight_gb_gpus_get_index_9b() {
-        assert_eq!(
-            picks(&synthetic(22, Some(8)), false),
-            (Some(RECOMMENDED), Some(FAST))
-        );
-        // An 8 GB card that reports a little under 8 GiB (8176 MiB).
-        let mut reported = synthetic(22, Some(8));
-        reported.gpus[0].vram_bytes = Some(8176 << 20);
-        assert_eq!(picks(&reported, false), (Some(RECOMMENDED), Some(FAST)));
-    }
-
-    #[test]
-    fn twelve_gb_and_larger_gpus_get_index_9b() {
-        for vram in [12, 16, 24] {
-            assert_eq!(
-                picks(&synthetic(32, Some(vram)), false),
-                (Some(RECOMMENDED), Some(FAST)),
-                "{vram} GB"
-            );
+    fn tiers_choose_the_pair_recommendation_and_keep_the_index_default() {
+        for (name, hardware, cpu_only, japanese, default) in hardware_cases() {
+            for (pair, expected) in [
+                ("ja:en", japanese),
+                ("en:ja", default),
+                ("ja:fr", default),
+                ("en:de", default),
+            ] {
+                let pair = LanguagePair::parse(pair).unwrap();
+                let model = recommendation_for_pair(&pair, &hardware, cpu_only)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(model.id, expected, "{name}, {pair}");
+                if model.id == PLAMO_MID {
+                    assert!(
+                        matches!(
+                            model.match_hardware(&hardware, cpu_only).fit,
+                            Fit::Recommended | Fit::TightGpu
+                        ),
+                        "{name}, {pair}"
+                    );
+                }
+            }
+            let (recommended, fast) = recommendation(&hardware, cpu_only).unwrap();
+            assert_eq!(recommended.unwrap().id, default, "{name}");
+            assert_eq!(fast.unwrap().id, FAST, "{name}");
         }
+    }
+
+    #[test]
+    fn recommendations_always_support_the_pair() {
+        for (name, hardware, cpu_only, _, _) in hardware_cases() {
+            for source in super::super::TESTED_LANGUAGES {
+                for target in super::super::TESTED_LANGUAGES
+                    .iter()
+                    .filter(|target| *target != source)
+                {
+                    let pair = LanguagePair::new(source, target).unwrap();
+                    if let Some(entry) =
+                        recommendation_for_pair(&pair, &hardware, cpu_only).unwrap()
+                    {
+                        let profile = prompt_profile(&entry.prompt_profile).unwrap();
+                        assert!(pair.supported_by(profile), "{name}, {pair}: {}", entry.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recommendation_falls_back_to_a_lower_tier_when_the_gpu_cannot_fit_the_pick() {
+        let hardware = synthetic(16, Some(4));
+        let tiers = RecommendationTiers {
+            cpu: PLAMO_SMALL.into(),
+            small_gpu: PLAMO_MID.into(),
+            mid_gpu: INDEX_9B.into(),
+            large_gpu: INDEX_9B.into(),
+            large_gpu_above_gib: 8,
+        };
+        assert_eq!(
+            pick_recommendation(&tiers, &hardware, false)
+                .unwrap()
+                .0
+                .unwrap()
+                .id,
+            PLAMO_MID
+        );
+
+        let pair = LanguagePair::parse("ja:en").unwrap();
+        let hardware = synthetic(16, Some(1));
+        let model = recommendation_for_pair(&pair, &hardware, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.id, PLAMO_SMALL);
+        assert_eq!(model.match_hardware(&hardware, false).fit, Fit::WillBeSlow);
     }
 
     #[test]
     fn nothing_is_recommended_when_no_model_fits_the_ram() {
-        assert_eq!(picks(&synthetic(2, None), true), (None, None));
+        let hardware = synthetic(1, None);
+        let pair = LanguagePair::parse("ja:en").unwrap();
+        assert!(recommendation_for_pair(&pair, &hardware, true)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            recommendation(&hardware, true)
+                .unwrap()
+                .0
+                .map(|model| &model.id),
+            None
+        );
     }
 }
 
@@ -579,7 +812,7 @@ mod flow_tests {
 
     const SWITCH_TEST: &str = "runtime::translator::flow_tests::model_switch_child";
     const SWITCH_SERVER_TEST: &str = "runtime::translator::flow_tests::fake_switch_server";
-    const SWITCH_TO: &str = RECOMMENDED;
+    const SWITCH_TO: &str = INDEX_9B;
     /// Twelve maps with two lines each: one scene, so one batch, per map.
     const MAPS: usize = 12;
 
@@ -620,6 +853,11 @@ mod flow_tests {
     #[test]
     fn a_failed_switch_pauses_translate_until_another_choice() {
         run_switch_child("fail");
+    }
+
+    #[test]
+    fn cancelling_a_model_switch_during_drain_keeps_the_old_batch_and_stops() {
+        run_switch_child("cancel");
     }
 
     #[test]
@@ -676,6 +914,7 @@ mod flow_tests {
         let hardware = Hardware::preview("cpu");
         let ctl = crate::pipeline::Ctl::silent();
         let fail = scenario == "fail";
+        let cancel = scenario == "cancel";
         let lines = std::sync::Mutex::new(Vec::<String>::new());
         let stats = std::thread::scope(|scope| {
             // The user: waits for a batch to be in flight on A, then picks B.
@@ -724,6 +963,9 @@ mod flow_tests {
                 &mut |line| {
                     println!("{line}");
                     lines.lock().unwrap().push(line.to_owned());
+                    if cancel && line.contains("model switch requested") {
+                        ctl.cancel_trigger()();
+                    }
                 },
                 &ctl,
                 Some((&session, &hardware)),
@@ -735,6 +977,39 @@ mod flow_tests {
             .flat_map(|n| [n, n + 100])
             .map(switch_source)
             .collect();
+        if cancel {
+            assert!(ctl.cancelled());
+            assert!(matches!(ctl.switch(), crate::pipeline::Switch::None));
+            let log = lines.into_inner().unwrap();
+            assert!(log
+                .iter()
+                .any(|line| line.contains("model switch requested")));
+            assert!(!log
+                .iter()
+                .any(|line| line.starts_with("Switching to") || line.starts_with("Paused:")));
+            assert_eq!(
+                fs::read_dir(&home)
+                    .unwrap()
+                    .filter_map(std::result::Result::ok)
+                    .filter(|file| file
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("fixture-server-"))
+                    .count(),
+                1,
+                "the new model never started"
+            );
+            let inflight: Vec<String> =
+                serde_json::from_slice(&fs::read(home.join("fixture-inflight")).unwrap()).unwrap();
+            assert_eq!(stats.translated, inflight.len());
+            let cache = crate::cache::TranslationCache::for_game(&game.path, "Japanese", "English")
+                .unwrap();
+            assert!(inflight
+                .iter()
+                .all(|source| cache.get_with_meta(source).is_some()));
+            session.stop().unwrap();
+            return;
+        }
         assert_eq!(stats.translated, all.len(), "every line once");
         assert!(stats.failed.is_empty() && stats.partial.is_empty());
         assert!(
@@ -980,16 +1255,23 @@ mod flow_tests {
                 let system = req["messages"][0]["content"].as_str().unwrap();
                 let user = req["messages"][1]["content"].as_str().unwrap();
                 assert!(system.starts_with("Translate game text from "), "{system}");
-                let answers = if user.contains("Hello, adventurer!") {
+                let answers = if user.contains("Don't wake the guard") {
                     assert!(user.contains("§1§") && user.contains("§2§"), "{user}");
-                    json!(["Hello there!", "Ask §1§ for §2§ before leaving."])
+                    json!(["Let the guard sleep.", "Pass the §1§blue mark§2§, then stop."])
                 } else {
                     assert!(user.contains(&format!("§1§{SOURCE}§2§")), "{user}");
                     fs::write(home.join("fixture-translate-request.json"), &bytes).unwrap();
                     json!([format!("§1§{ANSWER}§2§")])
                 };
                 let rows = answers.as_array().unwrap().len();
-                assert_eq!(req["json_schema"]["minItems"], rows);
+                // Exact for the generic profile; free in length for
+                // Index-Translate 2B (lesson 3).
+                let bounds = (&req["json_schema"]["minItems"], &req["json_schema"]["maxItems"]);
+                assert!(
+                    bounds == (&json!(rows), &json!(rows))
+                        || bounds == (&json!(1), &json!(rows + 2)),
+                    "{bounds:?}"
+                );
                 assert_eq!(req["max_tokens"], 224 + 8 * rows);
                 json!({"choices":[{"message":{"content": answers.to_string()},"finish_reason":"stop"}]})
             }.to_string();

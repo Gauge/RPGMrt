@@ -5,6 +5,7 @@
 //! collection, a tool) costs a few directory reads at most. The label is for
 //! the person reading the list; nothing else depends on it.
 
+use crate::engine::EngineKind;
 use std::path::Path;
 
 /// How deep below the folder names are read. Unreal keeps its `.utoc`
@@ -55,7 +56,7 @@ fn walk(root: &Path) -> Vec<Seen> {
 }
 
 /// The engine a folder's names point to, as the list shows it.
-pub(crate) fn engine_of(root: &Path) -> Option<&'static str> {
+pub(crate) fn engine_of(root: &Path) -> Option<EngineKind> {
     let seen = walk(root);
     let file = |test: &dyn Fn(&str) -> bool| seen.iter().any(|s| !s.dir && test(&s.name));
     let dir = |test: &dyn Fn(&str) -> bool| seen.iter().any(|s| s.dir && test(&s.name));
@@ -68,26 +69,29 @@ pub(crate) fn engine_of(root: &Path) -> Option<&'static str> {
     if file(&|name| name == "unityplayer.dll" || name == "unityplayer.so")
         || top_dir(&|name| name.ends_with("_data"))
     {
-        Some("Unity")
+        Some(EngineKind::Unity)
     } else if ext("ucas") || ext("utoc") {
-        Some("Unreal")
+        Some(EngineKind::Unreal)
     } else if ext("pck") {
-        Some("Godot")
+        Some(EngineKind::Godot)
     } else if dir(&|name| name == "renpy") || ext("rpa") {
-        Some("Ren'Py")
+        Some(EngineKind::RenPy)
     } else if dir(&|name| name == "tyrano") || file(&|name| name.starts_with("tyrano")) {
-        Some("TyranoBuilder")
+        Some(EngineKind::TyranoBuilder)
     } else if ext("xp3") {
-        Some("Kirikiri")
+        Some(EngineKind::Kirikiri)
     } else if ext("wolf") {
-        Some("Wolf RPG")
+        Some(EngineKind::WolfRpg)
     } else if file(&|name| name == "data.win") {
-        Some("GameMaker")
-    } else if seen
-        .iter()
-        .any(|s| !s.dir && s.depth == 1 && s.name == "index.html")
+        Some(EngineKind::GameMaker)
+    } else if file(&|name| name == "nw.dll" || name == "libnw.so" || name == "package.nw")
+        || seen
+            .iter()
+            .any(|s| !s.dir && s.depth == 1 && s.name == "index.html")
     {
-        Some("HTML5")
+        // Reached only when no RPG Maker layout was found: an NW.js
+        // application whose game files are packed or not RPG Maker's.
+        Some(EngineKind::Html5)
     } else {
         None
     }
@@ -109,11 +113,13 @@ pub(crate) fn has_executable(root: &Path) -> bool {
 
 /// "Unity — not supported", or "Not a game" for a folder with no engine
 /// markers and nothing to start.
-pub(crate) fn label(root: &Path) -> (&'static str, String) {
+pub(crate) fn label(root: &Path) -> (EngineKind, String) {
     match engine_of(root) {
         Some(engine) => (engine, format!("{engine} — not supported")),
-        None if has_executable(root) => ("unknown", "Unknown engine — not supported".into()),
-        None => ("unknown", "Not a game".into()),
+        None if has_executable(root) => {
+            (EngineKind::Unknown, "Unknown engine — not supported".into())
+        }
+        None => (EngineKind::Unknown, "Not a game".into()),
     }
 }
 
@@ -172,6 +178,20 @@ mod tests {
             "unreal-ucas",
             &["Game.exe", "Game/Content/Paks/Game-Windows.ucas"],
             "Unreal — not supported",
+        );
+    }
+
+    #[test]
+    fn nwjs_application_with_packed_files() {
+        check(
+            "nwjs-packed",
+            &["Launcher.exe", "Binaries/nw.dll", "Packages/Data.pak"],
+            "HTML5 — not supported",
+        );
+        check(
+            "nwjs-linux",
+            &["App/nw", "App/lib/libnw.so"],
+            "HTML5 — not supported",
         );
     }
 

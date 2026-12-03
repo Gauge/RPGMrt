@@ -12,13 +12,14 @@
 //! with clipped text is still a translated game.
 
 use super::{data::dump_plugins_js, plugins::split};
+use crate::config::Settings;
 use crate::{
     cache::TranslationCache, config::DEFAULT_TEXT_FIT_MIN_FONT_SIZE, detect::Game,
     extract::Extraction,
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeSet, fs, io, io::Write, path::Path, sync::OnceLock};
+use std::{collections::BTreeSet, fs, io, path::Path, sync::OnceLock};
 
 pub const PLUGIN_NAME: &str = "TranslatorTextFit";
 pub const PLUGIN_FILE: &str = "TranslatorTextFit.js";
@@ -48,8 +49,10 @@ fn as_bool(v: Option<&Value>, default: bool) -> bool {
     }
 }
 
-pub(crate) fn backstop_enabled(cfg: &Map<String, Value>) -> bool {
-    as_bool(cfg.get("text_backstop_enabled"), true)
+pub(crate) fn backstop_enabled(cfg: &Settings) -> bool {
+    cfg.text_fit
+        .text_backstop_enabled
+        .unwrap_or_else(|| as_bool(cfg.extra("text_backstop_enabled"), true))
 }
 
 fn as_usize(v: Option<&Value>, default: usize) -> usize {
@@ -62,8 +65,8 @@ fn as_usize(v: Option<&Value>, default: usize) -> usize {
 
 /// Translator config keys -> the plugin's parameters, with the reference
 /// tool's defaults (fit messages off, single/multi-line on, floor 12 px).
-pub fn params(cfg: &Map<String, Value>) -> Value {
-    let excluded: Vec<Value> = match cfg.get("text_fit_excluded_windows") {
+pub fn params(cfg: &Settings) -> Value {
+    let excluded: Vec<Value> = match cfg.extra("text_fit_excluded_windows") {
         Some(Value::String(s)) => s
             .split(',')
             .map(|s| s.trim())
@@ -85,7 +88,7 @@ pub fn params(cfg: &Map<String, Value>) -> Value {
     // class named here is never taken from what the plugin learned. The
     // optional margin is room kept clear at the cell's right edge for that
     // value. Not in the Settings tab, empty by default.
-    let cells: Vec<Value> = match cfg.get("text_fit_cell_widths") {
+    let cells: Vec<Value> = match cfg.extra("text_fit_cell_widths") {
         Some(Value::String(s)) => s
             .split(',')
             .map(|s| s.trim())
@@ -99,13 +102,18 @@ pub fn params(cfg: &Map<String, Value>) -> Value {
         _ => Vec::new(),
     };
     let default_min = DEFAULT_TEXT_FIT_MIN_FONT_SIZE as usize;
-    let min_font = as_usize(cfg.get("text_fit_min_font_size"), default_min).clamp(default_min, 96);
+    let min_font = cfg
+        .text_fit
+        .text_fit_min_font_size
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or_else(|| as_usize(cfg.extra("text_fit_min_font_size"), default_min))
+        .clamp(default_min, 96);
     json!({
-        "enabled": as_bool(cfg.get("text_fit_enabled"), true),
+        "enabled": cfg.text_fit.text_fit_enabled.unwrap_or_else(|| as_bool(cfg.extra("text_fit_enabled"), true)),
         "minFontSize": min_font,
-        "fitMessages": as_bool(cfg.get("text_fit_messages"), false),
-        "fitSingleLine": as_bool(cfg.get("text_fit_single_line"), true),
-        "fitMultiLine": as_bool(cfg.get("text_fit_multi_line"), true),
+        "fitMessages": cfg.text_fit.text_fit_messages.unwrap_or_else(|| as_bool(cfg.extra("text_fit_messages"), false)),
+        "fitSingleLine": cfg.text_fit.text_fit_single_line.unwrap_or_else(|| as_bool(cfg.extra("text_fit_single_line"), true)),
+        "fitMultiLine": cfg.text_fit.text_fit_multi_line.unwrap_or_else(|| as_bool(cfg.extra("text_fit_multi_line"), true)),
         "excludedWindows": excluded,
         "cellWidths": cells,
     })
@@ -151,7 +159,7 @@ pub(crate) fn rich_display_spans(text: &str) -> impl Iterator<Item = &str> {
     DELIMITER
         .get_or_init(|| {
             regex::Regex::new(
-                r"(?i)[\n\x0c]|\x1b!|\x1b(?:[a-z]+|[$.|^><{}\\])(?:\[[^\]\n\x0c]*\])?",
+                r"(?i)[\n\x0c]|\x1btr\{[^{}\r\n]+\}|\x1b!|\x1b(?:[a-z]+|[$.|^><{}\\])(?:\[[^\]\n\x0c]*\])?",
             )
             .expect("converted display delimiters")
         })
@@ -322,10 +330,9 @@ pub(crate) fn assess_runtime(
     )
 }
 
-pub(crate) const LIVE_TABLE: &str = "rpgmrt-live.jsonl";
-
 fn display_pair(source: &str, answer: &str) -> bool {
     source != answer
+        && !crate::codes::text_key_only(source)
         && source.matches('\n').count() == answer.matches('\n').count()
         && source
             .split('\n')
@@ -411,39 +418,7 @@ fn template_numbers(source: &str, answer: &str) -> Option<Value> {
     anchored.then(|| json!([from_parts, parts(answer, &to, &slots)]))
 }
 
-pub(crate) fn append_live(game: &Game, copy: &Path, rows: &[Value]) -> Result<()> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    crate::workdir::guard_copy(copy, &game.path)?;
-    crate::platform::verify_write(copy, Path::new(LIVE_TABLE))?;
-    let path = copy.join(LIVE_TABLE);
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if !meta.is_file() => {
-            anyhow::bail!("the live table is not a regular file: {}", path.display())
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).with_context(|| format!("accessing {}", path.display())),
-    }
-    let mut bytes = Vec::new();
-    for row in rows {
-        serde_json::to_writer(&mut bytes, row)?;
-        bytes.push(b'\n');
-    }
-    (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("the live table is not a regular file"));
-        }
-        file.write_all(&bytes)?;
-        file.flush()
-    })()
-    .with_context(|| format!("could not append live translations to {}", path.display()))
-}
+pub(crate) use crate::game_store::append_live;
 
 pub(crate) fn seen_for_backstop(game: &Game, cache: &TranslationCache) -> Result<BTreeSet<String>> {
     let (src, tgt) = (&cache.source_lang, &cache.target_lang);
@@ -612,30 +587,10 @@ const FONT_LICENSE: &[u8] = include_bytes!("../../../assets/fonts/OFL.txt");
 const FONT_DIR: &str = "rpgmrt-fonts";
 
 /// All install paths are checked here, including the nested asset directory.
-pub(super) fn install_for_game(
+pub(super) fn install_display(
     game: &Game,
     copy: &Path,
-    cfg: &Map<String, Value>,
-    target: &str,
-    cache: Option<&TranslationCache>,
-    extraction: &Extraction<'_>,
-) -> Result<String> {
-    install_display(game, copy, cfg, target, Some((cache, extraction)))
-}
-
-pub(crate) fn install_for_play(
-    game: &Game,
-    copy: &Path,
-    cfg: &Map<String, Value>,
-    target: &str,
-) -> Result<String> {
-    install_display(game, copy, cfg, target, None)
-}
-
-fn install_display(
-    game: &Game,
-    copy: &Path,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     target: &str,
     injected: Option<(Option<&TranslationCache>, &Extraction<'_>)>,
 ) -> Result<String> {
@@ -917,8 +872,8 @@ mod tests {
     }
     use serde_json::json;
 
-    fn cfg(pairs: &[(&str, Value)]) -> Map<String, Value> {
-        let mut m = Map::new();
+    fn cfg(pairs: &[(&str, Value)]) -> Settings {
+        let mut m = Settings::default();
         for (k, v) in pairs {
             m.insert((*k).to_string(), v.clone());
         }

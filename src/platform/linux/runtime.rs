@@ -1,6 +1,6 @@
 #[path = "hardware.rs"]
 mod hardware;
-pub(super) use hardware::display_gpu_pci_ids;
+pub(crate) use hardware::display_gpu_pci_ids;
 pub(crate) use hardware::{available_ram, available_vram, detect_hardware, gpu_available_vram};
 
 use anyhow::{ensure, Context, Result};
@@ -58,10 +58,8 @@ pub(crate) fn remove_file_in(dir: &Path, name: &str) -> Result<()> {
     }
 }
 
-/// Close the gap between spawning llama-server and persisting its identity.
-/// The thread that forks the server stays in the supervisor until it is reaped.
-fn protect_child(command: &mut Command, library_dir: &Path) -> Result<()> {
-    command.env("LD_LIBRARY_PATH", library_dir);
+/// Bind the child to the thread that starts and supervises it.
+fn protect_child(command: &mut Command) {
     let parent = getpid();
     // SAFETY: the child runs only syscalls and constructs an OS error if the
     // parent exited before PR_SET_PDEATHSIG could take effect.
@@ -74,7 +72,6 @@ fn protect_child(command: &mut Command, library_dir: &Path) -> Result<()> {
             Ok(())
         });
     }
-    Ok(())
 }
 
 pub(crate) fn process_identity(pid: u32) -> Result<Option<String>> {
@@ -169,13 +166,20 @@ pub(crate) fn spawn_server(
     command: &mut Command,
     library_dir: &Path,
 ) -> Result<(std::process::Child, ServerJob)> {
-    protect_child(command, library_dir)?;
+    command.env("LD_LIBRARY_PATH", library_dir);
+    protect_child(command);
     Ok((
         command.spawn().context("launching llama-server")?,
         ServerJob,
     ))
 }
 
+pub(crate) type SidecarJob = ServerJob;
+
+pub(crate) fn spawn_sidecar(command: &mut Command) -> Result<(std::process::Child, SidecarJob)> {
+    protect_child(command);
+    Ok((command.spawn().context("launching CTranslate2")?, ServerJob))
+}
 pub(crate) fn interface_ipv4() -> std::io::Result<Vec<std::net::Ipv4Addr>> {
     use std::net::Ipv4Addr;
     let mut head = std::ptr::null_mut();
@@ -201,5 +205,77 @@ pub(crate) fn interface_ipv4() -> std::io::Result<Vec<std::net::Ipv4Addr>> {
         }
         libc::freeifaddrs(head);
         Ok(addresses)
+    }
+}
+
+#[cfg(test)]
+mod sidecar_tests {
+    use super::*;
+    use crate::runtime::tests::TestHome;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const PID_FILE: &str = "RPGMRT_TEST_SIDECAR_PID_FILE";
+
+    #[test]
+    fn sidecar_parent_fixture() {
+        let Some(path) = std::env::var_os(PID_FILE) else {
+            return;
+        };
+        let (mut child, _job) = spawn_sidecar(
+            Command::new("sleep")
+                .arg("120")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null()),
+        )
+        .unwrap();
+        fs::write(path, child.id().to_string()).unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn linux_sidecar_dies_with_its_parent() {
+        let home = TestHome::new();
+        let path = home.path().join("child-pid");
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::linux::runtime::sidecar_tests::sidecar_parent_fixture",
+            ])
+            .env(PID_FILE, &path)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|pid| pid.parse::<i32>().ok())
+            {
+                break Pid::from_raw(pid).unwrap();
+            }
+            if Instant::now() >= deadline {
+                let _ = parent.kill();
+                let _ = parent.wait();
+                panic!("sidecar fixture did not start");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let pidfd = pidfd_open(pid, PidfdFlags::empty()).unwrap();
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let mut fds = [PollFd::new(&pidfd, PollFlags::IN)];
+        let stopped = poll(
+            &mut fds,
+            Some(&Timespec {
+                tv_sec: 3,
+                tv_nsec: 0,
+            }),
+        )
+        .unwrap();
+        if stopped == 0 {
+            let _ = pidfd_send_signal(&pidfd, Signal::KILL);
+        }
+        assert!(stopped > 0 && fds[0].revents().contains(PollFlags::IN));
     }
 }

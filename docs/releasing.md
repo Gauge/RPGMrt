@@ -32,8 +32,8 @@ notices for copyleft obligations before publishing.
 
 ## Release checks
 
-Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
-`cargo test`. Replace `<version>` with the package version in the following
+Run the full gate, `tools/gate.sh full` (fmt, clippy and every test tier).
+Replace `<version>` with the package version in the following
 commands. Run from the checkout with Wine available.
 
 ```sh

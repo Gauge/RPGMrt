@@ -29,7 +29,8 @@ fn tag_re() -> &'static Regex {
 /// empties, paths, lone tags, pure numbers and machine syntax.
 pub fn is_translatable(s: &str) -> bool {
     let t = s.trim();
-    if t.is_empty() || crate::codes::code_scan_issue(t).is_some() {
+    if t.is_empty() || crate::codes::code_scan_issue(t).is_some() || crate::codes::text_key_only(t)
+    {
         return false;
     }
     // Rooted paths and URLs are recognizable without treating slash-separated

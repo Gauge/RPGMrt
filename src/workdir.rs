@@ -21,7 +21,7 @@
 use crate::cache::TranslationCache;
 use crate::config;
 use crate::detect::Game;
-use crate::engine::{Engine, FileEdits};
+use crate::engine::{DataAdapter, FileEdits};
 use crate::extract::{Extraction, ScriptLit, Seg};
 use crate::lang::canonical_lang_key;
 use crate::platform::browser;
@@ -37,20 +37,21 @@ mod unicode_names;
 
 pub use thin::{info as copy_info, recorded_layout, CopyInfo, Layout};
 
+pub(crate) use thin::forget_linked;
 pub(crate) use thin::report_after_session as report_links_after_session;
 use thin::Plan as CopyPlan;
 
 /// The suffix a working copy folder carried while it still sat beside its game.
 /// Only two things still care: recognising an old copy, and moving it.
 pub const SUFFIX: &str = "_EN";
+pub(crate) const PREPARING_COPY: &str = "preparing the working copy";
 
 /// Written inside every copy: the folder it was made from, so a name collision
 /// between two libraries cannot silently aim a rebuild at the wrong game.
-pub const SOURCE_MARKER: &str = ".rpgmrt-source";
+pub use crate::game_store::SOURCE_MARKER;
 
-const SOURCE_MARKER_VERSION: u32 = 1;
-const SAVE_BACKUPS: &str = ".rpgmrt-backup";
-const REBUILD_PREFIX: &str = ".rpgmrt-rebuild-";
+use crate::game_store::BACKUP_DIR as SAVE_BACKUPS;
+use crate::game_store::REBUILD_PREFIX;
 const REBUILD_JOURNAL_VERSION: u32 = 1;
 const RETAINED_PATHS: &[&str] = &[".proton", SAVE_BACKUPS];
 
@@ -96,100 +97,14 @@ fn same_path(a: &Path, b: &Path) -> bool {
     ca == cb
 }
 
-#[derive(Serialize, Deserialize)]
-struct SourceMarker {
-    version: u32,
-    original: PathBuf,
-    target: String,
-}
-
-#[derive(Debug)]
-pub(crate) struct CopySource {
-    pub original: PathBuf,
-    pub target: Option<String>,
-}
-
-pub(crate) fn read_source(copy: &Path) -> Result<Option<CopySource>> {
-    if !copy.is_dir() {
-        return Ok(None);
-    }
-    let marker = copy.join(SOURCE_MARKER);
-    let Some(meta) = metadata_at(&marker)? else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Err(anyhow!(
-            "expected a regular source marker at {}",
-            marker.display()
-        ));
-    }
-    let raw = fs::read_to_string(&marker)
-        .with_context(|| format!("could not read {}", marker.display()))?;
-    let raw = raw.trim();
-    if raw.starts_with('{') {
-        let record: SourceMarker = config::parse_versioned(
-            raw.as_bytes(),
-            "working-copy marker",
-            SOURCE_MARKER_VERSION.into(),
-        )?;
-        if !record.original.is_absolute()
-            || record.target.is_empty()
-            || !record
-                .target
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return Err(anyhow!(
-                "invalid original or target in {}",
-                marker.display()
-            ));
-        }
-        return Ok(Some(CopySource {
-            original: record.original,
-            target: Some(record.target),
-        }));
-    }
-    let original = PathBuf::from(raw);
-    if raw.lines().count() != 1 {
-        return Err(anyhow!(
-            "invalid legacy working-copy marker at {}",
-            marker.display()
-        ));
-    }
-    Ok(Some(CopySource {
-        original,
-        target: None,
-    }))
-}
-
-/// The copy's provenance, in either marker format.
-pub fn source_of(copy: &Path) -> Option<String> {
-    read_source(copy)
-        .ok()
-        .flatten()
-        .map(|s| s.original.to_string_lossy().into_owned())
-}
-
-pub(crate) fn record_source(copy: &Path, original: &Path, target: &str) -> Result<()> {
-    let marker = copy.join(SOURCE_MARKER);
-    let record = SourceMarker {
-        version: SOURCE_MARKER_VERSION,
-        original: original.into(),
-        target: target.into(),
-    };
-    config::atomic_write(&marker, &serde_json::to_vec(&record)?).with_context(|| {
-        format!(
-            "could not record the copy's origin and target in {}",
-            marker.display()
-        )
-    })
-}
+pub use crate::game_store::source_of;
+pub(crate) use crate::game_store::{read_source, record_source};
 
 /// The working copy for the configured target.
 pub fn workdir_path(g: &Game) -> PathBuf {
     copy_path_for(
         &g.path,
-        &crate::flow::target_language(&config::load_config()),
+        &crate::lang::selection::target_language(&config::load_config()),
     )
 }
 
@@ -291,7 +206,7 @@ fn migrate_legacy(
             wd.display()
         ));
     }
-    save_paths(g.engine(), source)?;
+    save_paths(crate::engine::data_for(g), source)?;
     if in_app {
         // Record the assignment first, so an interrupted rename can be retried
         // for the same target even if the user's configuration changes.
@@ -399,7 +314,7 @@ fn prepare(
     mode: CopyMode,
     log: &mut dyn FnMut(&str),
 ) -> Result<PathBuf> {
-    let engine = g.engine();
+    let engine = crate::engine::data_for(g);
     let plan = CopyPlan::for_game(g);
     let target_key = canonical_lang_key(target);
     let key = target_key.as_str();
@@ -422,7 +337,7 @@ fn prepare(
     fs::create_dir_all(&copies)?;
     // A legacy folder name can coincide with another game's new path. Serialize
     // path selection, migration and recovery across all games.
-    let lock_path = copies.join(".rpgmrt-prepare.lock");
+    let lock_path = crate::game_store::copy_path(&copies, crate::game_store::PREPARE_LOCK);
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -489,6 +404,7 @@ fn prepare(
         let stage = staging.join("next");
         let outcome = (|| {
             copy_tree(&plan, &original, &stage, log)?;
+            engine.prepare_copy(&stage, log)?;
             if nw_storage {
                 browser::initialize(&stage, browser_seed.as_ref())?;
             }
@@ -615,7 +531,7 @@ fn check_save_tree(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn save_paths(engine: &dyn Engine, root: &Path) -> Result<Vec<PathBuf>> {
+fn save_paths(engine: &dyn DataAdapter, root: &Path) -> Result<Vec<PathBuf>> {
     // Proton writes the browser's profile into this directory. A link here
     // would make otherwise independent copies share storage.
     save_directory_at(&root.join(".proton"))?;
@@ -685,7 +601,7 @@ impl RebuildMove {
         }
     }
 
-    fn valid(&self, engine: &dyn Engine) -> bool {
+    fn valid(&self, engine: &dyn DataAdapter) -> bool {
         let retained = RETAINED_PATHS.iter().copied().chain([engine.policy_file()]);
         (!self.in_backup && retained.into_iter().any(|name| self.rel == Path::new(name)))
             || engine.is_save_path(&self.rel)
@@ -694,7 +610,10 @@ impl RebuildMove {
 }
 
 fn write_rebuild_journal(stage: &Path, journal: &RebuildJournal) -> Result<()> {
-    config::atomic_write(&stage.join("rebuild.json"), &serde_json::to_vec(journal)?)
+    config::atomic_write(
+        &crate::game_store::copy_path(stage, crate::game_store::REBUILD_JOURNAL),
+        &serde_json::to_vec(journal)?,
+    )
 }
 
 fn preserve_rebuild_path(
@@ -733,7 +652,7 @@ fn rebuild_stage_name(name: &str) -> Option<(&str, &str)> {
 }
 
 fn recover_rebuild(
-    engine: &dyn Engine,
+    engine: &dyn DataAdapter,
     copies: &Path,
     wd: &Path,
     original: &Path,
@@ -806,7 +725,7 @@ fn stage_path_exists(root: &Path, rel: &Path) -> Result<bool> {
 }
 
 fn restore_rebuild(
-    engine: &dyn Engine,
+    engine: &dyn DataAdapter,
     stage: &Path,
     wd: &Path,
     original: &Path,
@@ -821,7 +740,7 @@ fn restore_rebuild(
         .filter(|(copy, _)| wd.file_name().is_some_and(|n| n == *copy))
         .ok_or_else(|| anyhow!("staging folder does not identify this copy"))?;
     directory_at(stage)?;
-    let journal_path = stage.join("rebuild.json");
+    let journal_path = crate::game_store::copy_path(stage, crate::game_store::REBUILD_JOURNAL);
     if !metadata_at(&journal_path)?.is_some_and(|m| m.is_file()) {
         return Err(anyhow!(
             "missing rebuild journal at {}",
@@ -944,7 +863,7 @@ fn restore_rebuild(
 // The rebuild needs the copy's plan beside its own paths and mode.
 #[allow(clippy::too_many_arguments)]
 fn rebuild(
-    engine: &dyn Engine,
+    engine: &dyn DataAdapter,
     plan: &CopyPlan,
     original: &Path,
     wd: &Path,
@@ -986,6 +905,7 @@ fn rebuild(
     (|| -> Result<()> {
         write_rebuild_journal(&stage, &journal)?;
         copy_tree(plan, original, &next, log)?;
+        engine.prepare_copy(&next, log)?;
         strip_translation_files_in(std::slice::from_ref(&next))?;
         let original_saves = save_paths(engine, &next)?;
         move_path(wd, &previous)?;
@@ -1025,7 +945,7 @@ fn rebuild(
             browser::initialize(&next, Some(seed))?;
         }
         if replace_saves && !copy_saves.is_empty() {
-            let backups = next.join(SAVE_BACKUPS);
+            let backups = crate::game_store::copy_path(next.as_ref(), SAVE_BACKUPS);
             directory_at(&backups)?;
             fs::create_dir_all(&backups)?;
             fs::create_dir(next.join(&backup))?;
@@ -1105,7 +1025,7 @@ fn strip_translation_files_in(dirs: &[PathBuf]) -> Result<()> {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("rpgmrt-translation.") && entry.file_type()?.is_file() {
+            if crate::game_store::is_translation_artifact(&name) && entry.file_type()?.is_file() {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -1330,7 +1250,8 @@ fn apply_selected(
             names: &names,
             escape_scopes: &ex.escape_scopes,
         };
-        let (n, rejected, literals) = g.engine().apply_file(g, wd, &relfile, edits, cache, log)?;
+        let (n, rejected, literals) =
+            crate::engine::data_for(g).apply_file(g, wd, &relfile, edits, cache, log)?;
         if rejected > 0 {
             log(&format!(
                 "  {relfile}: refused {rejected} cached value(s) that failed the safety checks"
@@ -1381,7 +1302,7 @@ mod tests {
         let original = touch(&root.join("Example Game"));
         let copy = touch(&root.join("display-name.spanish"));
         fs::write(
-            copy.join(SOURCE_MARKER),
+            crate::game_store::copy_path(copy.as_ref(), SOURCE_MARKER),
             format!("{}\n", original.display()),
         )
         .unwrap();
@@ -1396,7 +1317,7 @@ mod tests {
         );
 
         fs::write(
-            copy.join(SOURCE_MARKER),
+            crate::game_store::copy_path(copy.as_ref(), SOURCE_MARKER),
             serde_json::json!({
                 "original": original, "target": "english"
             })
@@ -1409,7 +1330,7 @@ mod tests {
         );
 
         fs::write(
-            copy.join(SOURCE_MARKER),
+            crate::game_store::copy_path(copy.as_ref(), SOURCE_MARKER),
             r#"{"version":2,"different_layout":[]}"#,
         )
         .unwrap();
@@ -1536,7 +1457,7 @@ mod tests {
 
         let g = Game {
             path: root.clone(),
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             exe: None,
             title: "Sample".into(),
             js_base: "js".into(),

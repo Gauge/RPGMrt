@@ -1,5 +1,6 @@
 mod display;
 mod execstack;
+mod fontconfig;
 mod game_session;
 pub(crate) mod runtime;
 use super::{browser, LaunchCommand};
@@ -325,7 +326,7 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
     let gpu = if opts.game_gpu.is_some_and(|id| id != "auto") || opts.translating_gpu.is_some() {
         let hardware = crate::runtime::Hardware::detect();
         let light = crate::detect::Game::detect(&wd.to_string_lossy())
-            .is_ok_and(|game| matches!(game.engine.as_str(), "MV" | "MZ"));
+            .is_ok_and(|game| game.engine.is_mv_mz());
         game_gpu(
             &hardware,
             opts.game_gpu,
@@ -354,7 +355,14 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
                 "the bundled libnode.so requires an executable stack that glibc 2.41 cannot enable",
             );
         } else {
-            let mut argv = vec![browser::profile_argument(&wd.join(browser::PROFILE))];
+            let mut argv = Vec::new();
+            if let Some(app) = native_app_path(wd) {
+                argv.push(app.into_os_string());
+            }
+            argv.push(browser::profile_argument(&crate::game_store::copy_path(
+                wd,
+                browser::PROFILE,
+            )));
             if opts.headless || opts.diagnostic {
                 argv.push("--mute-audio".into());
             }
@@ -373,6 +381,13 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
             if opts.headless || opts.diagnostic {
                 mute_test_audio(&mut cmd);
             }
+            // An old bundled fontconfig cannot read this system's
+            // configuration; a setting of the person's own is kept. The file
+            // itself is written by the launcher after the copy is checked.
+            let fonts = std::env::var_os(fontconfig::ENV).is_none() && fontconfig::needed(wd);
+            if fonts {
+                cmd.env(fontconfig::ENV, fontconfig::file(wd));
+            }
             if compatibility == Compatibility::Enable {
                 cmd.env(
                     "GLIBC_TUNABLES",
@@ -388,6 +403,7 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
                 proton: None,
                 nw_storage,
                 wineserver: None,
+                fontconfig: fonts,
             });
         }
     }
@@ -401,8 +417,9 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
     } else {
         super::choose_exe(wd).map_err(|error| match error {
             super::ExeChoiceError::Missing => anyhow!(
-                "Play requires a Windows .exe or a native Linux build. No playable executable found in {}",
-                wd.display()
+                "Play requires a Windows .exe or a native Linux build. No playable executable found in {}.{}",
+                wd.display(),
+                super::macos_release_note(wd)
             ),
             ambiguous => anyhow!("Cannot start the game in {}: {ambiguous}", wd.display()),
         })?
@@ -435,7 +452,7 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
                 "Proton's Z: drive must point to / to use the working copy's NW.js profile"
             );
         }
-        let profile = wd.join(browser::PROFILE);
+        let profile = crate::game_store::copy_path(wd, browser::PROFILE);
         let path = profile
             .to_str()
             .context("NW.js cannot use a non-Unicode path under Proton")?;
@@ -508,6 +525,7 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
             .into_iter()
             .map(|path| proton.join(path))
             .find(|path| path.is_file()),
+        fontconfig: false,
     })
 }
 
@@ -650,6 +668,23 @@ fn game_program(
     wrapper.append(argv);
     *argv = wrapper;
     Ok(gamescope)
+}
+
+/// The app argument for a native NW.js build. Started without one, older
+/// NW.js finds its package beside the executable and shows nothing when that
+/// folder's path contains a space, so name the package it would have found:
+/// the folder with `package.json`, or a `package.nw` folder.
+fn native_app_path(dir: &Path) -> Option<PathBuf> {
+    if dir.join("package.json").is_file() {
+        Some(dir.to_path_buf())
+    } else {
+        let packed = dir.join("package.nw");
+        packed.is_dir().then_some(packed)
+    }
+}
+
+pub(crate) fn install_font_config(copy: &Path, log: &mut dyn FnMut(&str)) -> Result<()> {
+    fontconfig::install(copy, log).context("writing the game's font configuration")
 }
 
 pub(super) fn native_linux_executable(dir: &Path) -> Option<String> {
@@ -1089,31 +1124,81 @@ mod tests {
 
     #[test]
     fn native_build_command_uses_executable_in_copy_without_proton() {
-        let dir = TestDir::new();
-        let nw = dir.0.join("nw");
-        fs::write(&nw, "#!/bin/sh").unwrap();
-        fs::set_permissions(&nw, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(dir.0.join("Game.desktop"), "[Desktop Entry]").unwrap();
+        // Each layout, in folders whose names have a space and non-ASCII text.
+        for (layout, package) in [
+            ("bare", None),
+            ("json", Some("package.json")),
+            ("packed", Some("package.nw/")),
+        ] {
+            let root = TestDir::new();
+            let dir = root.0.join(format!("Spaced {layout} ゲーム"));
+            fs::create_dir_all(&dir).unwrap();
+            let nw = dir.join("nw");
+            fs::write(&nw, "#!/bin/sh").unwrap();
+            fs::set_permissions(&nw, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(dir.join("Game.desktop"), "[Desktop Entry]").unwrap();
+            match package {
+                Some(folder) if folder.ends_with('/') => {
+                    fs::create_dir_all(dir.join(folder).join("www")).unwrap();
+                    fs::write(dir.join(folder).join("package.json"), "{}").unwrap();
+                }
+                Some(file) => fs::write(dir.join(file), "{}").unwrap(),
+                None => {}
+            }
+            let before = listing(&dir);
 
-        let launch = super::super::launch_command(
-            &dir.0,
-            &LaunchOptions {
-                proton: Some("Not installed"),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(launch.cmd.get_program(), nw.canonicalize().unwrap());
-        assert_eq!(launch.cmd.get_current_dir(), Some(dir.0.as_path()));
-        let argument =
-            browser::profile_argument(&dir.0.canonicalize().unwrap().join(browser::PROFILE));
-        assert_eq!(
-            launch.cmd.get_args().collect::<Vec<_>>(),
-            [argument.as_os_str()]
-        );
-        assert!(launch.proton.is_none());
-        assert!(launch.prefix.is_none());
-        assert_eq!(fill_env(&launch.cmd), Some(None));
+            let launch = super::super::launch_command(
+                &dir,
+                &LaunchOptions {
+                    proton: Some("Not installed"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(launch.cmd.get_program(), nw.canonicalize().unwrap());
+            assert_eq!(launch.cmd.get_current_dir(), Some(dir.as_path()));
+            let app = dir.canonicalize().unwrap();
+            let argument = browser::profile_argument(&app.join(browser::PROFILE));
+            let expected: Vec<std::ffi::OsString> = match package {
+                None => vec![argument],
+                Some("package.json") => vec![app.clone().into_os_string(), argument],
+                Some(_) => vec![app.join("package.nw").into_os_string(), argument],
+            };
+            assert_eq!(
+                launch.cmd.get_args().collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|arg| arg.as_os_str())
+                    .collect::<Vec<_>>(),
+                "{layout}"
+            );
+            assert!(launch.proton.is_none());
+            assert!(launch.prefix.is_none());
+            assert_eq!(fill_env(&launch.cmd), Some(None));
+            // Planning a launch writes nothing, and a bundle without its own
+            // fontconfig keeps the system's configuration.
+            assert_eq!(listing(&dir), before, "{layout}");
+            assert!(!launch.fontconfig);
+            assert!(!launch
+                .cmd
+                .get_envs()
+                .any(|(key, _)| key == "FONTCONFIG_FILE"));
+        }
+    }
+
+    fn listing(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut queue = vec![dir.to_path_buf()];
+        while let Some(next) = queue.pop() {
+            for entry in fs::read_dir(next).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() {
+                    queue.push(entry.path());
+                }
+                found.push(entry.path());
+            }
+        }
+        found.sort();
+        found
     }
 
     fn fill_env(cmd: &Command) -> Option<Option<&OsStr>> {

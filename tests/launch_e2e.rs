@@ -1082,3 +1082,88 @@ fn launching_an_existing_copy_gives_asset_names_both_unicode_forms() {
     assert!(!original.join("img/pictures/Title").join(NFD).exists());
     fs::remove_dir_all(&tmp).unwrap();
 }
+
+/// An old native Linux build whose bundled fontconfig cannot read the system
+/// configuration gets a plain one, written into the checked copy before the
+/// game starts. Launching the original folder writes nothing into it.
+#[test]
+#[cfg(target_os = "linux")]
+fn native_build_font_configuration_is_written_only_into_a_checked_copy() {
+    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-fonts-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    // A system configuration in the newer syntax, through fontconfig's own
+    // FONTCONFIG_PATH.
+    let system = tmp.join("etc-fonts");
+    write(
+        &system.join("fonts.conf"),
+        "<fontconfig><include>conf.d</include></fontconfig>",
+    );
+    write(
+        &system.join("conf.d/48-guess.conf"),
+        "<match><edit xsi:nil=\"true\"/></match>",
+    );
+    let native = |dir: &Path| {
+        write(&dir.join("Game.desktop"), "[Desktop Entry]");
+        write(&dir.join("package.json"), "{}");
+        write(
+            &dir.join("lib/libnw.so"),
+            "Fontconfig warning: unknown element",
+        );
+        write(
+            &dir.join("nw"),
+            "#!/bin/sh\n{ printf '%s\\n' \"$FONTCONFIG_FILE\"; test -f \"$FONTCONFIG_FILE\" && echo present; } > fonts-seen.txt\n",
+        );
+        fs::set_permissions(dir.join("nw"), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let home = tmp.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let launch = |dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+            .arg("launch")
+            .arg(dir)
+            .env("RPGMRT_HOME", &home)
+            .env("FONTCONFIG_PATH", &system)
+            .env_remove("FONTCONFIG_FILE")
+            .output()
+            .expect("run rpgmrt")
+    };
+
+    let original = tmp.join("Original");
+    write(&original.join("js/rmmz_objects.js"), "// core");
+    write(&original.join("data/Map001.json"), "[]");
+    native(&original);
+    let out = launch(&original);
+    assert!(!out.status.success());
+    assert!(
+        !original.join(".rpgmrt").exists(),
+        "the original was written"
+    );
+    assert!(
+        !original.join("fonts-seen.txt").exists(),
+        "the original was started"
+    );
+
+    let copy = game_copy(&tmp);
+    fs::remove_file(copy.join("Game.exe")).unwrap();
+    fs::remove_file(copy.join("ExampleGame.exe")).unwrap();
+    native(&copy);
+    let out = launch(&copy);
+    let seen = fs::read_to_string(copy.join("fonts-seen.txt")).unwrap_or_else(|_| {
+        panic!(
+            "the game did not start: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    let file = copy
+        .canonicalize()
+        .unwrap()
+        .join(".rpgmrt/fontconfig/fonts.conf");
+    assert_eq!(seen, format!("{}\npresent\n", file.display()));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("<family>sans-serif</family>") && !text.contains("xsi:"),
+        "{text}"
+    );
+    fs::remove_dir_all(&tmp).unwrap();
+}

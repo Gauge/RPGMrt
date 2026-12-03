@@ -19,13 +19,14 @@ pub struct Download {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Storage {
     Models,
+    ModelBundle(&'static str),
     Runtime,
 }
 
 impl Storage {
     fn directory(self) -> &'static str {
         match self {
-            Self::Models => "models",
+            Self::Models | Self::ModelBundle(_) => "models",
             Self::Runtime => "runtime",
         }
     }
@@ -73,6 +74,20 @@ pub struct DownloadStore {
     app_dir: PathBuf,
 }
 
+/// A replaced model is no longer fetched; its replacement is named instead.
+fn ensure_offered(entry: &super::CatalogueEntry) -> Result<()> {
+    if let Some(id) = &entry.replaced_by {
+        let replacement = super::catalogue_model(id)?;
+        anyhow::bail!(
+            "{} is no longer offered for download. It was replaced by {}: choose it on the \
+             Translator page, or run `rpgmrt models download {id}`.",
+            entry.display_name,
+            replacement.display_name
+        );
+    }
+    Ok(())
+}
+
 impl DownloadStore {
     pub fn new(app_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -109,7 +124,118 @@ impl DownloadStore {
             entry.display_name,
             fit.reason
         );
-        self.download(Storage::Models, entry.download.download(), progress)
+        self.download_catalogue_model(entry, progress)
+    }
+
+    fn download_catalogue_model(
+        &self,
+        entry: &'static super::CatalogueEntry,
+        mut progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+    ) -> Result<VerifiedDownload> {
+        let already_downloaded = self.model_state(entry)? == ModelState::Downloaded;
+        if !already_downloaded {
+            ensure_offered(entry)?;
+            self.ensure_licence_accepted(entry)?;
+        }
+        let storage = entry
+            .bundle_id()
+            .map_or(Storage::Models, Storage::ModelBundle);
+        if storage == Storage::Models {
+            return self.download(storage, entry.download.download(), progress);
+        }
+        let dir = managed_directory(&self.app_dir, storage)?;
+        let _lock = lock(&dir.join(".downloads.lock"))?;
+        // A concurrent removal can turn verification into a fresh download.
+        if already_downloaded && self.model_state(entry)? != ModelState::Downloaded {
+            ensure_offered(entry)?;
+            self.ensure_licence_accepted(entry)?;
+        }
+        Self::download_bundle(entry, &dir, storage, &mut progress, platform::free_space)
+    }
+
+    fn download_bundle(
+        entry: &'static super::CatalogueEntry,
+        dir: &Path,
+        storage: Storage,
+        progress: &mut impl FnMut(DownloadProgress) -> ControlFlow<()>,
+        free_space: impl FnOnce(&Path) -> Result<u64>,
+    ) -> Result<VerifiedDownload> {
+        // Completed files are verified in place and partial files resume in place.
+        let remaining = entry
+            .files()
+            .try_fold(0, |remaining, file| -> Result<u64> {
+                if existing(&dir.join(&file.file_name))?.is_some() {
+                    return Ok(remaining);
+                }
+                let received = existing(&dir.join(format!("{}.part", file.file_name)))?
+                    .map_or(Ok(0), |partial| {
+                        partial.metadata().map(|metadata| metadata.len())
+                    })?;
+                Ok(remaining + file.bytes.saturating_sub(received))
+            })?;
+        if remaining > 0 {
+            let available = free_space(dir)?;
+            ensure!(
+                available >= remaining,
+                "not enough disk space for {}: {} bytes available, {} more needed",
+                entry.display_name,
+                available,
+                remaining
+            );
+        }
+        let total = entry.download_bytes();
+        let mut complete = 0;
+        let mut fetch = |file: &'static super::catalogue::PinnedModel| {
+            let verified = Self::download_in(
+                dir,
+                storage,
+                file.download(),
+                |progress_file| {
+                    progress(DownloadProgress {
+                        received: complete + progress_file.received,
+                        total,
+                    })
+                },
+                None::<fn(&Path) -> Result<u64>>,
+            )?;
+            complete += file.bytes;
+            Ok::<_, anyhow::Error>(verified)
+        };
+        // Publish the weights last, after all supporting files are verified.
+        for file in &entry.additional_files {
+            fetch(file)?;
+        }
+        fetch(&entry.download)
+    }
+
+    /// Whether `entry` appears in the model list here: a replaced model only
+    /// while its download is complete, so an existing download keeps working.
+    pub fn offered(&self, entry: &super::CatalogueEntry) -> bool {
+        entry.replaced_by.is_none()
+            || self
+                .model_state(entry)
+                .is_ok_and(|state| state == ModelState::Downloaded)
+    }
+
+    fn ensure_licence_accepted(&self, entry: &super::CatalogueEntry) -> Result<()> {
+        let licence = &entry.licence;
+        if !licence.needs_acceptance() {
+            return Ok(());
+        }
+        let accepted: Vec<super::LicenceAcceptance> =
+            crate::config::read_object(&self.app_dir.join("config.json"))?
+                .and_then(|config| config.get(crate::config::ACCEPTED_LICENCES_KEY).cloned())
+                .and_then(|records| serde_json::from_value(records).ok())
+                .unwrap_or_default();
+        ensure!(
+            licence.accepted_in(&accepted),
+            "{} needs its licence ({}) accepted before it is downloaded. Download it on the \
+             Translator page, or run `rpgmrt models download {}`.",
+            entry.display_name,
+            licence.id,
+            entry.id
+        );
+        Ok(())
     }
 
     pub fn model_state(&self, entry: &super::CatalogueEntry) -> Result<ModelState> {
@@ -122,8 +248,18 @@ impl DownloadStore {
                 Err(error) => return Err(error.into()),
             });
         }
-        let dir = self.app_dir.join(Storage::Models.directory());
-        let name = &entry.download.file_name;
+        let mut dir = self.app_dir.join(Storage::Models.directory());
+        if let Some(bundle) = entry.bundle_id() {
+            dir.push(bundle);
+            match fs::symlink_metadata(&dir) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Ok(ModelState::Invalid),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(ModelState::Missing)
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let len = |path: &Path| -> Result<Option<u64>> {
             std::fs::symlink_metadata(path).map_or_else(
                 |error| {
@@ -143,17 +279,34 @@ impl DownloadStore {
                 },
             )
         };
-        if let Some(bytes) = len(&dir.join(name))? {
-            return Ok(if bytes == entry.download.bytes {
-                ModelState::Downloaded
+        let mut received = 0;
+        let mut complete = true;
+        let mut has_files = false;
+        for file in entry.files() {
+            let name = &file.file_name;
+            if let Some(bytes) = len(&dir.join(name))? {
+                if bytes != file.bytes {
+                    return Ok(ModelState::Invalid);
+                }
+                received += bytes;
+                has_files = true;
             } else {
-                ModelState::Invalid
-            });
+                complete = false;
+                if let Some(bytes) = len(&dir.join(format!("{name}.part")))? {
+                    if bytes > file.bytes {
+                        return Ok(ModelState::Invalid);
+                    }
+                    received += bytes;
+                    has_files = true;
+                }
+            }
         }
-        Ok(match len(&dir.join(format!("{name}.part")))? {
-            Some(bytes) if bytes <= entry.download.bytes => ModelState::Partial(bytes),
-            Some(_) => ModelState::Invalid,
-            None => ModelState::Missing,
+        Ok(if complete {
+            ModelState::Downloaded
+        } else if has_files {
+            ModelState::Partial(received)
+        } else {
+            ModelState::Missing
         })
     }
 
@@ -161,12 +314,22 @@ impl DownloadStore {
         &self,
         storage: Storage,
         entry: Download,
-        mut progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+        progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
         free_space: impl FnOnce(&Path) -> Result<u64>,
     ) -> Result<VerifiedDownload> {
-        check_entry(entry)?;
         let dir = managed_directory(&self.app_dir, storage)?;
         let _lock = lock(&dir.join(".downloads.lock"))?;
+        Self::download_in(&dir, storage, entry, progress, Some(free_space))
+    }
+
+    fn download_in(
+        dir: &Path,
+        storage: Storage,
+        entry: Download,
+        mut progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+        free_space: Option<impl FnOnce(&Path) -> Result<u64>>,
+    ) -> Result<VerifiedDownload> {
+        check_entry(entry)?;
         let path = dir.join(entry.file_name);
         if let Some(file) = existing(&path)? {
             verify_or_remove(&path, file, entry, &mut progress)?;
@@ -187,14 +350,16 @@ impl DownloadStore {
             );
         }
         if received < entry.bytes {
-            let available = free_space(&dir)?;
-            ensure!(
-                available >= entry.bytes - received,
-                "not enough disk space for {}: {} bytes available, {} more needed",
-                entry.file_name,
-                available,
-                entry.bytes - received,
-            );
+            if let Some(free_space) = free_space {
+                let available = free_space(dir)?;
+                ensure!(
+                    available >= entry.bytes - received,
+                    "not enough disk space for {}: {} bytes available, {} more needed",
+                    entry.file_name,
+                    available,
+                    entry.bytes - received,
+                );
+            }
             let mut http = ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .https_only(entry.url.starts_with("https://"))
@@ -278,6 +443,20 @@ impl DownloadStore {
         )?;
         fs::rename(&partial, &path).with_context(|| format!("publishing {}", path.display()))?;
         Ok(VerifiedDownload { path, storage })
+    }
+
+    /// Remove all managed files associated with this catalogue entry.
+    pub fn remove_catalogue_model(&self, entry: &'static super::CatalogueEntry) -> Result<()> {
+        let Some(bundle) = entry.bundle_id() else {
+            return self.remove_model(&entry.download.file_name);
+        };
+        let dir = managed_directory(&self.app_dir, Storage::ModelBundle(bundle))?;
+        let _lock = lock(&dir.join(".downloads.lock"))?;
+        for file in entry.files() {
+            platform::remove_file_in(&dir, &file.file_name)?;
+            platform::remove_file_in(&dir, &format!("{}.part", file.file_name))?;
+        }
+        Ok(())
     }
 
     /// Remove a model and its resumable partial, if present.
@@ -390,17 +569,28 @@ pub(super) fn managed_directory(app_dir: &Path, storage: Storage) -> Result<Path
     fs::create_dir_all(app_dir)?;
     let root = app_dir.canonicalize()?;
     let dir = root.join(storage.directory());
-    match fs::create_dir(&dir) {
+    ensure_managed_directory(&dir)?;
+    if let Storage::ModelBundle(bundle) = storage {
+        check_name(bundle)?;
+        let dir = dir.join(bundle);
+        ensure_managed_directory(&dir)?;
+        return Ok(dir);
+    }
+    Ok(dir)
+}
+
+fn ensure_managed_directory(dir: &Path) -> Result<()> {
+    match fs::create_dir(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.into()),
     }
     ensure!(
-        fs::symlink_metadata(&dir)?.file_type().is_dir() && dir.canonicalize()? == dir,
+        fs::symlink_metadata(dir)?.file_type().is_dir() && dir.canonicalize()? == dir,
         "managed directory is not a real directory: {}",
         dir.display()
     );
-    Ok(dir)
+    Ok(())
 }
 
 pub(super) struct ManagedLock(File);
@@ -433,6 +623,101 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
+
+    #[test]
+    fn an_unaccepted_bundle_licence_leaves_no_download_lock() {
+        let home = TestHome::new();
+        let store = DownloadStore::new(home.path());
+        let entry = crate::runtime::catalogue_model("quickmt-ja-en-v2").unwrap();
+        let error = store
+            .download_catalogue_model(entry, |_| panic!("download began"))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("needs its licence"), "{error}");
+        assert!(!home
+            .path()
+            .join("models")
+            .join(entry.bundle_id().unwrap())
+            .join(".downloads.lock")
+            .exists());
+    }
+
+    #[test]
+    fn bundle_space_is_checked_up_front_with_partial_files_accounted_for() {
+        let home = TestHome::new();
+        let store = DownloadStore::new(home.path());
+        let entry = crate::runtime::catalogue_model("quickmt-ja-en-v2").unwrap();
+        let storage = Storage::ModelBundle(entry.bundle_id().unwrap());
+        let dir = managed_directory(home.path(), storage).unwrap();
+        let first = &entry.additional_files[0];
+        let staged = dir.join(format!("{}.part", first.file_name));
+        fs::File::create(&staged).unwrap();
+        assert_eq!(store.model_state(entry).unwrap(), ModelState::Partial(0));
+        fs::write(&staged, b"x").unwrap();
+
+        // A full companion consumes no additional space, even though its hash
+        // will still be verified when a download proceeds.
+        let complete = &entry.additional_files[1];
+        fs::File::create(dir.join(&complete.file_name))
+            .unwrap()
+            .set_len(complete.bytes)
+            .unwrap();
+        let remaining = entry.download_bytes() - complete.bytes - 1;
+        let error = DownloadStore::download_bundle(
+            entry,
+            &dir,
+            storage,
+            &mut |_| panic!("a per-file download began"),
+            |_| Ok(remaining - 1),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{remaining} more needed")),
+            "{error}"
+        );
+        assert!(!dir.join("model.bin.part").exists());
+    }
+
+    #[test]
+    fn a_licence_with_conditions_blocks_any_fetch_until_accepted() {
+        let home = TestHome::new();
+        let store = DownloadStore::new(home.path());
+        let entry = crate::runtime::catalogue_model("plamo-3-translate-0-8b").unwrap();
+        let hardware = crate::runtime::Hardware::preview("desktop");
+        // Refused before any network request: the URL is never contacted.
+        let error = store
+            .download_model(entry, &hardware, false, |_| ControlFlow::Continue(()))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("needs its licence"), "{error}");
+        assert!(
+            error.contains("rpgmrt models download plamo-3-translate-0-8b"),
+            "{error}"
+        );
+        assert!(!home.path().join("models").exists());
+        // Accepted for other terms: still refused.
+        let mut stale = entry.licence.acceptance("2026-12-01");
+        stale.terms = Some("older terms".into());
+        let write = |records: &[crate::runtime::LicenceAcceptance]| {
+            fs::write(
+                home.path().join("config.json"),
+                serde_json::json!({ crate::config::ACCEPTED_LICENCES_KEY: records }).to_string(),
+            )
+            .unwrap();
+        };
+        write(std::slice::from_ref(&stale));
+        assert!(store.ensure_licence_accepted(entry).is_err());
+        write(&[entry.licence.acceptance("2026-12-01")]);
+        store.ensure_licence_accepted(entry).unwrap();
+        // A permissive licence needs nothing.
+        write(&[]);
+        store
+            .ensure_licence_accepted(crate::runtime::catalogue_model("index-translate-2b").unwrap())
+            .unwrap();
+    }
 
     const MODEL: &[u8] = b"synthetic download fixture";
     const PREFIX: usize = 9;
@@ -484,6 +769,33 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("Can't run"));
         assert!(!home.path().join("models").exists());
+    }
+
+    #[test]
+    fn a_replaced_model_is_listed_and_kept_only_while_its_download_is_complete() {
+        let home = TestHome::new();
+        let store = DownloadStore::new(home.path());
+        let hardware = super::super::Hardware {
+            ram_bytes: Some(64 << 30),
+            ..Default::default()
+        };
+        let entry = super::super::catalogue_model("hunyuan-hy-mt2-1-8b").unwrap();
+        assert_eq!(entry.replaced_by.as_deref(), Some("hunyuan-hy-mt3-1-8b"));
+        assert!(!store.offered(entry));
+        let error = store
+            .download_model(entry, &hardware, false, |_| panic!("download started"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no longer offered"), "{error}");
+        assert!(error.contains("Hy-MT3"), "{error}");
+        assert!(store.offered(super::super::catalogue_model("hunyuan-hy-mt3-1-8b").unwrap()));
+        let models = home.path().join("models");
+        fs::create_dir_all(&models).unwrap();
+        File::create(models.join(&entry.download.file_name))
+            .unwrap()
+            .set_len(entry.download.bytes)
+            .unwrap();
+        assert!(store.offered(entry));
     }
 
     #[test]

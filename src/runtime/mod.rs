@@ -2,6 +2,7 @@
 //! job owns the server handle for as long as it needs its loopback endpoint.
 
 mod catalogue;
+pub(crate) mod ct2;
 mod download;
 mod gguf;
 mod hardware;
@@ -14,14 +15,15 @@ mod translator;
 mod unpack;
 pub mod user_model;
 
-pub(crate) use catalogue::endpoint_translation_only;
 pub use catalogue::{
-    catalogue_models, pair_chrf, parse_prompt_profiles, prompt_profile, recommendation_for_pair,
-    synthetic_reference, test_connection_pair, test_managed_pair, BenchmarkEvidence,
-    CatalogueEntry, Fit, HardwareMatch, LanguagePair, ManagedModel, OutputConstraint, PairEvidence,
+    catalogue_models, ensure_supported, pair_chrf, parse_prompt_profiles, preflight_samples,
+    prompt_profile, synthetic_reference, test_connection_pair, test_managed_pair,
+    BenchmarkEvidence, CatalogueEntry, Fit, HardwareMatch, LanguagePair, Licence,
+    LicenceAcceptance, ManagedModel, NativeRequest, OutputConstraint, PairEvidence,
     PairMeasurement, PairRating, PromptProfile, ReasoningOff, Tier, GENERIC_PROFILE,
     TESTED_LANGUAGES,
 };
+pub(crate) use catalogue::{endpoint_prompt_profile, endpoint_translation_only};
 pub use download::{
     Download, DownloadProgress, DownloadStore, ModelState, Storage, VerifiedDownload,
 };
@@ -32,13 +34,17 @@ pub use hardware::{Backend, Device, DeviceKind, Gpu, Hardware};
 pub use release::{Build, ReleasePlatform, LLAMA_CPP_TAG};
 pub(crate) use server::ManagedCapacity;
 pub use server::{Server, ServerConfig};
-pub use translator::{catalogue_model, recommendation, ManagedSession};
+pub use translator::{catalogue_model, recommendation, recommendation_for_pair, ManagedSession};
 
 pub(crate) fn interface_ipv4() -> std::io::Result<Vec<std::net::Ipv4Addr>> {
     platform::interface_ipv4()
 }
 
-pub(crate) use catalogue::improve_judge_prompt;
+pub(crate) use catalogue::request_defaults;
+pub use catalogue::{
+    CodeMarkers, ContextPlacement, ImproveLayout, Instructions, RequestAnswer, RequestInput,
+    RequestLayout, RequestServer, SingleContext, SingleInput,
+};
 
 #[cfg(test)]
 pub(crate) use gguf::synthetic as gguf_fixture;

@@ -1,6 +1,7 @@
 //! MV/MZ layouts and asset references, including NW.js bundles.
 
 use crate::detect::{has_copy_marker, is_windows_installer, Game, UnsupportedEngine};
+use crate::engine::EngineKind;
 use anyhow::{bail, Result};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,11 +37,9 @@ fn has_extension(path: &Path, ext: &str) -> bool {
 pub(crate) const WEB_ROOTS: &[&str] = &["", "www", "package.nw", "package.nw/www"];
 
 enum Layout {
-    Web {
-        engine: &'static str,
-        prefix: String,
-    },
+    Web { engine: EngineKind, prefix: String },
     Older(UnsupportedEngine),
+    VxAce,
 }
 
 fn web_layout(p: &Path, prefixes: &[&str]) -> Option<Layout> {
@@ -48,7 +47,7 @@ fn web_layout(p: &Path, prefixes: &[&str]) -> Option<Layout> {
         if !p.join(format!("{prefix}data")).is_dir() {
             continue;
         }
-        for (engine, stem) in [("MZ", "rmmz"), ("MV", "rpg")] {
+        for (engine, stem) in [(EngineKind::Mz, "rmmz"), (EngineKind::Mv, "rpg")] {
             if [
                 "core", "managers", "objects", "scenes", "sprites", "windows",
             ]
@@ -92,12 +91,14 @@ fn direct_layout(p: &Path, selected: &str) -> Result<Option<Layout>> {
         return Ok(Some(found));
     }
 
+    if crate::engine::vxace::is_game_folder(p) {
+        return Ok(Some(Layout::VxAce));
+    }
     let root_files: Vec<_> = files_in(p).collect();
     let data_files: Vec<_> = files_in(&p.join("Data")).collect();
-    for (label, name, archive, ext, runtime) in [
-        ("VXA", "VX Ace", "rgss3a", "rvdata2", "RGSS3"),
-        ("VX", "VX", "rgss2a", "rvdata", "RGSS2"),
-        ("XP", "XP", "rgssad", "rxdata", "RGSS1"),
+    for (kind, name, archive, ext, runtime) in [
+        (EngineKind::Vx, "VX", "rgss2a", "rvdata", "RGSS2"),
+        (EngineKind::Xp, "XP", "rgssad", "rxdata", "RGSS1"),
     ] {
         if root_files.iter().any(|path| {
             has_extension(path, archive)
@@ -109,7 +110,7 @@ fn direct_layout(p: &Path, selected: &str) -> Result<Option<Layout>> {
                         .is_some_and(|stem| stem.to_ascii_uppercase().starts_with(runtime)))
         }) || data_files.iter().any(|path| has_extension(path, ext))
         {
-            return Ok(Some(Layout::Older(UnsupportedEngine { label, name })));
+            return Ok(Some(Layout::Older(UnsupportedEngine { kind, name })));
         }
     }
     Ok(root_files
@@ -120,7 +121,7 @@ fn direct_layout(p: &Path, selected: &str) -> Result<Option<Layout>> {
 
 fn layout_2k() -> Layout {
     Layout::Older(UnsupportedEngine {
-        label: "2K/2K3",
+        kind: EngineKind::RpgMaker2k,
         name: "2000/2003",
     })
 }
@@ -249,6 +250,20 @@ fn excluded_wrapper_dir(path: &Path) -> bool {
             .is_some_and(|name| name.eq_ignore_ascii_case("data"))
 }
 
+fn contains_nested_layout(root: &Path, selected: &str, remaining: usize) -> Result<bool> {
+    if remaining == 0 || has_extension(root, "app") {
+        return Ok(false);
+    }
+    for child in child_dirs(root).filter(|path| !excluded_wrapper_dir(path)) {
+        if layout(&child, selected)?.is_some()
+            || contains_nested_layout(&child, selected, remaining - 1)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn discover(root: &Path, selected: &str) -> Result<Option<(PathBuf, Layout)>> {
     const MAX_DEPTH: usize = 3;
     let mut p = root.to_path_buf();
@@ -293,15 +308,30 @@ fn discover(root: &Path, selected: &str) -> Result<Option<(PathBuf, Layout)>> {
             continue;
         }
         // Preserve the ambiguity refusal when a wrapper chain reaches sibling
-        // games. Probe their own layouts without walking either branch.
-        let mut candidates = 0;
-        for child in dirs {
-            if layout(&child, selected)?.is_some() {
-                candidates += 1;
-                if candidates == 2 {
+        // games. Only a launchable VX Ace layout can resolve this kind of wrapper.
+        let mut candidate = None;
+        for child in &dirs {
+            if let Some(found) = layout(child, selected)? {
+                if candidate.is_some() {
                     bail!("multiple RPG Maker games in {selected}; select a game folder");
                 }
+                candidate = Some((child, found));
             }
+        }
+        match candidate {
+            Some((child, Layout::VxAce))
+                if files.is_empty()
+                    && !other
+                    && crate::engine::vxace::is_launchable_game_folder(child) =>
+            {
+                for sibling in dirs.iter().filter(|path| *path != child) {
+                    if contains_nested_layout(sibling, selected, MAX_DEPTH - depth - 1)? {
+                        bail!("multiple RPG Maker games in {selected}; select a game folder");
+                    }
+                }
+                return Ok(Some((child.clone(), Layout::VxAce)));
+            }
+            _ => {}
         }
         break;
     }
@@ -317,7 +347,8 @@ pub(super) fn detect(path: &str) -> Result<Game> {
     let (p, engine, prefix) = match discover(&root, path)? {
         Some((p, Layout::Web { engine, prefix })) => (p, engine, prefix),
         Some((_, Layout::Older(engine))) => return Err(engine.into()),
-        None => (root, "unknown", String::new()),
+        Some((p, Layout::VxAce)) => return Ok(crate::engine::vxace::game(p)),
+        None => (root, EngineKind::Unknown, String::new()),
     };
     let js_base = format!("{prefix}js");
     let data_base = format!("{prefix}data");
@@ -358,7 +389,7 @@ pub(super) fn detect(path: &str) -> Result<Game> {
 
     Ok(Game {
         path: p,
-        engine: engine.into(),
+        engine,
         exe,
         title,
         js_base,
@@ -382,7 +413,7 @@ pub(super) fn data_files(g: &Game) -> Vec<String> {
         .partition(|name| name.ends_with(".json"));
     // MV's shipped DataManager loads JSON (rpg_managers.js, MV 1.6.1).
     // Keep the previous wrapper format for custom MV layouts with no JSON.
-    if files.is_empty() && g.engine == "MV" {
+    if files.is_empty() && matches!(g.engine, crate::engine::EngineKind::Mv) {
         files = wrapped;
     }
     files.sort();

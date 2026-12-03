@@ -6,7 +6,8 @@
 //! section that fixes it. The first-run popup shows the items that need
 //! attention once per set (`popup_items`, `remember_dismissed`).
 
-use serde_json::{Map, Value};
+use crate::config::Settings;
+use serde_json::Value;
 use std::path::Path;
 
 /// The install guide, shipped inside the binary so its links work offline.
@@ -469,10 +470,11 @@ pub fn popup_set(items: &[Item]) -> Vec<&'static str> {
     keys
 }
 
-fn seen(cfg: &Map<String, Value>) -> Vec<&str> {
+fn seen(cfg: &Settings) -> Vec<&str> {
     let mut keys: Vec<_> = cfg
-        .get(SEEN_KEY)
-        .and_then(Value::as_array)
+        .diagnostics
+        .system_check_seen
+        .as_ref()
         .map(|keys| keys.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     keys.sort_unstable();
@@ -483,8 +485,8 @@ fn seen(cfg: &Map<String, Value>) -> Vec<&str> {
 /// user turned it off, nothing blocking needs attention, or this exact set
 /// was already dismissed. It lists every item that needs attention, optional
 /// ones included, once a blocking one opens it.
-pub fn popup_items(cfg: &Map<String, Value>, items: &[Item]) -> Option<Vec<Item>> {
-    if !crate::config::get_bool(cfg, POPUP_KEY, true) {
+pub fn popup_items(cfg: &Settings, items: &[Item]) -> Option<Vec<Item>> {
+    if !cfg.diagnostics.system_check_popup.unwrap_or(true) {
         return None;
     }
     let set = popup_set(items);
@@ -503,7 +505,7 @@ pub fn popup_items(cfg: &Map<String, Value>, items: &[Item]) -> Option<Vec<Item>
 /// The `SEEN_KEY` value to save, when it changes: the set just dismissed, or
 /// an empty list once everything is fixed, so the same problem coming back
 /// later is shown again.
-pub fn remember(cfg: &Map<String, Value>, items: &[Item], dismissed: bool) -> Option<Value> {
+pub fn remember(cfg: &Settings, items: &[Item], dismissed: bool) -> Option<Value> {
     let set = popup_set(items);
     let stored = seen(cfg);
     let next = if dismissed {
@@ -788,7 +790,7 @@ mod tests {
 
     #[test]
     fn popup_shows_once_per_missing_set() {
-        let mut cfg = Map::new();
+        let mut cfg = Settings::default();
         let no_proton = evaluate(&linux(&[], false, Probe::Found((0, 11)), Display::X11));
         let shown = popup_items(&cfg, &no_proton).expect("first start shows the popup");
         // Optional items ride along once a blocking one opens the popup.

@@ -34,7 +34,7 @@ fn gpu_menu(ui: &mut egui::Ui, id: &str, choices: &[(String, String)], choice: &
 
 impl App {
     pub(super) fn set_setting(&mut self, key: &str, value: Value) -> bool {
-        if self.cfg.get(key) == Some(&value) {
+        if self.cfg.value(key).as_ref() == Some(&value) {
             self.settings_error = None;
             return true;
         }
@@ -70,8 +70,9 @@ impl App {
     pub(super) fn folders(&mut self, ui: &mut egui::Ui) {
         let mut paths = self
             .cfg
-            .get("library_paths")
-            .and_then(Value::as_array)
+            .paths
+            .library_paths
+            .as_ref()
             .cloned()
             .unwrap_or_default();
         let mut remove = None;
@@ -137,8 +138,9 @@ impl App {
             }
             let mut paths = self
                 .cfg
-                .get("library_paths")
-                .and_then(Value::as_array)
+                .paths
+                .library_paths
+                .as_ref()
                 .cloned()
                 .unwrap_or_default();
             paths.push(raw.to_owned().into());
@@ -170,7 +172,13 @@ impl App {
         let (playing_only, system_only) = (false, false);
         if !playing_only && !system_only {
             section(ui, "GENERAL", |ui| {
-                let old = config::get_str(&self.cfg, "target_language", "English").to_owned();
+                let old = self
+                    .cfg
+                    .translation
+                    .target_language
+                    .as_deref()
+                    .unwrap_or("English")
+                    .to_owned();
                 let mut target = old.clone();
                 ui.horizontal(|ui| {
                     caption(ui, "Translate games into", "Default target for new games");
@@ -314,7 +322,7 @@ impl App {
             }
             ui.add_space(24.0);
             caption(ui, "Auto fix by default", AUTO_FIX_NOTE);
-            let before = config::get_bool(&self.cfg, crate::autofix::DEFAULT_KEY, true);
+            let before = self.cfg.playing.auto_fix_default.unwrap_or(true);
             let mut on = before;
             state_toggle(ui, &mut on).on_hover_text(AUTO_FIX_HELP);
             if on != before {
@@ -492,6 +500,7 @@ impl App {
             if crate::runtime::catalogue_models().is_ok_and(|mut entries| {
                 !entries.any(|entry| {
                     !entry.fixture
+                        && !entry.cpu_only_option()
                         && matches!(
                             entry.match_hardware(hardware, self.cpu_only()).fit,
                             crate::runtime::Fit::Recommended | crate::runtime::Fit::TightGpu
@@ -519,7 +528,7 @@ impl App {
                 );
             }
         }
-        let before = config::get_str(&self.cfg, "game_gpu", "auto");
+        let before = self.cfg.playing.game_gpu.as_deref().unwrap_or("auto");
         let previous = hardware
             .and_then(|hardware| {
                 hardware
@@ -570,7 +579,7 @@ impl App {
         self.activity.poll_activity_deletion(ui.ctx());
         section(ui, "ACTIVITY", |ui| {
             use crate::activity::{session, KEEP_KEY};
-            let old = config::get_bool(&self.cfg, KEEP_KEY, true);
+            let old = self.cfg.diagnostics.keep_activity_log.unwrap_or(true);
             let mut keep = old;
             ui.horizontal(|ui| {
                 caption(
@@ -665,13 +674,13 @@ impl App {
 }
 
 fn save_field(
-    cfg: &mut Map<String, Value>,
+    cfg: &mut crate::config::Settings,
     error: &mut Option<String>,
     key: &str,
     value: Result<Value, String>,
 ) {
     match value {
-        Ok(value) if cfg.get(key) == Some(&value) => *error = None,
+        Ok(value) if cfg.value(key).as_ref() == Some(&value) => *error = None,
         Ok(value) => match config::save_config(&Map::from_iter([(key.into(), value.clone())])) {
             Ok(()) => {
                 cfg.insert(key.into(), value);

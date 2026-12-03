@@ -1,14 +1,15 @@
 //! Portable translations. The wire format contains hashes instead of source fields.
 use crate::cache::{self, Entry, Override, Provenance, TranslationCache};
-use crate::{config, detect::Game, extract, flow, lang, pipeline};
+use crate::config::Settings;
+use crate::{config, detect::Game, extract, flow, pipeline};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Pack format 2 adds display answers: lines that have no data
 /// location (lookahead candidates, engine error-page text, other scan-only
@@ -21,13 +22,16 @@ const VERSION: u64 = 1;
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Fingerprint {
-    engine: String,
+    engine: crate::engine::EngineKind,
     title_hash: String,
     data_files: BTreeMap<String, String>,
 }
 
 fn fingerprint(game: &Game) -> Result<Fingerprint> {
-    ensure!(game.engine().can_scan(game), "unsupported game engine");
+    ensure!(
+        crate::engine::data_for(game).can_scan(game),
+        "unsupported game engine"
+    );
     let mut data_files = BTreeMap::new();
     for name in game.data_files() {
         let path = game.path.join(&game.data_base).join(&name);
@@ -46,7 +50,7 @@ fn fingerprint(game: &Game) -> Result<Fingerprint> {
         "there are no game data files to fingerprint"
     );
     Ok(Fingerprint {
-        engine: game.engine.clone(),
+        engine: game.engine,
         title_hash: crate::rpgmaker::text_key(&game.title),
         data_files,
     })
@@ -191,10 +195,7 @@ pub(crate) struct ResourceFile {
     quality: Option<LegacyPreparation>,
 }
 
-pub(crate) fn resource_path(game: &Game, source: &str, target: &str) -> Result<PathBuf> {
-    let pair = lang::cache_file_name(source, target);
-    Ok(config::state_dir().join(format!("pack-{}-{pair}", cache::game_key(&game.path)?)))
-}
+pub(crate) use crate::game_store::resource_path;
 
 pub(crate) fn read_resource_file(path: &Path) -> Result<ResourceFile> {
     let Some(object) = config::read_object(path)? else {
@@ -313,7 +314,7 @@ fn is_hash(key: &str) -> bool {
 fn validate_pair(source: &str, target: &str) -> Result<()> {
     for lang in [source, target] {
         ensure!(
-            !flow::source_language(&Map::new(), Some(lang)).is_empty()
+            !flow::source_language(&Settings::default(), Some(lang)).is_empty()
                 && lang.len() <= 128
                 && !lang.chars().any(char::is_control),
             "invalid language in translation pack"
@@ -355,7 +356,7 @@ impl Pack {
         let fingerprint = &pack.manifest.fingerprint;
         ensure!(
             !pack.manifest.tool_version.trim().is_empty()
-                && matches!(fingerprint.engine.as_str(), "MV" | "MZ")
+                && fingerprint.engine.is_mv_mz()
                 && is_hash(&fingerprint.title_hash)
                 && !fingerprint.data_files.is_empty()
                 && fingerprint
@@ -404,7 +405,7 @@ type Located = (String, String);
 /// candidates and the engine error-page keys (pack format 2).
 fn scan(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     (source, target): (&str, &str),
 ) -> Result<(Vec<Located>, Vec<String>)> {
     let scan_cfg = flow::scan_cfg(cfg, game)?;
@@ -422,7 +423,7 @@ fn scan(
         }))
         .collect();
     crate::engine::mvmz::boot_guard::add_diagnostic_candidates(game, target, &mut ex);
-    let lookahead = if matches!(game.engine.as_str(), "MV" | "MZ") {
+    let lookahead = if game.engine.caps().text_fit == crate::engine::TextFitMode::Runtime {
         crate::engine::mvmz::lookahead::candidates(
             game,
             (source, target),
@@ -446,13 +447,7 @@ fn scan(
     Ok((located, extra))
 }
 
-pub fn export(
-    game: &Path,
-    path: &Path,
-    cfg: &Map<String, Value>,
-    source: &str,
-    target: &str,
-) -> Result<()> {
+pub fn export(game: &Path, path: &Path, cfg: &Settings, source: &str, target: &str) -> Result<()> {
     let game = game_from_original(game)?;
     validate_pair(source, target)?;
     validate_pack_path(path)?;
@@ -483,7 +478,7 @@ pub fn export(
     // Answers for drawn lines the monitor saw (the backstop's `seen` rows).
     // A "keep" answer needs its source to resolve, and makes no row.
     let mut runtime = BTreeMap::new();
-    if matches!(game.engine.as_str(), "MV" | "MZ") {
+    if game.engine.caps().text_fit == crate::engine::TextFitMode::Runtime {
         for text in crate::engine::mvmz::textfit::seen_for_backstop(&game, &cache)
             .context("could not read the screen monitor history for the pack")?
         {
@@ -527,7 +522,7 @@ pub fn export(
             }
         }
     }
-    let policy = game.path.join(game.engine().policy_file());
+    let policy = game.path.join(crate::engine::data_for(&game).policy_file());
     if let Some(mut object) = config::read_object(&policy)? {
         // The original reader gives the primary keys priority over their aliases.
         if object.contains_key("translate") {
@@ -605,7 +600,7 @@ impl std::fmt::Display for ImportReport {
 }
 
 impl PendingImport {
-    pub fn open(game: &Path, path: &Path, cfg: &Map<String, Value>) -> Result<Self> {
+    pub fn open(game: &Path, path: &Path, cfg: &Settings) -> Result<Self> {
         let pack = Pack::read(path)?;
         let game = game_from_original(game)?;
         let fingerprint = fingerprint(&game)?;
@@ -632,7 +627,7 @@ impl PendingImport {
         self.fingerprint == self.pack.manifest.fingerprint
     }
 
-    pub fn merge(self, cfg: &Map<String, Value>, allow_mismatch: bool) -> Result<ImportReport> {
+    pub fn merge(self, cfg: &Settings, allow_mismatch: bool) -> Result<ImportReport> {
         let fingerprint_matches = self.fingerprint_matches();
         ensure!(
             fingerprint_matches || allow_mismatch,

@@ -249,6 +249,12 @@ fn unattended_improve_never_applies_unjudged_candidates() {
 fn assert_specialist_keeps_good_draft(model: &str, marked_specialist: bool) {
     let mut script = Script::default();
     probes(&mut script);
+    if !marked_specialist {
+        script.expect("POST", CHAT, |request| {
+            assert_eq!(request.body["json_schema"]["type"], "array");
+            Reply::chat(r#"["OK"]"#)
+        });
+    }
     script.chat(Reply::chat("Please open the North Gate. §1§"));
     script.chat(Reply::chat("Please open the North Gate. §1§"));
     script.chat(Reply::chat(PRIOR_EN)); // Block a copy of an earlier turn.

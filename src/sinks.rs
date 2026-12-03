@@ -50,7 +50,8 @@
 //! section (config or policy file), which can widen the set of known commands
 //! but never reopen a stock command's proven-logic elements.
 
-use crate::config::{Map, Value};
+use crate::config::Settings;
+use crate::config::Value;
 use crate::jslex::Doc;
 
 /// What the surrounding program does with a literal.
@@ -275,7 +276,7 @@ pub(crate) fn comment_sink(name: &str) -> String {
 
 /// The file a game's own sink policy lives in: this tool only reads it, and the
 /// person who played the game (or the observer's evidence) writes it.
-pub const POLICY_FILE: &str = "rpgmrt-text-policy.json";
+pub use crate::game_store::POLICY_FILE;
 const POLICY_VERSION: u64 = 1;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -290,13 +291,7 @@ pub(crate) struct LearnedLiteral {
     pub observations: usize,
 }
 
-pub(crate) fn learned_policy_path(game: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    Ok(crate::config::app_dir()
-        .join("observe")
-        .join("coverage")
-        .join(crate::cache::game_key(game)?)
-        .join(POLICY_FILE))
-}
+pub(crate) use crate::game_store::learned_policy_path;
 
 pub(crate) fn read_learned(path: &std::path::Path) -> anyhow::Result<Vec<LearnedLiteral>> {
     let Some(mut root) = crate::config::read_object(path)? else {
@@ -329,13 +324,13 @@ impl Sinks {
     /// (the policy-file shape) or plain string arrays. A
     /// `plugin_commands` section in either file (see [`command_rows`]) adds
     /// plugin commands on top of the stock table.
-    pub fn load(cfg: &Map<String, Value>, game_dir: &std::path::Path) -> anyhow::Result<Sinks> {
+    pub fn load(cfg: &Settings, game_dir: &std::path::Path) -> anyhow::Result<Sinks> {
         let mut s = Sinks {
             learned: read_learned(&learned_policy_path(game_dir)?)?,
-            allow: names(cfg.get("display_sinks")),
-            deny: names(cfg.get("never_sinks")),
-            commands: command_rows(cfg.get("plugin_commands")),
-            variables: variable_ids(cfg.get("display_variables")),
+            allow: names(cfg.extra("display_sinks")),
+            deny: names(cfg.extra("never_sinks")),
+            commands: command_rows(cfg.extra("plugin_commands")),
+            variables: variable_ids(cfg.extra("display_variables")),
         };
         let path = game_dir.join(POLICY_FILE);
         let Some(root) = crate::config::read_object(&path)? else {
@@ -1541,7 +1536,7 @@ mod tests {
             r#"{"plugin_commands":[{"command":"MY_POPUP","display_args":[0,2,2],"note":"played it"}],"display_variables":[877]}"#,
         )
         .unwrap();
-        let cfg: Map<String, Value> = serde_json::from_str(
+        let cfg: Settings = serde_json::from_str(
             r#"{"plugin_commands":[{"command":"CFG_POPUP","display_args":[3]}],"display_variables":[878]}"#,
         )
         .unwrap();
@@ -1572,12 +1567,15 @@ mod tests {
         let policy = dir.join(POLICY_FILE);
         for stamp in ["", r#""policy_version":1,"#] {
             std::fs::write(&policy, format!(r#"{{{stamp}"never":["fixturePopup"]}}"#)).unwrap();
-            assert!(Sinks::load(&Map::new(), &dir)
+            assert!(Sinks::load(&Settings::default(), &dir)
                 .unwrap()
                 .denies("fixturepopup"));
         }
         std::fs::write(&policy, r#"{"policy_version":2,"unfamiliar_rules":[]}"#).unwrap();
-        let err = Sinks::load(&Map::new(), &dir).err().unwrap().to_string();
+        let err = Sinks::load(&Settings::default(), &dir)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
             err.contains(POLICY_FILE) && err.contains("version 2"),
             "{err}"

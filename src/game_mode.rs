@@ -23,102 +23,97 @@
 //! that was changed outside RPGMrt; [`outside_changes`] finds those by
 //! comparing with what Inject last wrote, and [`switch`] backs them up first.
 
-use crate::config::{self, Map, Value};
+use crate::config::{self, GameSettings, Settings, Value};
 use crate::detect::Game;
-use crate::engine::mvmz::loadtime::{self, TranslationMode};
+use crate::engine::mvmz::loadtime;
+use crate::engine::EngineCaps;
 use crate::workdir::{self, Layout};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// "Write new games into a game copy" (Settings → Playing games).
 pub const DEFAULT_KEY: &str = "copy_mode_default";
-/// Per-game choices by game key: true is a game copy, false load-time.
-pub const GAMES_KEY: &str = "copy_mode_games";
-/// Games translated on screen only, by game key (true). A game copy choice
-/// in `GAMES_KEY` wins over it.
-pub const DRAW_TIME_KEY: &str = "draw_time_games";
+/// The placement of translations for a game.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum GameMode {
+    #[serde(rename = "load_time")]
+    LoadTime,
+    #[serde(rename = "draw_time")]
+    ScreenOnly,
+    #[serde(rename = "copy")]
+    GameCopy,
+}
+
+impl GameMode {
+    /// The global override when set by hand or by `--mode`.
+    pub fn explicit(cfg: &Settings) -> Result<Option<Self>> {
+        if cfg.playing.translation_mode.is_some() {
+            return Ok(cfg.playing.translation_mode);
+        }
+        match cfg.extra("translation_mode") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(mode)) => Self::parse(mode).map(Some),
+            Some(other) => bail!(
+                "translation_mode must be \"copy\", \"load_time\" or \"draw_time\", not {other}"
+            ),
+        }
+    }
+
+    pub fn parse(mode: &str) -> Result<Self> {
+        match mode {
+            "copy" => Ok(Self::GameCopy),
+            "load_time" => Ok(Self::LoadTime),
+            "draw_time" => Ok(Self::ScreenOnly),
+            other => bail!(
+                "translation_mode must be \"copy\", \"load_time\" or \"draw_time\", not {other:?}"
+            ),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GameCopy => "copy",
+            Self::LoadTime => "load_time",
+            Self::ScreenOnly => "draw_time",
+        }
+    }
+
+    pub fn uses_file(self) -> bool {
+        self != Self::GameCopy
+    }
+}
 
 /// What the copy's data files held when Inject last wrote them, in copy mode.
-pub(crate) const WRITTEN: &str = ".rpgmrt-written.json";
+pub(crate) use crate::game_store::WRITTEN;
 const WRITTEN_VERSION: u64 = 1;
 /// Data files changed outside RPGMrt go here before a switch replaces them.
-pub(crate) const BACKUP_DIR: &str = ".rpgmrt-backup";
-
-/// Whether the engine can be translated as it loads.
-pub fn supports_load_time(engine: &str) -> bool {
-    matches!(engine, "MV" | "MZ")
-}
+pub(crate) use crate::game_store::BACKUP_DIR;
 
 /// The game's recorded choice, if it has one.
-pub fn recorded(cfg: &Map<String, Value>, game: &Path) -> Option<bool> {
+pub(crate) fn recorded(cfg: &Settings, game: &Path) -> Option<GameMode> {
     let key = crate::cache::game_key(game).ok()?;
-    cfg.get(GAMES_KEY)?.get(&key)?.as_bool()
+    cfg.game(&key)?.mode
 }
 
-/// The settings change that records `copy` for this game.
-pub fn record(cfg: &Map<String, Value>, game: &Path, copy: bool) -> Result<Value> {
+pub fn save_mode(game: &Path, mode: GameMode) -> Result<(String, GameSettings)> {
     let key = crate::cache::game_key(game)?;
-    let mut games = cfg
-        .get(GAMES_KEY)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    games.insert(key, copy.into());
-    Ok(Value::Object(games))
+    let settings = config::update_game(&key, |settings| settings.mode = Some(mode))?;
+    Ok((key, settings))
 }
 
-/// Whether the game's recorded choice is "translate on screen only".
-pub fn recorded_draw_time(cfg: &Map<String, Value>, game: &Path) -> bool {
-    crate::cache::game_key(game).ok().is_some_and(|key| {
-        cfg.get(DRAW_TIME_KEY)
-            .and_then(|games| games.get(&key))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    })
-}
-
-/// The settings changes that record `mode` for this game: both per-game
-/// maps, as a key → value list for `config::save_config`.
-pub fn record_mode(
-    cfg: &Map<String, Value>,
-    game: &Path,
-    mode: TranslationMode,
-) -> Result<Map<String, Value>> {
-    let key = crate::cache::game_key(game)?;
-    let mut draw = cfg
-        .get(DRAW_TIME_KEY)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if mode == TranslationMode::DrawTime {
-        draw.insert(key, true.into());
+pub(crate) fn copy_choice(copy: bool) -> GameMode {
+    if copy {
+        GameMode::GameCopy
     } else {
-        draw.remove(&key);
+        GameMode::LoadTime
     }
-    let mut changes = Map::new();
-    changes.insert(
-        GAMES_KEY.into(),
-        record(cfg, game, mode == TranslationMode::Copy)?,
-    );
-    changes.insert(DRAW_TIME_KEY.into(), Value::Object(draw));
-    Ok(changes)
-}
-
-/// [`record_mode`] for a mode named as in the settings (`copy`, `load_time`,
-/// `draw_time`).
-pub fn record_mode_named(
-    cfg: &Map<String, Value>,
-    game: &Path,
-    mode: &str,
-) -> Result<Map<String, Value>> {
-    record_mode(cfg, game, TranslationMode::parse(mode)?)
 }
 
 /// The settings default for a game that has no choice and no copy.
-pub fn default_copy(cfg: &Map<String, Value>) -> bool {
-    config::get_bool(cfg, DEFAULT_KEY, false)
+pub fn default_copy(cfg: &Settings) -> bool {
+    cfg.playing.copy_mode_default.unwrap_or(false)
 }
 
 /// What an existing working copy says about its mode: `Some(false)` when the
@@ -159,76 +154,100 @@ fn load_time_installed(game: &Game, copy: &Path) -> bool {
 /// Whether this game can be translated as it loads: an MV/MZ game with a
 /// plugin list for RPGMrt's plugin to join.
 pub fn can_load_time(game: &Game) -> bool {
-    supports_load_time(&game.engine) && game.path.join(&game.js_base).join("plugins.js").is_file()
+    game.engine.caps().load_time
+        && crate::engine::runtime_for(game)
+            .is_some_and(|runtime| runtime.can_install_translation(game))
 }
 
 /// Whether `translation_mode` is set in the settings, overriding every game.
-pub fn set_by_hand(cfg: &Map<String, Value>) -> Result<bool> {
-    Ok(TranslationMode::explicit(cfg)?.is_some())
+pub fn set_by_hand(cfg: &Settings) -> Result<bool> {
+    Ok(GameMode::explicit(cfg)?.is_some())
 }
 
-/// Whether this game is written into a game copy.
-pub fn wants_copy(cfg: &Map<String, Value>, game: &Game) -> bool {
-    if !can_load_time(game) {
-        return true;
+/// Resolve the global override, per-game choice, inferred copy mode and
+/// default in that order, subject to what this engine and game support.
+fn resolve_mode(
+    cfg: &Settings,
+    game: &Path,
+    caps: EngineCaps,
+    can_load: bool,
+    infer: impl FnOnce() -> Option<GameMode>,
+) -> GameMode {
+    if !can_load {
+        return GameMode::GameCopy;
     }
-    if let Ok(Some(mode)) = TranslationMode::explicit(cfg) {
-        return mode == TranslationMode::Copy;
+    let selected = GameMode::explicit(cfg)
+        .ok()
+        .flatten()
+        .or_else(|| recorded(cfg, game))
+        .or_else(infer)
+        .unwrap_or_else(|| copy_choice(default_copy(cfg)));
+    if selected == GameMode::ScreenOnly && !caps.screen_only {
+        GameMode::LoadTime
+    } else {
+        selected
     }
-    if let Some(choice) = recorded(cfg, &game.path) {
-        return choice;
-    }
-    existing_mode(game, &crate::flow::target_language(cfg)).unwrap_or_else(|| default_copy(cfg))
 }
 
-/// The translation mode this game runs in. Between the two modes that use
-/// the translation file: `translation_mode` set by hand, else the game's
-/// recorded choice, else what a copy without a recorded choice has
-/// installed, else load-time.
-pub fn mode(cfg: &Map<String, Value>, game: &Game) -> TranslationMode {
-    if wants_copy(cfg, game) {
-        return TranslationMode::Copy;
-    }
-    if let Ok(Some(mode)) = TranslationMode::explicit(cfg) {
-        return mode;
-    }
-    if recorded_draw_time(cfg, &game.path) {
-        return TranslationMode::DrawTime;
-    }
-    if recorded(cfg, &game.path).is_none() {
-        let copy = workdir::copy_path_for(&game.path, &crate::flow::target_language(cfg));
-        if workdir::has_target_copy(&copy, &game.path, &crate::flow::target_language(cfg))
-            && draw_time_installed(game, &copy)
-        {
-            return TranslationMode::DrawTime;
-        }
-    }
-    TranslationMode::LoadTime
+/// The library has already classified the game. Its existing copy mode is
+/// remembered separately when the game page first sees the copy.
+pub(crate) fn library_mode(cfg: &Settings, game: &Path, caps: EngineCaps) -> GameMode {
+    resolve_mode(cfg, game, caps, caps.load_time, || None)
 }
 
-/// The layout a new or rebuilt working copy of this game gets: thin for
-/// load-time translation, full for a game copy, unless `working_copy` is set.
-pub fn layout(cfg: &Map<String, Value>, game: &Game) -> Layout {
-    match cfg.get("working_copy").and_then(Value::as_str) {
+pub fn wants_copy(cfg: &Settings, game: &Game) -> bool {
+    mode(cfg, game) == GameMode::GameCopy
+}
+
+pub fn mode(cfg: &Settings, game: &Game) -> GameMode {
+    resolve_mode(
+        cfg,
+        &game.path,
+        game.engine.caps(),
+        can_load_time(game),
+        || {
+            let target = crate::lang::selection::target_language(cfg);
+            let copy = workdir::copy_path_for(&game.path, &target);
+            if workdir::has_target_copy(&copy, &game.path, &target)
+                && draw_time_installed(game, &copy)
+            {
+                Some(GameMode::ScreenOnly)
+            } else {
+                existing_mode(game, &target).map(copy_choice)
+            }
+        },
+    )
+}
+
+pub(crate) fn layout_for(cfg: &Settings, caps: EngineCaps, mode: GameMode) -> Layout {
+    match cfg.playing.working_copy.as_deref() {
         Some(value) => Layout::from_setting(value),
-        None if mode(cfg, game).uses_file() => Layout::Thin,
+        None if caps.thin_copy && mode.uses_file() => Layout::Thin,
         None => Layout::Full,
     }
 }
 
-/// Settings with this game's mode written in, for a job on this game.
-pub fn apply(cfg: &mut Map<String, Value>, game: &Game) {
-    let mode = mode(cfg, game);
-    let layout = layout(cfg, game);
-    cfg.insert("translation_mode".into(), mode.name().into());
-    cfg.insert(
-        "working_copy".into(),
+/// The layout a new or rebuilt working copy of this game gets.
+pub fn layout(cfg: &Settings, game: &Game) -> Layout {
+    layout_for(cfg, game.engine.caps(), mode(cfg, game))
+}
+
+pub(crate) fn apply_mode(cfg: &mut Settings, mode: GameMode, layout: Layout) {
+    cfg.playing.translation_mode = Some(mode);
+    cfg.playing.working_copy = Some(
         match layout {
             Layout::Thin => "thin",
             Layout::Full => "full",
         }
         .into(),
     );
+}
+
+/// Settings with this game's mode written in, for a job on this game.
+pub fn apply(cfg: &mut Settings, game: &Game) {
+    let mode = mode(cfg, game);
+    let layout = layout_for(cfg, game.engine.caps(), mode);
+    apply_mode(cfg, mode, layout);
 }
 
 /// The names of the original's data files, under its data folder.
@@ -266,7 +285,7 @@ struct Written {
 }
 
 fn read_written(copy: &Path) -> Option<Written> {
-    let bytes = std::fs::read(copy.join(WRITTEN)).ok()?;
+    let bytes = std::fs::read(crate::game_store::copy_path(copy, WRITTEN)).ok()?;
     let (record, _) =
         config::parse_json_record(&bytes, "written-files record", WRITTEN_VERSION).ok()?;
     serde_json::from_value(Value::Object(record)).ok()
@@ -292,12 +311,15 @@ pub(crate) fn record_written(game: &Game, copy: &Path, visited: &BTreeSet<String
         v: WRITTEN_VERSION,
         files,
     };
-    config::atomic_write(&copy.join(WRITTEN), &serde_json::to_vec(&record)?)
+    config::atomic_write(
+        &crate::game_store::copy_path(copy, WRITTEN),
+        &serde_json::to_vec(&record)?,
+    )
 }
 
 /// Load-time mode keeps the copy's data files original: nothing to remember.
 pub(crate) fn forget_written(copy: &Path) -> Result<()> {
-    match std::fs::remove_file(copy.join(WRITTEN)) {
+    match std::fs::remove_file(crate::game_store::copy_path(copy, WRITTEN)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -348,11 +370,11 @@ pub(crate) fn back_up(copy: &Path, files: &[String]) -> Result<Option<PathBuf>> 
         return Ok(None);
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut dir = copy.join(BACKUP_DIR).join(format!("data-{stamp}"));
+    let mut dir = crate::game_store::copy_path(copy, BACKUP_DIR).join(format!("data-{stamp}"));
     let mut n = 1;
     while dir.exists() {
         n += 1;
-        dir = copy.join(BACKUP_DIR).join(format!("data-{stamp}-{n}"));
+        dir = crate::game_store::copy_path(copy, BACKUP_DIR).join(format!("data-{stamp}-{n}"));
     }
     for file in files {
         let to = dir.join(file);
@@ -393,7 +415,7 @@ pub struct Switched {
 ///   the translation file and installs the load-time plugin.
 pub fn switch(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     to_copy: bool,
     source: Option<&str>,
     log: &mut dyn FnMut(&str),
@@ -403,28 +425,29 @@ pub fn switch(
         can_load_time(game) || to_copy,
         "This game is always translated in a game copy."
     );
-    let target = crate::flow::target_language(cfg);
-    let file_mode = match TranslationMode::explicit(cfg) {
-        Ok(Some(TranslationMode::DrawTime)) => TranslationMode::DrawTime,
-        _ if recorded_draw_time(cfg, &game.path) => TranslationMode::DrawTime,
-        _ => TranslationMode::LoadTime,
+    let target = crate::lang::selection::target_language(cfg);
+    let file_mode = match GameMode::explicit(cfg) {
+        Ok(Some(GameMode::ScreenOnly)) => GameMode::ScreenOnly,
+        _ if recorded(cfg, &game.path) == Some(GameMode::ScreenOnly) => GameMode::ScreenOnly,
+        _ => GameMode::LoadTime,
     };
     let mut cfg = cfg.clone();
-    cfg.insert(
-        "translation_mode".into(),
-        if to_copy { "copy" } else { file_mode.name() }.into(),
+    let layout = if to_copy { Layout::Full } else { Layout::Thin };
+    apply_mode(
+        &mut cfg,
+        if to_copy {
+            GameMode::GameCopy
+        } else {
+            file_mode
+        },
+        layout,
     );
-    cfg.insert(
-        "working_copy".into(),
-        if to_copy { "full" } else { "thin" }.into(),
-    );
-    ctl.stage(crate::flow::PREPARING_COPY);
+    ctl.stage(workdir::PREPARING_COPY);
     let copy = workdir::prepare_with_mode(game, &target, &target, workdir::CopyMode::Reuse, log)?;
     let mut done = Switched {
         copy: copy.clone(),
         ..Default::default()
     };
-    let layout = if to_copy { Layout::Full } else { Layout::Thin };
     if !to_copy {
         let changes = outside_changes(game, &copy)?;
         let mut files = changes.outside;
@@ -453,7 +476,7 @@ pub fn switch(
         counts.copied
     ));
     if let Some(source) = source.filter(|source| !source.is_empty()) {
-        let report = crate::flow::inject_game_with_mode(
+        let report = crate::pipeline::publish::inject_game_with_mode(
             game,
             &cfg,
             source,
@@ -463,10 +486,10 @@ pub fn switch(
             ctl,
         )?;
         done.notice = report.notice;
-    } else if supports_load_time(&game.engine) {
+    } else if let Some(runtime) = crate::engine::runtime_for(game) {
         // Nothing translated yet: the copy only needs the right plugins.
         if to_copy {
-            loadtime::uninstall(game, &copy)?;
+            runtime.uninstall_translation(game, &copy)?;
         } else {
             loadtime::restore_data_files(game, &copy)?;
         }
@@ -480,3 +503,14 @@ pub fn switch(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn record_fixture(cfg: &mut Settings, path: &Path, mode: GameMode) {
+    let key = crate::cache::game_key(path).unwrap();
+    cfg.playing
+        .games
+        .get_or_insert_default()
+        .entry(key)
+        .or_default()
+        .mode = Some(mode);
+}

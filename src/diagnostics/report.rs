@@ -2,10 +2,11 @@
 
 use super::{Finished, GameRun};
 use crate::cache::TranslationCache;
+use crate::config::Settings;
 use crate::detect::Game;
 use crate::runner::explore::{read_draws_with, OverflowReport, ScreenFeed, Sighting};
 use anyhow::{ensure, Result};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -902,7 +903,7 @@ pub(super) struct Inputs<'a> {
     /// The copy whose plugins were loaded (for plugin metadata).
     pub plugin_root: &'a Path,
     pub feed: &'a Path,
-    pub cfg: &'a Map<String, Value>,
+    pub cfg: &'a Settings,
     pub source: Option<String>,
     pub target: &'a str,
     pub translated: bool,
@@ -1204,7 +1205,7 @@ pub(super) fn build(collected: &mut Collected, path: PathBuf) -> Result<(Value, 
     let report = json!({
         "v": 1, "status": status, "partial": partial, "monitor_available": collected.monitor_available,
         "context": {
-            "engine": known(&game.engine, &["MV", "MZ"]),
+            "engine": game.engine.is_mv_mz().then_some(game.engine),
             "engine_version": version(&runtime["engine"]), "nw_version": version(&runtime["nw"]),
             "rpgmrt": env!("RPGMRT_VERSION"), "source": language(collected.source.as_deref()),
             "target": language(translated.then_some(collected.target.as_str())),
@@ -1479,7 +1480,7 @@ mod tests {
             .map(|text| json!({"t": text, "stack": stack}))
             .collect();
         fs::write(
-            copy.join(crate::observe::FEED_FILE),
+            crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
             json!({
                 "v": 3, "visible": visible, "sites": sites,
                 "window_title": {"t": canaries[1], "route": "window-title"},
@@ -1494,7 +1495,7 @@ mod tests {
         let path = directory.0.join("report.json");
         let game = Game {
             path: original.clone(),
-            engine: "MV".into(),
+            engine: crate::engine::EngineKind::Mv,
             exe: None,
             title: canaries[1].into(),
             js_base: "js".into(),
@@ -1510,8 +1511,8 @@ mod tests {
                 json!({"kind": "crash", "message": canaries[9]}),
             ],
         };
-        let feed = copy.join(crate::observe::FEED_FILE);
-        let cfg = Map::new();
+        let feed = crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE);
+        let cfg = Settings::default();
         let mut collected = collect(&Inputs {
             game: &game,
             plugin_root: &copy,

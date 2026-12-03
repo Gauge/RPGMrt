@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const MAX_TRIES: u32 = 2;
 
 /// The file name, beside the coverage `queue.json`.
-pub(crate) const FILE_NAME: &str = "seen.json";
+pub(crate) use crate::game_store::SEEN_FILE as FILE_NAME;
 
 /// One queued line and how it maps to the game.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -39,6 +39,9 @@ pub(crate) struct SeenEntry {
     /// Times the model was asked and the answer failed the checks.
     #[serde(default)]
     pub tries: u32,
+    /// Where the player saw it: the window kind, the scene, the speaker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<super::shown::Shown>,
 }
 
 impl SeenEntry {
@@ -48,6 +51,7 @@ impl SeenEntry {
             source: self.source.clone(),
             runtime_only: self.runtime_only,
             seen: self.seen,
+            shown: self.shown.clone(),
         }
     }
 
@@ -92,23 +96,6 @@ pub(crate) struct FileStore {
     path: PathBuf,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SeenFile {
-    v: u64,
-    lines: Vec<FileLine>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stretch: Option<Stretch>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FileLine {
-    #[serde(flatten)]
-    entry: SeenEntry,
-    /// Written for readers of the file; the fields above decide it.
-    #[serde(default)]
-    mapping: String,
-}
-
 impl FileStore {
     pub(crate) fn at(path: PathBuf) -> Self {
         Self { path }
@@ -116,52 +103,19 @@ impl FileStore {
 
     /// The list of one game and pair, in RPGMrt's data folder.
     pub(crate) fn for_game(game: &Path, source: &str, target: &str) -> Result<Self> {
-        Ok(Self::at(
-            crate::observe::coverage_dir(game, source, target)?.join(FILE_NAME),
-        ))
+        Ok(Self::at(crate::game_store::pair_file(
+            game, source, target, FILE_NAME,
+        )?))
     }
 }
 
 impl SeenStore for FileStore {
     fn load(&self) -> Result<SeenRecord> {
-        let bytes = match std::fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(SeenRecord::default())
-            }
-            Err(error) => return Err(error.into()),
-        };
-        crate::config::parse_json_record(&bytes, "Auto fix seen list", 1)?;
-        let file: SeenFile = serde_json::from_slice(&bytes)?;
-        Ok(SeenRecord {
-            entries: file.lines.into_iter().map(|line| line.entry).collect(),
-            stretch: file.stretch,
-        })
+        crate::game_store::read_seen(&self.path)
     }
 
     fn save(&mut self, record: &SeenRecord) -> Result<()> {
-        let entries = &record.entries;
-        if entries.is_empty() {
-            return match std::fs::remove_file(&self.path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-                _ => Ok(()),
-            };
-        }
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let file = SeenFile {
-            v: 1,
-            lines: entries
-                .iter()
-                .map(|entry| FileLine {
-                    mapping: entry.mapping().into(),
-                    entry: entry.clone(),
-                })
-                .collect(),
-            stretch: record.stretch,
-        };
-        crate::config::atomic_write(&self.path, &serde_json::to_vec(&file)?)
+        crate::game_store::write_seen(&self.path, record)
     }
 }
 
@@ -334,6 +288,8 @@ pub(crate) struct SeenList {
     store: Box<dyn SeenStore>,
     entries: Vec<SeenEntry>,
     stretch: Option<Stretch>,
+    /// What opening the list took out of it, for the session to report.
+    tidied: Option<super::growth::Tidied>,
 }
 
 impl Default for SeenList {
@@ -342,6 +298,7 @@ impl Default for SeenList {
             store: Box::new(MemoryStore),
             entries: Vec::new(),
             stretch: None,
+            tidied: None,
         }
     }
 }
@@ -354,6 +311,7 @@ impl SeenList {
             store: Box::new(store),
             entries: record.entries,
             stretch: record.stretch,
+            tidied: None,
         })
     }
 
@@ -374,23 +332,37 @@ impl SeenList {
         Ok(list)
     }
 
-    /// Open `active`, moving into it whatever `other` still holds.
+    /// Open `active`, moving into it whatever `other` still holds. Steps
+    /// of a growing line and number variants leave the list
+    /// ([`super::growth::tidy`]).
     pub(crate) fn carried(
         mut active: Box<dyn SeenStore>,
         other: &mut dyn SeenStore,
     ) -> Result<Self> {
         let mut record = active.load()?;
         let old = other.load()?;
-        if !old.entries.is_empty() {
+        let moved = !old.entries.is_empty();
+        if moved {
             record = merged(record, old);
+        }
+        let tidied = super::growth::tidy(&mut record.entries);
+        if moved || tidied.is_some() {
             active.save(&record)?;
+        }
+        if moved {
             other.save(&SeenRecord::default())?;
         }
         Ok(Self {
             store: active,
             entries: record.entries,
             stretch: record.stretch,
+            tidied,
         })
+    }
+
+    /// What opening the list took out of it, once.
+    pub(crate) fn take_tidied(&mut self) -> Option<super::growth::Tidied> {
+        self.tidied.take()
     }
 
     /// What a game and pair still has, without holding the list: the line
@@ -475,6 +447,10 @@ impl SeenList {
                         entry.source = item.source.clone();
                         changed = true;
                     }
+                    if entry.shown.is_none() && item.shown.is_some() {
+                        entry.shown = item.shown.clone();
+                        changed = true;
+                    }
                 }
                 None => {
                     self.entries.push(SeenEntry {
@@ -483,6 +459,7 @@ impl SeenList {
                         runtime_only: item.runtime_only,
                         seen: item.seen,
                         tries: 0,
+                        shown: item.shown.clone(),
                     });
                     changed = true;
                 }
@@ -514,6 +491,16 @@ impl SeenList {
             self.save()?;
         }
         Ok(dropped)
+    }
+
+    /// Take lines out that turned out to be steps of a longer line.
+    pub(crate) fn remove(&mut self, texts: &[String]) -> Result<()> {
+        let before = self.entries.len();
+        self.entries.retain(|entry| !texts.contains(&entry.text));
+        if self.entries.len() != before {
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Empty the list ("Forget these lines").

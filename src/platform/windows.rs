@@ -105,8 +105,9 @@ pub(super) const FOLDER_OPENER: &str = "explorer.exe";
 pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<LaunchCommand> {
     let exe = super::choose_exe(wd).map_err(|error| match error {
         super::ExeChoiceError::Missing => anyhow!(
-            "Play requires a Windows .exe. No Windows executable found in {}",
-            super::shown_path(wd)
+            "Play requires a Windows .exe. No Windows executable found in {}.{}",
+            super::shown_path(wd),
+            super::macos_release_note(wd)
         ),
         ambiguous => anyhow!(
             "Cannot start the game in {}: {ambiguous}",
@@ -120,7 +121,7 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
     let nw_storage = super::browser::uses_nw(wd)?;
     if nw_storage {
         cmd.arg(super::browser::profile_argument(
-            &wd.join(super::browser::PROFILE),
+            &crate::game_store::copy_path(wd, super::browser::PROFILE),
         ));
         if opts.headless || opts.diagnostic {
             cmd.arg("--mute-audio");
@@ -135,7 +136,13 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
         proton: None,
         nw_storage,
         wineserver: None,
+        fontconfig: false,
     })
+}
+
+/// Windows builds use the system's fonts; there is nothing to write.
+pub(crate) fn install_font_config(_copy: &Path, _log: &mut dyn FnMut(&str)) -> Result<()> {
+    Ok(())
 }
 
 pub(super) type CheckJob = game_job::GameJob;

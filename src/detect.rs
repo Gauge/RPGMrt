@@ -1,12 +1,13 @@
 //! Game detection: engine, layout, exe, title.
 
+use crate::engine::{self, EngineKind};
 use anyhow::Result;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub struct Game {
     pub path: PathBuf,
-    pub engine: String, // "MZ" | "MV" | "unknown"
+    pub engine: EngineKind,
     pub exe: Option<String>,
     pub title: String,
     pub js_base: String,   // path relative to the game root
@@ -15,7 +16,7 @@ pub struct Game {
 
 #[derive(Debug)]
 pub(crate) struct UnsupportedEngine {
-    pub label: &'static str,
+    pub kind: EngineKind,
     pub(crate) name: &'static str,
 }
 
@@ -29,7 +30,7 @@ impl std::error::Error for UnsupportedEngine {}
 
 pub(crate) fn has_copy_marker(path: &Path) -> bool {
     // Even an older, empty or unreadable marker excludes the folder from discovery.
-    path.join(crate::workdir::SOURCE_MARKER)
+    crate::game_store::copy_path(path, crate::workdir::SOURCE_MARKER)
         .symlink_metadata()
         .is_ok()
 }
@@ -81,17 +82,14 @@ impl Game {
         crate::engine::detect(path)
     }
 
-    pub(crate) fn engine(&self) -> &'static dyn crate::engine::Engine {
-        crate::engine::for_game(self)
-    }
-
     pub fn assets(&self) -> Box<dyn crate::engine::AssetIndex> {
-        self.engine().assets(self)
+        engine::data_for(self).assets(self)
     }
 
     pub fn data_files(&self) -> Vec<String> {
-        if self.engine().can_scan(self) {
-            self.engine().data_files(self)
+        let data = engine::data_for(self);
+        if data.can_scan(self) {
+            data.data_files(self)
         } else {
             Vec::new()
         }

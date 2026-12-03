@@ -6,6 +6,8 @@
 //! languages never share a key. Deterministic, so cache-file identity
 //! survives across runs, machines and tools that read the same files.
 
+pub(crate) mod selection;
+
 use sha1::{Digest, Sha1};
 use unicode_normalization::UnicodeNormalization;
 

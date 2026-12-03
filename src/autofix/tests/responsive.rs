@@ -185,7 +185,10 @@ fn responsive() {
         let (collector, stop) = (collector.clone(), stop.clone());
         let lines = lines.clone();
         // The text-fit plugin's report of each message line it draws.
-        let events = copy.join(crate::engine::mvmz::play_events::EVENTS_FILE);
+        let events = crate::game_store::copy_path(
+            copy.as_ref(),
+            crate::engine::mvmz::play_events::EVENTS_FILE,
+        );
         std::thread::spawn(move || {
             use std::io::Write;
             let mut tick = 0u64;
@@ -232,7 +235,7 @@ fn responsive() {
         std::thread::sleep(Duration::from_millis(120));
         let frame = Instant::now();
         if started.elapsed() < Duration::from_secs(seconds) {
-            session.absorb(&collector, Instant::now(), &mut |_| {});
+            session.absorb_settled(&collector, &mut |_| {});
         }
         if let Ok((result, cpu, wall)) = done.try_recv() {
             session.running = false;

@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::catalogue_models;
-use super::{CatalogueEntry, Hardware, TESTED_LANGUAGES};
+use super::{CatalogueEntry, TESTED_LANGUAGES};
 use crate::codes::BatchLiterals;
 use crate::config;
 use crate::connections::Connection;
@@ -10,7 +10,6 @@ use crate::pipeline::{self, CheckedAnswer, Ctl};
 use crate::scriptcheck::benchmark_completeness;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
-use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
@@ -36,6 +35,11 @@ impl LanguagePair {
             "Choose different source and target languages"
         );
         Ok(Self { source, target })
+    }
+
+    /// Whether `profile` translates this pair.
+    pub fn supported_by(&self, profile: &super::PromptProfile) -> bool {
+        profile.supports(&self.source, &self.target)
     }
 
     pub fn parse(pair: &str) -> Result<Self> {
@@ -146,16 +150,8 @@ impl PairMeasurement {
     }
 
     pub fn summary(&self) -> String {
-        self.format_summary(true)
-    }
-
-    pub fn quality_summary(&self) -> String {
-        self.format_summary(false)
-    }
-
-    fn format_summary(&self, include_speed: bool) -> String {
         let mut summary = format!(
-            "chrF2 {:.1} · {}/{} accepted · {}/{} complete · {}/{} codes intact on first reply",
+            "chrF2 {:.1} · {}/{} accepted · {}/{} complete · {}/{} codes intact on first reply · {:.0} lines/min",
             self.chrf,
             self.accepted,
             self.strings,
@@ -163,10 +159,8 @@ impl PairMeasurement {
             self.strings,
             self.code_checks - self.code_failures,
             self.code_checks,
+            self.lines_per_minute,
         );
-        if include_speed {
-            summary.push_str(&format!(" · {:.0} lines/min", self.lines_per_minute));
-        }
         if let Some(reference) = self
             .reference_complete
             .filter(|&count| count != self.strings)
@@ -209,6 +203,8 @@ pub struct PairEvidence {
     pub synthetic: PairMeasurement,
     #[serde(default)]
     pub human: Option<PairMeasurement>,
+    #[serde(default)]
+    pub quality_score: Option<f64>,
 }
 
 impl PairEvidence {
@@ -218,10 +214,6 @@ impl PairEvidence {
         })
     }
 
-    pub fn quality(&self) -> f64 {
-        self.human.unwrap_or(self.synthetic).chrf
-    }
-
     pub(super) fn key(&self) -> Result<LanguagePair> {
         let pair = LanguagePair::new(&self.source, &self.target)?;
         ensure!(
@@ -229,7 +221,10 @@ impl PairEvidence {
                 && self.source == pair.source
                 && self.target == pair.target
                 && self.synthetic.valid()
-                && self.human.is_none_or(|human| human.valid()),
+                && self.human.is_none_or(|human| human.valid())
+                && self
+                    .quality_score
+                    .is_none_or(|score| (0.0..=100.0).contains(&score)),
             "invalid language-pair evidence for {pair}"
         );
         Ok(pair)
@@ -242,33 +237,6 @@ impl CatalogueEntry {
             .iter()
             .find(|row| row.source == pair.source && row.target == pair.target)
     }
-}
-
-pub(in crate::runtime) fn compare_quality(
-    left: Option<&PairEvidence>,
-    right: Option<&PairEvidence>,
-) -> std::cmp::Ordering {
-    left.map(PairEvidence::rating)
-        .cmp(&right.map(PairEvidence::rating))
-        .then_with(|| match (left, right) {
-            (Some(left), Some(right)) => left.quality().total_cmp(&right.quality()),
-            _ => std::cmp::Ordering::Equal,
-        })
-}
-
-pub fn recommendation_for_pair(
-    pair: &LanguagePair,
-    hardware: &Hardware,
-    cpu_only: bool,
-) -> Result<Option<&'static CatalogueEntry>> {
-    let rows = crate::runtime::speed::ranked_models(
-        Some(pair),
-        hardware,
-        cpu_only,
-        &crate::runtime::speed::Resources::detect(hardware),
-        &crate::runtime::speed::History::default(),
-    )?;
-    Ok(crate::runtime::speed::best_for_pair(&rows).map(|row| row.entry))
 }
 
 const SYNTHETIC: &str = include_str!("../../../bench/synthetic-v1.json");
@@ -310,6 +278,26 @@ fn synthetic() -> Result<&'static SyntheticIndex> {
         })
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+/// The synthetic scenarios the quick check before Translate sends: a
+/// dialogue line and a line with two colour codes.
+const PREFLIGHT_SCENARIOS: [&str; 2] = ["03", "31"];
+
+/// Two invented lines in `language` for the model check before Translate,
+/// from the synthetic set, or `None` for a language it does not cover.
+pub fn preflight_samples(language: &str) -> Option<[&'static str; 2]> {
+    let rows = synthetic().ok()?.get(&canonical_lang_key(language))?;
+    let pick = |scenario: &str| {
+        rows.iter()
+            .find(|row| {
+                row.id
+                    .rsplit_once('-')
+                    .is_some_and(|(_, id)| id == scenario)
+            })
+            .map(|row| row.text.as_str())
+    };
+    Some([pick(PREFLIGHT_SCENARIOS[0])?, pick(PREFLIGHT_SCENARIOS[1])?])
 }
 
 // Within v1 the locale prefixes differ, and the final numeric ID identifies
@@ -467,38 +455,60 @@ fn test_model(
 }
 
 pub fn test_connection_pair(
-    cfg: &Map<String, Value>,
+    cfg: &crate::config::Settings,
     connection: Option<&Connection>,
     pair: &LanguagePair,
     ctl: &Ctl,
     log: &mut dyn FnMut(&str),
 ) -> Result<PairMeasurement> {
     let mut settings = config::defaults();
-    for key in [
-        "timeout",
-        "thinking_effort",
-        "no_thinking",
-        "batch_strings",
-        "batch_chars",
-    ] {
-        if let Some(value) = cfg.get(key) {
-            settings.insert(key.into(), value.clone());
-        }
-    }
+    settings.connection.timeout = cfg.connection.timeout.or(settings.connection.timeout);
+    settings.translation.thinking_effort = cfg
+        .translation
+        .thinking_effort
+        .clone()
+        .or(settings.translation.thinking_effort);
+    settings.translation.no_thinking = cfg
+        .translation
+        .no_thinking
+        .or(settings.translation.no_thinking);
+    settings.translation.batch_strings = cfg
+        .translation
+        .batch_strings
+        .or(settings.translation.batch_strings);
+    settings.translation.batch_chars = cfg
+        .translation
+        .batch_chars
+        .or(settings.translation.batch_chars);
     if let Some(connection) = connection {
-        settings.insert("api_url".into(), connection.address.clone().into());
-        settings.insert("model".into(), connection.model.clone().into());
-        if connection.has_key {
-            let key = config::saved_connection_key(&connection.id)?
-                .context("API key unavailable. Set it again in Translator.")?;
-            settings.insert("api_key".into(), key.into());
-        }
+        settings.connection.api_url = Some(connection.address.clone());
+        settings.connection.model = Some(connection.model.clone());
+        settings.connection.api_key = Some(config::connection_key(connection)?);
     } else {
-        for key in ["api_url", "model", "api_key"] {
-            if let Some(value) = cfg.get(key) {
-                settings.insert(key.into(), value.clone());
-            }
-        }
+        settings
+            .connection
+            .connections
+            .clone_from(&cfg.connection.connections);
+        settings
+            .connection
+            .active_connection
+            .clone_from(&cfg.connection.active_connection);
+        settings.connection.api_url = cfg
+            .connection
+            .api_url
+            .clone()
+            .or(settings.connection.api_url);
+        settings.connection.model = cfg.connection.model.clone().or(settings.connection.model);
+        settings.connection.api_key = cfg
+            .connection
+            .api_key
+            .clone()
+            .or(settings.connection.api_key);
+    }
+    if let Some(profile) =
+        crate::runtime::endpoint_prompt_profile(settings.connection.model.as_deref().unwrap_or(""))?
+    {
+        ensure_supported(profile, pair)?;
     }
     let llm = Llm::new(&settings, log)?;
     if let Some(connection) = connection.filter(|c| !c.model.trim().is_empty()) {
@@ -509,6 +519,9 @@ pub fn test_connection_pair(
             connection.model
         );
     }
+    if let Some(profile) = llm.prompt_profile() {
+        ensure_supported(profile, pair)?;
+    }
     test_model(&llm, pair, ctl, log)
 }
 
@@ -518,13 +531,33 @@ pub fn test_managed_pair(
     ctl: &Ctl,
     log: &mut dyn FnMut(&str),
 ) -> Result<PairMeasurement> {
+    ensure_supported(model.profile(), pair)?;
     let llm = Llm::new_managed(&config::defaults(), model, log)?;
     test_model(&llm, pair, ctl, log)
+}
+
+/// Refuse a pair the profile does not translate before any model starts.
+pub fn ensure_supported(profile: &super::PromptProfile, pair: &LanguagePair) -> Result<()> {
+    match profile.pair_refusal(&pair.source, &pair.target) {
+        Some(refusal) => anyhow::bail!(refusal),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pair_test_is_refused_for_a_pair_the_profile_does_not_translate() {
+        let plamo = crate::runtime::prompt_profile("plamo-3-translate-0-8b").unwrap();
+        let reversed = LanguagePair::new("english", "japanese").unwrap();
+        let error = ensure_supported(plamo, &reversed).unwrap_err().to_string();
+        assert!(error.contains("not English → Japanese"), "{error}");
+        ensure_supported(plamo, &LanguagePair::new("japanese", "english").unwrap()).unwrap();
+        let any = crate::runtime::prompt_profile("index-translate-2b").unwrap();
+        ensure_supported(any, &reversed).unwrap();
+    }
 
     #[test]
     fn every_tested_direction_has_aligned_synthetic_references() {
@@ -549,6 +582,17 @@ mod tests {
 
     #[test]
     fn embedded_controls_match_live_synthetic_scoring_in_all_directions() {
+        // The embedded results pair each model's observed count with the
+        // reference control measured by the same version of the check.
+        // The expanded Latin-script evidence improves these live controls.
+        const GERMAN_SOURCES: &[&str] = &[
+            "english",
+            "french",
+            "indonesian",
+            "portuguese",
+            "spanish",
+            "vietnamese",
+        ];
         let by_language = synthetic().unwrap();
         let models: Vec<_> = catalogue_models().unwrap().collect();
         for &source in TESTED_LANGUAGES {
@@ -563,9 +607,26 @@ mod tests {
                             == "complete"
                     })
                     .count();
+                // Results recorded before that expansion keep their own control.
+                let archived = if target == "german" && GERMAN_SOURCES.contains(&source) {
+                    assert_eq!(count, 28, "{pair}");
+                    24
+                } else {
+                    count
+                };
                 for model in &models {
-                    let evidence = model.evidence_for(&pair).unwrap();
-                    assert_eq!(evidence.synthetic.reference_complete, Some(count), "{pair}");
+                    let Some(evidence) = model.evidence_for(&pair) else {
+                        let profile =
+                            crate::runtime::prompt_profile(&model.prompt_profile).unwrap();
+                        assert!(!profile.supports(source, target), "{pair}");
+                        continue;
+                    };
+                    let control = evidence.synthetic.reference_complete;
+                    assert!(
+                        control == Some(archived) || control == Some(count),
+                        "{} {pair}: {control:?}",
+                        model.id
+                    );
                     assert!(evidence
                         .human
                         .is_none_or(|human| human.reference_complete.is_some()));

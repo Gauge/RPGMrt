@@ -48,13 +48,27 @@ your real RPGMrt data folder. Set `RPGMRT_HOME` to use another location.
 
 ## The test gate
 
-Every pull request must pass all three, on Linux and Windows (CI runs both):
+The tests come in two tiers, and `tools/gate.sh` runs either one with the
+format and lint checks:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+tools/gate.sh fast    # while you work
+tools/gate.sh full    # before a pull request; CI runs this
 ```
+
+| Mode | Runs |
+|------|------|
+| `fast` | `cargo fmt --check`, `cargo clippy --all-targets --features full-tests -- -D warnings`, and `cargo test`: the unit tests and the quick integration suites |
+| `full` | the same checks, and `cargo test --features full-tests`: every test, including the long end-to-end suites and the Node.js fixtures |
+
+Every pull request must pass the **full** gate on Linux and Windows (CI runs
+both). The fast tier only leaves tests out; it never changes what a test
+checks. The full-tier suites are listed in `Cargo.toml` under `[[test]]` with
+`required-features = ["full-tests"]`, so the fast tier does not build them
+either. A suite belongs there when it takes about 2 seconds or more on its own,
+or runs long end-to-end flows (game launches, large timing checks). Arguments
+after the mode go to `cargo test`, for example
+`tools/gate.sh fast -- --skip text_fit_runtime_fixtures`.
 
 Test prerequisites:
 
@@ -63,10 +77,15 @@ Test prerequisites:
   developer tools (`tests/python_tools.rs`).
 - End-to-end tests drive the compiled binary, so rebuild before trusting them.
 
+A compiler cache such as [sccache](https://github.com/mozilla/sccache) speeds
+up clean builds: set `RUSTC_WRAPPER=sccache`. Give every checkout or worker
+its own `CARGO_TARGET_DIR`; cargo locks the target directory, so sharing one
+makes builds wait for each other. The cache can be shared.
+
 ### The Windows gate from Linux
 
 `tools/windows-gate.sh` cross-checks the Windows build from Linux: it runs
-clippy for `x86_64-pc-windows-gnu` with `-D warnings`, then runs the test suite
+clippy for `x86_64-pc-windows-gnu` with `-D warnings`, then runs every test tier
 under Wine in a private prefix in `target/wine-prefix`. It needs the
 `x86_64-pc-windows-gnu` Rust target, MinGW-w64 and Wine. Pass test arguments
 after `--`, for example
@@ -309,6 +328,9 @@ The `tools/` scripts are developer aids, not part of the product.
 these:
 - no `max_tokens` cap on translation requests, except the measured loop guards
   described in [`docs/harness.md`](docs/harness.md);
+- external single-line retries use an 8,000-token limit when no smaller guard
+  applies. If the server rejects it, retry without the limit and remember the
+  rejection for that connection;
 - no user-facing translation tuning (E5);
 - every disabled control explains itself in a tooltip; a GUI test checks every
   `add_enabled(false, …)` site.

@@ -241,14 +241,13 @@ fn auto_fix_child() {
         &mut log,
     )
     .unwrap();
-    let events = copy.join(play_events::EVENTS_FILE);
+    let events = crate::game_store::copy_path(copy.as_ref(), play_events::EVENTS_FILE);
     assert!(events.is_file(), "the events file exists for the session");
 
     // Untranslated copy: the player enters map 1 and stops on SEEN. The
     // plugin's own writer reports both.
     let played = play(&copy, 1, &[SEEN]);
-    let now = Instant::now();
-    let absorbed = session.absorb(&collector, now, &mut log);
+    let absorbed = session.absorb_settled(&collector, &mut log);
     assert_eq!(absorbed.map, Some(1));
     assert_eq!(absorbed.seen, 1);
     let started = Instant::now();
@@ -290,7 +289,11 @@ fn auto_fix_child() {
         "the leftover Improve model was asked: {:?}",
         small_asked.lock().unwrap()
     );
-    let live = fs::read_to_string(copy.join(crate::engine::mvmz::textfit::LIVE_TABLE)).unwrap();
+    let live = fs::read_to_string(crate::game_store::copy_path(
+        copy.as_ref(),
+        crate::game_store::LIVE_TABLE,
+    ))
+    .unwrap();
     for (source, target) in [
         (SEEN, "Please look for the door key."),
         (COMMON, "A bell rang in the distance."),
@@ -320,12 +323,12 @@ fn auto_fix_child() {
     });
     collector.record(snapshot.to_string().as_bytes()).unwrap();
     let started = Instant::now();
-    let absorbed = session.absorb(&collector, Instant::now(), &mut log);
+    let absorbed = session.absorb_settled(&collector, &mut log);
     assert_eq!(absorbed.runtime_only, 1, "{absorbed:?}");
     let (batch, result) = run(&mut session, &mut log);
     assert_eq!(batch, [RUNTIME]);
     assert_eq!(result.fixed, [RUNTIME]);
-    let rows = copy.join(crate::engine::mvmz::textfit::LIVE_TABLE);
+    let rows = crate::game_store::copy_path(copy.as_ref(), crate::game_store::LIVE_TABLE);
     let live = fs::read_to_string(&rows).unwrap();
     let row = json!({"v": 1, "exact": [RUNTIME, "The lantern is about to go out"]});
     assert!(live.contains(&row.to_string()), "{live}");
@@ -379,7 +382,7 @@ fn auto_fix_child() {
         writeln!(file, "{}", json!({"v": 1, "line": SEEN})).unwrap();
     }
     collector.record(snapshot.to_string().as_bytes()).unwrap();
-    let again = session.absorb(&collector, Instant::now(), &mut log);
+    let again = session.absorb_settled(&collector, &mut log);
     assert_eq!(again.map, Some(1), "the rows were read");
     assert_eq!((again.seen, again.area), (0, 0));
     assert_eq!(session.queue.counts().queued, 0);
@@ -397,7 +400,7 @@ fn auto_fix_child() {
         )
         .unwrap();
     }
-    let stale = session.absorb(&collector, Instant::now(), &mut log);
+    let stale = session.absorb_settled(&collector, &mut log);
     assert_eq!((stale.not_redrawn, stale.seen), (1, 0));
     let issues: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
@@ -421,7 +424,7 @@ fn auto_fix_child() {
         .unwrap()
         .contains(OTHER_MAP));
     let played = play(&copy, 2, &[OTHER_MAP]);
-    let absorbed = session.absorb(&collector, Instant::now(), &mut log);
+    let absorbed = session.absorb_settled(&collector, &mut log);
     assert_eq!((absorbed.map, absorbed.seen), (Some(2), 1), "{absorbed:?}");
     let (batch, result) = run(&mut session, &mut log);
     assert_eq!(batch, [OTHER_MAP]);
@@ -562,14 +565,14 @@ fn measure_delay() {
         &mut log,
     )
     .unwrap();
-    let events = copy.join(play_events::EVENTS_FILE);
-    let live = copy.join(crate::engine::mvmz::textfit::LIVE_TABLE);
+    let events = crate::game_store::copy_path(copy.as_ref(), play_events::EVENTS_FILE);
+    let live = crate::game_store::copy_path(copy.as_ref(), crate::game_store::LIVE_TABLE);
     let mut ctl = Ctl::default();
     ctl.live_copy = Some(copy.clone());
     // Sighting → batch wait → translation → live row, on the real clock.
     let measure = |session: &mut Session, text: &str, label: &str| {
         let started = Instant::now();
-        session.absorb(&collector, Instant::now(), &mut |_| {});
+        session.absorb_settled(&collector, &mut |_| {});
         while !session.queue.ready(Instant::now()) {
             std::thread::sleep(Duration::from_millis(20));
         }

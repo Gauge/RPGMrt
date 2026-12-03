@@ -43,11 +43,15 @@ discovered an hour in:
   like the real work, whether a thinking-off parameter it *accepts* changes what
   comes back. Measured on the gateway above: it parses
   `chat_template_kwargs.enable_thinking`, `thinking_budget` and
-  `reasoning_effort`, answers 200 OK — and reasons anyway. So `no_thinking` has
-  nothing to send, and the startup line names that instead of letting a
-  multi-day run assume otherwise. Asking to think is never implied either:
-  `no_thinking: true` may only ever send the *off* shape of a verified knob,
-  never its positive form.
+  `reasoning_effort`, answers 200 OK and reasons anyway. The startup log
+  reports when the probe finds no working control. With `no_thinking: true`,
+  requests send the verified off form when available. Otherwise, untuned
+  models can try the legacy `chat_template_kwargs.enable_thinking: false`
+  flag. A rejection removes the flag from the retry and subsequent requests.
+- **Some endpoints support thinking levels.** For an untuned model on a
+  connection identified as llama.cpp, the probe tries `reasoning_effort` first.
+  When that control is verified, the request carries the configured level.
+  A verified template switch stays inside `chat_template_kwargs` when turned on.
 - **Reasoning is measured on a prompt like the work.** The probe this replaced
   asked a model to "reply with exactly: OK" and recorded *does not think* about
   an endpoint later measured writing 14 213 completion tokens — nine-tenths of
@@ -63,7 +67,8 @@ discovered an hour in:
   advertising *answers directly* about a model that does not. The probe then runs
   once more per endpoint. A model that was measured and came back inconclusive is
   marked as measured, so a slow alias is not asked again on every run.
-  Version 3 re-measures older verdicts because a null reasoning field now counts as absent.
+  Version 5 re-measures older verdicts to check for named levels on llama.cpp
+  connections. Existing response-format measurements are retained.
 
 The table this section is written from came from running each model through the
 real binary — one isolated `RPGMRT_HOME` each, so the shared cache is never touched and

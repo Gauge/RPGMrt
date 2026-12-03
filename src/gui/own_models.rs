@@ -144,14 +144,17 @@ impl App {
                 let fit = entry.match_hardware(hardware, self.cpu_only());
                 let state = self.model_state(entry);
                 let selected = active.as_deref() == Some(model.id.as_str());
+                let (only, unsupported) = pair_restriction(entry, pair);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(model.display_name())
-                                    .strong()
-                                    .color(theme::INK),
-                            );
+                            ui.label(RichText::new(model.display_name()).strong().color(
+                                if unsupported.is_some() {
+                                    theme::MUTED
+                                } else {
+                                    theme::INK
+                                },
+                            ));
                             if fit.fit != Fit::Recommended {
                                 let color = if fit.fit == Fit::WontFit { ERROR } else { WARN };
                                 ui.colored_label(color, "!").on_hover_text(&fit.reason);
@@ -161,6 +164,10 @@ impl App {
                                 model.recognition.label(),
                             )
                             .on_hover_text(model.recognition.explanation());
+                            if let Some(only) = &only {
+                                let color = if unsupported.is_some() { WARN } else { theme::MUTED };
+                                ui.colored_label(color, only);
+                            }
                         });
                         ui.label(dim(&format!(
                             "{} · {}",
@@ -175,13 +182,7 @@ impl App {
                         });
                         available_ui(ui, busy, |ui| {
                             ui.menu_button("⋯", |ui| {
-                                let reason = if pair.is_none() {
-                                    Some("Choose a language pair above first.")
-                                } else if fit.fit == Fit::WontFit {
-                                    Some("This PC can't run this model.")
-                                } else {
-                                    None
-                                };
+                                let reason = test_reason(pair, fit.fit, unsupported.as_deref());
                                 let label = pair.map_or_else(
                                     || "Test on a language pair".to_owned(),
                                     |pair| format!("Test on {pair}"),
@@ -215,8 +216,9 @@ impl App {
                                 ui.colored_label(theme::OK, "✓ in use");
                             }
                             Ok(runtime::ModelState::Downloaded) => {
-                                let reason = self
-                                    .model_fit_reason(entry, hardware)
+                                let reason = unsupported
+                                    .clone()
+                                    .or_else(|| self.model_fit_reason(entry, hardware))
                                     .or_else(|| self.switch_reason().map(str::to_owned));
                                 if available(ui, reason.as_deref(), egui::Button::new("Use"))
                                     .clicked()
@@ -426,10 +428,60 @@ fn details(ui: &mut egui::Ui, model: &UserModel, profile: &str) {
     });
 }
 
+/// A file recognised as a pair-specific model keeps its pairs: the label
+/// ("Translates only Japanese → English") and, when `pair` is not one of
+/// them, the reason Use and Test are disabled.
+fn pair_restriction(
+    entry: &runtime::CatalogueEntry,
+    pair: Option<&LanguagePair>,
+) -> (Option<String>, Option<String>) {
+    let profile = runtime::prompt_profile(&entry.prompt_profile).ok();
+    let only = profile.and_then(|profile| profile.only_label());
+    let unsupported = pair
+        .zip(profile)
+        .filter(|(pair, profile)| !pair.supported_by(profile))
+        .and(only.clone());
+    (only, unsupported)
+}
+
+fn test_reason<'a>(
+    pair: Option<&LanguagePair>,
+    fit: Fit,
+    unsupported: Option<&'a str>,
+) -> Option<&'a str> {
+    if pair.is_none() {
+        Some("Choose a language pair above first.")
+    } else if fit == Fit::WontFit {
+        Some("This PC can't run this model.")
+    } else {
+        unsupported
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::tests::TestHome;
+
+    #[test]
+    fn a_pair_specific_file_disables_use_and_test_for_other_pairs() {
+        // A user file recognised as PLaMo uses PLaMo's entry and profile.
+        let plamo = runtime::catalogue_model("plamo-3-translate-0-8b").unwrap();
+        let french = LanguagePair::new("japanese", "french").unwrap();
+        let english = LanguagePair::new("japanese", "english").unwrap();
+        let (only, unsupported) = pair_restriction(plamo, Some(&french));
+        assert_eq!(only.as_deref(), Some("Translates only Japanese → English"));
+        assert_eq!(unsupported, only);
+        assert_eq!(
+            test_reason(Some(&french), Fit::Recommended, unsupported.as_deref()),
+            Some("Translates only Japanese → English")
+        );
+        let (only, unsupported) = pair_restriction(plamo, Some(&english));
+        assert!(only.is_some() && unsupported.is_none());
+        assert_eq!(test_reason(Some(&english), Fit::Recommended, None), None);
+        let any = runtime::catalogue_model("index-translate-2b").unwrap();
+        assert_eq!(pair_restriction(any, Some(&french)), (None, None));
+    }
     use std::process::Command;
 
     const CHILD: &str = "gui::own_models::tests::your_models_child";

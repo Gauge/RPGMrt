@@ -1,7 +1,7 @@
 use super::{marker, runlog, ExplorerMessage, Finished, Mode, Request, Stage};
 use crate::{config, detect::Game, platform, workdir};
 use anyhow::{bail, ensure, Context, Result};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ impl Drop for Scratch {
 
 pub(super) fn diagnose(
     request: Request,
-    cfg: &Map<String, Value>,
+    cfg: &crate::config::Settings,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Stage),
 ) -> Result<Finished> {
@@ -32,8 +32,8 @@ pub(super) fn diagnose(
     let started = chrono::Utc::now();
     progress(Stage::Preparing);
     let game = Game::detect(&request.original.to_string_lossy())?;
-    game.engine().check_scan(&game)?;
-    if let Some(reason) = super::disabled_reason(&game.engine) {
+    crate::engine::data_for(&game).check_scan(&game)?;
+    if let Some(reason) = super::disabled_reason(game.engine) {
         bail!("{reason}");
     }
     let requested_root = std::path::absolute(config::app_dir())?;
@@ -48,7 +48,7 @@ pub(super) fn diagnose(
         !root.starts_with(&game.path),
         "The application directory is inside the original game."
     );
-    let report_dir = root.join("diagnostics");
+    let report_dir = crate::game_store::diagnostics_dir(&root);
     ensure!(
         !report_dir.starts_with(&game.path),
         "The report directory is inside the original game."
@@ -62,7 +62,7 @@ pub(super) fn diagnose(
         "The copies directory must not be a symbolic link."
     );
     let id = platform::diagnostic::random_id()?;
-    let scratch = games.join(format!(".rpgmrt-diagnostics-{id}"));
+    let scratch = crate::game_store::diagnostic_scratch(&games, &id);
     ensure!(
         !scratch.starts_with(&game.path),
         "The diagnostic directory overlaps the original game."
@@ -145,7 +145,7 @@ pub(super) fn diagnose(
     };
     progress(Stage::Writing);
     let run_id = format!("{}-{}", chrono::Utc::now().format("%Y-%m-%d"), &id[..12]);
-    let report_dir = root.join("diagnostics");
+    let report_dir = crate::game_store::diagnostics_dir(&root);
     fs::create_dir_all(&report_dir)?;
     ensure!(
         report_dir.canonicalize()? == report_dir,
@@ -156,7 +156,7 @@ pub(super) fn diagnose(
     fs::create_dir(&run_dir)?;
     let saved = runlog::save_inputs(
         &run_dir,
-        &copy.join(crate::observe::FEED_FILE),
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
         &outcome,
         marker_cache.as_deref(),
     )?;
@@ -164,7 +164,7 @@ pub(super) fn diagnose(
         run: run_id.clone(),
         game: game.path.clone(),
         title: game.title.clone(),
-        engine: game.engine.clone(),
+        engine: game.engine,
         mode: request.options.mode,
         seed: request.options.seed,
         minutes: request.options.minutes,
@@ -411,7 +411,7 @@ pub(super) fn diagnostic_explorer(
     let id = home
         .file_name()
         .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix(".rpgmrt-diagnostics-"));
+        .and_then(|name| name.strip_prefix(crate::game_store::DIAGNOSTICS_PREFIX));
     ensure!(
         id.is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
             && home

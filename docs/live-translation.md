@@ -150,7 +150,10 @@ seconds or eight lines, with the selected model. A line is judged answered
 by the same checks Translate uses for that line; every other queued line is
 asked. Lines that failed before (a
 partial or unusable answer in the cache, or a recorded failure) are asked
-again with it too; choosing a larger model helps those. Every answer passes
+again with it too; choosing a larger model helps those. A line seen on
+screen is sent with one short line saying where it was drawn, such as
+`Shown in: battle log (Scene_Battle)`, and a message with the speaker its
+name box showed, so a short label stays a label. Every answer passes
 the normal checks. A line counts as **couldn't** only when its answer failed
 them. The game is read once per play session (the screen monitor's own scan
 at launch) and every batch reuses it until the game's files change, so a

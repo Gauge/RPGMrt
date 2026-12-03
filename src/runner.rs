@@ -1,6 +1,7 @@
 //! Select a working copy and launch it through the host platform.
 
 use crate::activity::{self, GameAnswer, GameNotice, GameNoticeKind, GameRef};
+use crate::config::Settings;
 use anyhow::{anyhow, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
@@ -34,14 +35,14 @@ pub struct LaunchOptions<'a> {
 }
 
 impl<'a> LaunchOptions<'a> {
-    pub fn from_config(cfg: &'a serde_json::Map<String, serde_json::Value>) -> Self {
-        let proton = crate::config::get_str(cfg, "proton", "");
+    pub fn from_config(cfg: &'a Settings) -> Self {
+        let proton = cfg.playing.proton.as_deref().unwrap_or("");
         let display = PlayDisplay::from_config(cfg);
         Self {
             proton: (!proton.is_empty()).then_some(proton),
-            game_gpu: Some(crate::config::get_str(cfg, "game_gpu", "auto")),
-            gamescope: crate::config::get_bool(cfg, "gamescope", false),
-            gamescope_fullscreen: crate::config::get_bool(cfg, "gamescope_fullscreen", false),
+            game_gpu: Some(cfg.playing.game_gpu.as_deref().unwrap_or("auto")),
+            gamescope: cfg.playing.gamescope.unwrap_or(false),
+            gamescope_fullscreen: cfg.playing.gamescope_fullscreen.unwrap_or(false),
             width: display.size.0,
             height: display.size.1,
             refresh: display.refresh,
@@ -71,14 +72,11 @@ impl PlayDisplay {
         (3840, 2160),
     ];
 
-    pub(crate) fn from_config(cfg: &serde_json::Map<String, serde_json::Value>) -> Self {
+    pub(crate) fn from_config(cfg: &Settings) -> Self {
         Self::new(crate::platform::native_display_mode(), cfg)
     }
 
-    fn new(
-        native: Option<crate::platform::DisplayMode>,
-        cfg: &serde_json::Map<String, serde_json::Value>,
-    ) -> Self {
+    fn new(native: Option<crate::platform::DisplayMode>, cfg: &Settings) -> Self {
         let mut resolutions = Self::RESOLUTIONS.to_vec();
         if let Some(native) = native {
             let (width, height) = native.size;
@@ -87,14 +85,14 @@ impl PlayDisplay {
                 resolutions.push(native.size);
             }
         }
-        let saved = |key, default: u32| {
-            u32::try_from(crate::config::get_i64(cfg, key, i64::from(default)))
-                .ok()
+        let saved = |value: Option<i64>, default: u32| {
+            value
+                .and_then(|value| u32::try_from(value).ok())
                 .filter(|&value| value > 0)
                 .unwrap_or(default)
         };
-        let width = saved("launch_width", 1280);
-        let height = saved("launch_height", 720);
+        let width = saved(cfg.playing.launch_width, 1280);
+        let height = saved(cfg.playing.launch_height, 720);
         let size = resolutions
             .iter()
             .copied()
@@ -102,7 +100,10 @@ impl PlayDisplay {
                 u128::from(width.abs_diff(w)).pow(2) + u128::from(height.abs_diff(h)).pow(2)
             })
             .expect("the resolution list includes the native mode or all presets");
-        let refresh = saved("launch_refresh", native.map_or(60, |mode| mode.refresh));
+        let refresh = saved(
+            cfg.playing.launch_refresh,
+            native.map_or(60, |mode| mode.refresh),
+        );
         let refresh = Self::RATES
             .into_iter()
             .min_by_key(|rate| rate.abs_diff(refresh))
@@ -122,8 +123,9 @@ pub fn require_playable(dir: &Path) -> Result<String> {
     }
     crate::platform::choose_exe(dir).map_err(|error| match error {
         crate::platform::ExeChoiceError::Missing => anyhow!(
-            "Play requires a Windows .exe or a native Linux build. No playable executable found in {}",
-            crate::platform::shown_path(dir)
+            "Play requires a Windows .exe or a native Linux build. No playable executable found in {}.{}",
+            crate::platform::shown_path(dir),
+            crate::platform::macos_release_note(dir)
         ),
         ambiguous => anyhow!("Cannot start the game in {}: {ambiguous}", crate::platform::shown_path(dir)),
     })
@@ -307,6 +309,7 @@ fn launch_game_inner(
         proton,
         nw_storage,
         wineserver,
+        fontconfig,
     } = crate::platform::launch_command(wd, opts)?;
 
     let source = crate::workdir::read_source(wd)?
@@ -328,8 +331,10 @@ fn launch_game_inner(
     let mut has_boot_guard = false;
     let activity_game = if source.original.is_dir() {
         let game = crate::detect::Game::detect(&source.original.to_string_lossy())?;
-        if game.engine().can_scan(&game) {
-            crate::engine::mvmz::boot_guard::install(&game, wd)?;
+        if crate::engine::data_for(&game).can_scan(&game) {
+            if let Some(runtime) = crate::engine::runtime_for(&game) {
+                runtime.install_boot_guard(&game, wd)?;
+            }
             has_boot_guard = true;
             if explorer.is_some() {
                 crate::engine::mvmz::explorer::install(&game, wd, true)?;
@@ -352,6 +357,9 @@ fn launch_game_inner(
         crate::platform::browser::initialize_existing(wd, log)?;
         crate::platform::browser::isolate_manifest(wd)?;
     }
+    if fontconfig {
+        crate::platform::install_font_config(wd, log)?;
+    }
     if capture.is_none() {
         crate::observe::disable_stale_plugin(wd, log);
     }
@@ -359,7 +367,7 @@ fn launch_game_inner(
         std::fs::create_dir_all(prefix)?;
     }
     crate::platform::verify_write(wd, Path::new("translator_launch.log"))?;
-    let log_path = wd.join("translator_launch.log");
+    let log_path = crate::game_store::copy_path(wd, crate::game_store::LAUNCH_LOG);
     let mut logf = OpenOptions::new()
         .create(true)
         .append(true)
@@ -374,7 +382,7 @@ fn launch_game_inner(
     logf.flush()?;
 
     crate::platform::verify_write(wd, Path::new(GAME_ERRORS))?;
-    let error_path = wd.join(GAME_ERRORS);
+    let error_path = crate::game_store::copy_path(wd, GAME_ERRORS);
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -385,12 +393,14 @@ fn launch_game_inner(
         "start",
         serde_json::json!({"managed": true}),
     )?;
-    let capture_output =
-        crate::config::get_bool(&crate::config::try_load_config()?, "trace_api", false);
+    let capture_output = (crate::config::try_load_config()?)
+        .diagnostics
+        .trace_api
+        .unwrap_or(false);
     let proton_logs = if prefix.is_some()
         && std::env::var_os("PROTON_LOG").is_some_and(|value| !value.is_empty() && value != "0")
     {
-        let relative = PathBuf::from(".rpgmrt/proton-logs").join(&run);
+        let relative = crate::game_store::proton_logs(Path::new(""), &run);
         crate::platform::verify_write(wd, &relative)?;
         let dir = wd.join(&relative);
         std::fs::create_dir_all(dir.parent().context("Proton log directory has no parent")?)?;
@@ -404,7 +414,7 @@ fn launch_game_inner(
     let mut read_stderr = None;
     if under_proton || capture_output || opts.diagnostic {
         let (writer, reader) =
-            crate::platform::game_stderr(&wd.join(format!(".rpgmrt-stderr-{run}")))?;
+            crate::platform::game_stderr(&crate::game_store::stderr_path(wd, &run))?;
         cmd.stderr(Stdio::from(writer));
         read_stderr = Some(reader);
     } else {
@@ -603,6 +613,7 @@ fn launch_game_inner(
             prefix.display()
         ));
     }
+    crate::game_store::resume_live(wd);
     Ok(RunningGame {
         process,
         activity_game,
@@ -615,7 +626,7 @@ fn launch_game_inner(
     })
 }
 
-pub const GAME_ERRORS: &str = "rpgmrt-game-errors.jsonl";
+pub use crate::game_store::GAME_ERRORS;
 pub(crate) const RUN_ENV: &str = "RPGMRT_BOOT_RUN";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -676,6 +687,8 @@ impl GameEvent {
 pub(crate) struct BootReport {
     pub title_started: bool,
     pub(crate) menu_complete: bool,
+    /// The game had turned its main menu off, so the check did not open it.
+    pub(crate) menu_off: bool,
     pub problems: Vec<String>,
     pub notices: Vec<ReportedNotice>,
 }
@@ -731,7 +744,9 @@ impl BootReport {
                 .filter(|entry| entry.notice.kind.is_error())
                 .count();
         if errors == 0 {
-            if self.menu_complete {
+            if self.menu_off {
+                "The game reached its first playable scene without reporting an error. It has the main menu turned off, so the menu was not opened.".into()
+            } else if self.menu_complete {
                 "The game opened the main menu, checked its direct scene commands, and returned without reporting an error.".into()
             } else {
                 "The game reached its first playable scene without reporting an error.".into()
@@ -821,6 +836,10 @@ fn report(path: &Path, run: &str, finished: bool) -> Result<BootReport> {
             result.title_started = true;
         } else if entry.kind == "menu-complete" {
             result.menu_complete = true;
+        } else if entry.kind == "menu-off" {
+            // Nothing for the check to open: the scene check is complete.
+            result.menu_complete = true;
+            result.menu_off = true;
         } else if entry.kind == "dialog_closed" {
             if let Some(index) = entry.dialog.and_then(|id| dialogs.remove(&id)) {
                 let row: &mut ReportedNotice = &mut result.notices[index];
@@ -1226,12 +1245,12 @@ mod tests {
 
         let old =
             serde_json::json!({"launch_width": 1610, "launch_height": 900, "launch_refresh": 158});
-        let normalized = PlayDisplay::new(native, old.as_object().unwrap());
+        let normalized = PlayDisplay::new(native, &serde_json::from_value(old).unwrap());
         assert_eq!(normalized.size, (1600, 900));
         assert_eq!(normalized.refresh, 165);
         let exact =
             serde_json::json!({"launch_width": 1700, "launch_height": 1000, "launch_refresh": 90});
-        let selected = PlayDisplay::new(native, exact.as_object().unwrap());
+        let selected = PlayDisplay::new(native, &serde_json::from_value(exact).unwrap());
         assert_eq!(selected.size, (1700, 1000));
         assert_eq!(selected.refresh, 90);
 

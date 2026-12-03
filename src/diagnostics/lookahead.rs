@@ -7,7 +7,7 @@
 //! It prints numbers and the batch's game labels only, never game text.
 
 use super::runlog;
-use crate::config::{Map, Value};
+use crate::config::Settings;
 use crate::engine::mvmz::lookahead;
 use anyhow::Result;
 use std::path::Path;
@@ -66,7 +66,7 @@ fn share(part: f64, whole: f64) -> String {
     }
 }
 
-fn measure(dir: &Path, cfg: &Map<String, Value>) -> Result<Option<Row>> {
+fn measure(dir: &Path, cfg: &Settings) -> Result<Option<Row>> {
     let run = runlog::sightings(dir, cfg)?;
     let Some(source) = run.source.filter(|source| !source.is_empty()) else {
         return Ok(None);
@@ -110,7 +110,7 @@ fn measure(dir: &Path, cfg: &Map<String, Value>) -> Result<Option<Row>> {
 }
 
 /// `rpgmrt lookahead-measure <batch folder>`: one table row per game.
-pub(crate) fn measure_cli(batch: &Path, cfg: &Map<String, Value>) -> Result<()> {
+pub(crate) fn measure_cli(batch: &Path, cfg: &Settings) -> Result<()> {
     let games = super::batch::read_games(batch)?;
     let mut labels: Vec<_> = games.keys().cloned().collect();
     // "Sample Title B" before "Sample Title AA", as the batch tables list them.

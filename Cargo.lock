@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "rpgmrt"
-version = "1.2.5"
+version = "2.0.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3589,6 +3589,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "ttf-parser",
  "unicode-normalization",
  "unicode-script",
  "ureq",

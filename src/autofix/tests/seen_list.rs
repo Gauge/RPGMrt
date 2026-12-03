@@ -25,6 +25,7 @@ fn line(text: &str, seen: bool) -> Item {
         source: None,
         runtime_only: false,
         seen,
+        shown: None,
     }
 }
 
@@ -64,12 +65,14 @@ fn the_seen_list_survives_a_crash() {
         source: Some("extracted".into()),
         runtime_only: false,
         seen: true,
+        shown: None,
     };
     let plugin = Item {
         text: "plugin".into(),
         source: None,
         runtime_only: true,
         seen: true,
+        shown: None,
     };
     queue(&mut first, &[line("area", false), drawn, plugin]);
     // The process dies here: no end, no Stop, nothing else written.
@@ -158,7 +161,7 @@ fn stop_lets_the_batch_in_flight_finish_and_asks_for_nothing_more() {
     let lines: Vec<_> = (0..12).map(|n| line(&format!("line {n}"), true)).collect();
     queue(&mut session, &lines);
     let batch = session.queue.take_batch();
-    assert_eq!(batch.len(), BATCH_LINES);
+    assert_eq!(batch.len(), Shape::default().lines);
     session.running = true;
 
     session.stop(&mut |line| panic!("{line}"));

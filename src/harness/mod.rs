@@ -14,6 +14,8 @@ pub use grammar::{grammar, source_exclusion};
 pub use prompt::NativePrompt;
 pub use run::{Attempt, Backend, GroupRun, HarnessOptions, Line, LineResult, Strategy};
 pub use scene::{assemble_scenes, glossary_hits, scene_position, ScenePosition};
-pub use slots::{parallel_slots, ModelSlots, SlotHardware};
+pub use slots::{
+    parallel_slots, ModelSlots, SlotHardware, SEPARATE_VRAM_RESERVE, SHARED_VRAM_RESERVE,
+};
 pub(crate) use slots::{DispatchSample, DispatchWidth, RamPressure};
 pub use tags::TaggedLine;

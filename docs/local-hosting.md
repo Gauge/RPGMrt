@@ -11,11 +11,11 @@ tuned and checked on real Japanese → English lines.
 ## Use a managed model
 
 In first-run setup, **Download a model for this PC** selects the recommended
-model and starts the download. In **Translator → Self Host**, choose the
-source and target languages, download the model marked *best for this pair*
-and click **Use**. A selected model
-that needs a download also gets a download button next to the Translate help
-on the game page. You can cancel a download and resume it from its row.
+model and starts the download after any required licence confirmation. In
+**Translator → Self Host**, choose the source and target languages,
+download the model marked *best for this pair* and click **Use**. A selected
+model that needs a download also gets a download button next to the Translate
+help on the game page. You can cancel a download and resume it from its row.
 Verified models live in `models/` under the RPGMrt data directory.
 For which model suits which hardware, see
 [Getting started](getting-started.md#3-pick-a-model-for-your-hardware).
@@ -33,7 +33,7 @@ Select a game, press **Translate**, and use **Play** when injection
 finishes. The first managed run prepares the pinned runtime and starts it
 on a loopback port. Auto source detection runs locally first. If it cannot
 identify the language confidently, choose the source when using a
-translation-only model such as Hy-MT2 or Index-Translate. The GUI keeps
+translation-only model such as Hy-MT3 or Index-Translate. The GUI keeps
 the server for the next run and stops it when the
 translator or GPU setting changes, or when the app exits. **In use** and the
 status bar show the active translator and the last run’s speed.
@@ -221,10 +221,11 @@ release model.
 |---|---|
 | `id`, `display_name`, `tier` | A unique lowercase hyphenated ID, a picker label and `any-device` or `high`. |
 | `download` | The GGUF filename, HTTPS URL containing the immutable commit revision as a path segment, the same revision in `revision`, exact `bytes` and lowercase `sha256`. |
-| `licence` | The licence `id` and a one-line `reason` it permits RPGMrt to download and run this quantization. |
+| `licence` | The licence `id` and a one-line `reason` it permits RPGMrt to download and run this quantization. Optional `terms` (one line: conditions such as registration or revenue limits) and `url` (HTTPS). A licence with `terms` must be accepted before its first download: the app asks in a confirmation (from the Translator page, the game page or first-run setup), and `rpgmrt models download` asks on the terminal or takes `--accept-licence`. The acceptance (licence, terms, link and date) is kept in the settings under `accepted_licences`, and RPGMrt asks again only when the terms or link change. The check sits where every model fetch passes (also a missing file that Translate, Improve, Auto fix or Test would fetch): an unaccepted licence stops the fetch with a pointer to the Translator page or `rpgmrt models download <id>`. |
 | `minimum_ram_bytes`, `minimum_vram_bytes`, `recommended_vram_bytes` | Measured memory requirements in bytes. Use zero minimum VRAM for CPU-capable `any-device` models and a positive minimum for `high`. Recommended VRAM must meet or exceed the minimum. |
 | `context_length`, `prompt_profile` | Model context length in tokens and the ID of its embedded prompt profile. |
 | `benchmarks` | Historical measurements with canonical `source` and `target` keys, `format_pass_rate`, `chrf`, `seconds_per_string` and `host`. |
+| `replaced_by` | Optional: the catalogue ID that replaced this model. A replaced model is no longer downloaded and is listed only where its download is already complete, so a user who has it keeps using it; a fetch names the replacement instead. It cannot be a recommendation. |
 | `speed` | An optional RTX 5080 reference with `gpu_lines_per_minute`, `gpu_slots`, `model_bytes`, `one_slot_vram_mib`, `vram_mib_per_slot` (extra per slot), and optional `gpu_one_slot_lines_per_minute`. Optional `cpu` holds `lines_per_minute`, `threads`, and `memory_channels` for the CPU run. |
 
 Measure `one_slot_vram_mib` from device allocations. A GGUF can include
@@ -240,21 +241,55 @@ back to CPU. Reported system RAM below the model minimum rules out CPU use.
 If RAM detection fails, the app reports that it could not verify the fit.
 
 A release model needs benchmark evidence over the tested language set and has
-to keep placeholders intact under constrained output. Record the data and
+to keep placeholders intact under constrained output. A pair-specific model
+(its prompt profile lists `directions`) needs evidence only for those pairs.
+For another pair the model lists stay complete: such a model is shown last and
+greyed out, with "Translates only Japanese → English", and its Download, Use
+and Test actions are disabled (its details and licence stay readable). The
+Translator page and the game page warn when the model in use does not
+translate the current pair; Translate, Improve and `rpgmrt models test` refuse
+such a pair before the model is loaded, naming the pairs it does. The check
+before Translate uses the model's own direction, with two invented lines per
+language from the synthetic test set (a dialogue line and one with two
+colour codes), so a Japanese → English model is checked in Japanese.
+
+### Native request shapes (dedicated translation models)
+
+A dedicated translation model translates RPGMrt's instructions as if they were
+game text. Its prompt profile can carry a `request` block instead, and Translate
+then sends only the line as the user message (no system prompt) and the model's
+options as `chat_template_kwargs`; the GGUF's own chat template builds the prompt.
+
+| `request` field | Meaning |
+|---|---|
+| `model_card` | Where the shape is documented (HTTPS). |
+| `input` | `text`: one line per request (`batch_strings: 1`, `output_constraint: none`), the reply is the translation as plain text. `json-array`: the user message is the JSON array of lines and the reply an array (needs an array constraint). |
+| `template_kwargs` | Options sent with every request; `{src}` and `{tgt}` become the model's language codes. |
+| `language_codes` | The model's code per canonical language key. |
+| `context_kwarg` | Optional: the option that receives neighbouring lines (`adjacent_chars_per_string` caps them). |
+| `glossary_kwarg` | Optional: the option that receives the line's terms as `[{"source", "target"}]`. |
+| `user_template` | Optional: the user message the model card asks for, around the line (`{text}` once; `{src}` and `{tgt}` become the language codes, here full English names). With it, `template_kwargs` can be empty: nothing then needs `chat_template_kwargs`, so the profile works on any chat endpoint without the native-template probe, and the GGUF's own template renders the turn. |
+| `marker_retry_template` | Optional: the card's frame for a re-ask of a line carrying `§N§` markers after its first answer failed (Hy-MT3's "delimiters" prompt). The first request keeps `user_template`. Needs `user_template`. |
+
+The `§N§` markers, the single-line recovery ladder and every program check stay
+the same; the ladder's re-asks use the same native shape. Record the data and
 licence check in the same change. Run `cargo test runtime::catalogue` to
 validate the embedded files, profile references, pins and tiers.
 
 ## Catalogue policy: general models first, rated per language pair
 
-The MVP recommendation follows the Japanese → English quality review.
-Index-Translate 9B was preferred for meaning, menus, and character voice
-and fit the 8 GiB laptop GPU. Index-Translate 2B is the fast choice, and
-Hy-MT2 1.8B is another any-device option. Before a pair is known, first-run
-setup follows the hardware tiers: Index-Translate 9B only
-on a discrete GPU with 8 GB of VRAM or more that it fits, and
-Index-Translate 2B everywhere else (CPU only, built-in GPUs whatever their
-shared memory, and GPUs up to 6 GB). A GPU the probe cannot classify counts
-as discrete.
+`catalogue/recommendations.json` maps language pairs and GPU tiers to model
+IDs. For Japanese → English, PLaMo 3 Translate 0.8B is the recommendation
+for the CPU, integrated graphics or GPUs below 3.5 GiB. PLaMo 3 Translate
+2B is recommended from 3.5 through 8 GiB, including 8 GB cards that report
+slightly less. For GPUs above 8 GiB the pick is Index-Translate 9B.
+Recommendations fall back through the smaller tiers if a model cannot fit.
+
+For other pairs and before a pair is known, the wildcard row keeps
+Index-Translate 9B for GPUs that have more than 6 GiB of dedicated memory
+and can fit it, and Index-Translate 2B otherwise. A GPU the probe cannot
+classify counts as discrete. The recommendation only affects what the app
+suggests. Your selected model stays in use until you change it.
 
 - **Category winners are included** (2026-11-23; replaces the
   earlier "at most about 3 + 3" cap). Any model that wins a category, after it
@@ -269,7 +304,7 @@ as discrete.
   (temperature, including greedy; top-p, top-k, min-p; repetition, presence
   and DRY penalties), prompt shape (native prompt vs batched JSON, system
   prompt wording, few-shot examples, glossary and context size), output
-  constraint (exact-count JSON schema or not), batch size and characters,
+  constraint (JSON array schema or not), batch size and characters,
   the output cap, and server settings (context per slot, slots, batch and
   micro-batch, flash attention, KV cache type, CPU threads). The objective is
   accuracy first (graded meaning, chrF, failures, codes), then speed. The
@@ -291,9 +326,10 @@ as discrete.
   admitted only if every general model is weak on a pair that matters *and* the
   specialist clearly beats them on the benchmark. It then appears as an ordinary
   row with a "Best for <pair>" badge, never as a new category.
-- **Recommendation follows the user.** The recommended model is the one rated
-  best for the selected pair, which defaults to the most common source language
-  in the user's library into their target language.
+- **Recommendation follows the user.** The recommendation uses the selected
+  pair and translation device. The source defaults to the most common known
+  source language in the library and the target defaults to the configured
+  target language.
 - **Later, optional:** an "Auto (best per language pair)" translator that routes
   each pair to its best model, built on the same per-pair data. Not planned
   until the catalogue proves it is needed.
@@ -370,16 +406,18 @@ attempted lines. This compares aggregate counts on the same sample. It
 lets the checker abstain on short labels or neutral text without making
 those abstentions a requirement for Good. An explicitly retained,
 source-script name does not count as source prose in either measurement.
-The tooltip and CLI report the raw counts alongside the calibrated
+The rating tooltip and CLI test report give the raw counts alongside the calibrated
 percentage when the reference score differs from a perfect score.
 
 chrF2 gives failed lines zero. Code integrity counts the first correctly
 sized batch replies before single-line recovery. Both use the original
 sample. Report code integrity and speed alongside the rating.
 
-The table displays human-reference chrF2 where measured and synthetic
-chrF2 otherwise. Among models that fit, prefer the highest rating, then
-chrF2, then synthetic speed. A pair without evidence is shown as unrated.
+The model table and `rpgmrt models --pair SOURCE:TARGET` show one composite
+quality score when the held-out benchmark produced one for that model and
+pair. Within each hardware-fit group, scored models sort by score. Models
+without a score follow by speed, which also breaks ties between equal scores.
+A pair without any evidence is shown as unrated.
 
 ## Prompt profiles
 
@@ -425,10 +463,15 @@ it from the model's `prompt_profile` field.
   `chat_template_kwargs.enable_thinking: false`, or `"budget"` to send
   `thinking_budget_tokens: 0` for a template with reasoning tags. Verify the
   chosen switch with the model before recording evidence.
-- Set `output_constraint` to `"exact-array"`. The pinned llama-server b12627
-  accepts native `json_schema` on a chat completion. RPGMrt sends a root array
-  of strings with `minItems` and `maxItems` set to the current batch length,
-  including when recovery splits a batch. Numbered-line and plain-text
+- Set `output_constraint` to `"exact-array"` or `"array"`. The pinned
+  llama-server b12627 accepts native `json_schema` on a chat completion.
+  RPGMrt sends a root array of strings. With `"exact-array"` its `minItems`
+  and `maxItems` are the current batch length, including when recovery splits
+  a batch; with `"array"` the length is free (1 to the batch length plus 2),
+  so a model that slips by a line gives a wrong count, which recovery then
+  handles, instead of padding or merging answers to fit. Index-Translate 2B
+  uses `"array"`; keep `"exact-array"` unless a model measures better without
+  the count. Numbered-line and plain-text
   recovery keep their own formats. Use `"none"` to measure unconstrained
   output in a benchmark. On HTTP 400 RPGMrt logs the demotion, retries the
   same prompt without the schema, and disables the constraint for the rest

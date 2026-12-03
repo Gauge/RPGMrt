@@ -32,7 +32,7 @@ fn installed_file(entry: &Value) -> Option<String> {
 /// entries first, then their scripts. Other entries keep their order.
 /// Returns how many entries were removed.
 pub(crate) fn remove(game: &Game, copy: &Path) -> Result<usize> {
-    if !matches!(game.engine.as_str(), "MV" | "MZ") {
+    if !game.engine.is_mv_mz() {
         return Ok(0);
     }
     crate::workdir::guard_copy(copy, &game.path)?;

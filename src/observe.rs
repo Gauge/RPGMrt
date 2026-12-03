@@ -11,6 +11,7 @@
 use crate::activity::{
     self, ActivityKind, Disposition, GameRef, GameplayEvent, Location, Severity,
 };
+use crate::config::Settings;
 use crate::detect::Game;
 use crate::rpgmaker::text_key as string_key;
 use crate::workdir;
@@ -71,13 +72,13 @@ pub fn parse_report(text: &str) -> Result<&str> {
 
 /// File the plugin appends feed lines to, inside the working copy (the
 /// plugin writes it relative to the game root, which is its cwd).
-pub const FEED_FILE: &str = "rpgmrt-observe.jsonl";
+pub use crate::game_store::FEED_FILE;
 
 /// Where the plugin writes its own diagnostics ("flush ran, and this is what it
 /// saw") when it produces no feed. Fixed name rather than derived from the
 /// feed, so the collector can clear it per session no matter how the plugin is
 /// configured, and so a human troubleshooting a game always knows to look here.
-pub const DIAG_FILE: &str = "rpgmrt-observe-diag.txt";
+pub use crate::game_store::DIAG_FILE;
 
 /// The plugin source, embedded at build time: one binary, no assets to
 /// install alongside it.
@@ -88,28 +89,14 @@ pub fn feed_dir(g: &Game) -> PathBuf {
 
 /// The same directory, from the title alone: the GUI has a library row, not a
 /// detected game, when it decides where a session's feed belongs.
-pub fn feed_dir_for(title: &str) -> PathBuf {
-    let slug: String = title
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let slug = slug.trim_matches('_').to_string();
-    crate::config::app_dir()
-        .join("observe")
-        .join(if slug.is_empty() { "game".into() } else { slug })
-}
+pub use crate::game_store::feed_dir_for;
 
 pub(crate) const CAPTURE_ENV: &str = "RPGMRT_OBSERVE";
-const CAPTURE_FILE: &str = ".rpgmrt-observe-active";
+use crate::game_store::CAPTURE_FILE;
+pub(crate) const UNSUPPORTED: &str = "watching the game is not available for RPG Maker VX Ace";
 
 pub(crate) fn capture_active(copy: &Path) -> Result<bool> {
-    match std::fs::symlink_metadata(copy.join(CAPTURE_FILE)) {
+    match std::fs::symlink_metadata(crate::game_store::copy_path(copy, CAPTURE_FILE)) {
         Ok(metadata) => Ok(metadata.is_file()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).context("Could not check whether the screen monitor is running"),
@@ -120,7 +107,7 @@ pub(crate) fn capture_active(copy: &Path) -> Result<bool> {
 pub(crate) struct Capture {
     root: PathBuf,
     source: PathBuf,
-    engine: &'static dyn crate::engine::Engine,
+    runtime: &'static dyn crate::engine::RuntimeAdapter,
     runtime_dir: String,
     token: String,
 }
@@ -128,22 +115,28 @@ pub(crate) struct Capture {
 impl Capture {
     pub(crate) fn start(g: &Game, wd: &Path) -> Result<Self> {
         check_copy(wd, &g.path)?;
+        let runtime = crate::engine::runtime_for(g)
+            .filter(|_| g.engine.caps().observer)
+            .context(UNSUPPORTED)?;
         let timestamp = chrono::Utc::now()
             .timestamp_nanos_opt()
             .context("system clock is outside the observer token range")?;
         let capture = Self {
             root: wd.canonicalize()?,
             source: g.path.clone(),
-            engine: g.engine(),
-            runtime_dir: g.engine().observer_runtime(g).to_owned(),
+            runtime,
+            runtime_dir: runtime.observer_runtime(g).to_owned(),
             token: format!("{}-{timestamp}", std::process::id()),
         };
         for file in [FEED_FILE, DIAG_FILE] {
             remove_if_present(&capture.root.join(file))?;
         }
-        replace_file(&capture.root.join(CAPTURE_FILE), &capture.token)?;
+        crate::config::atomic_write(
+            &crate::game_store::copy_path(&capture.root, CAPTURE_FILE),
+            capture.token.as_bytes(),
+        )?;
         capture
-            .engine
+            .runtime
             .install_observer(&capture.root, &capture.runtime_dir)?;
         Ok(capture)
     }
@@ -153,12 +146,12 @@ impl Capture {
     }
 
     pub(crate) fn stop(&self) -> Result<()> {
-        let file = self.root.join(CAPTURE_FILE);
+        let file = crate::game_store::copy_path(self.root.as_ref(), CAPTURE_FILE);
         match std::fs::read_to_string(&file) {
             Ok(token) if token == self.token => {
                 check_copy(&self.root, &self.source)?;
                 remove_if_present(&file)?;
-                self.engine.disable_observer(&self.root, &self.runtime_dir)
+                self.runtime.disable_observer(&self.root, &self.runtime_dir)
             }
             Ok(_) => Ok(()), // A newer session owns this copy.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -321,7 +314,8 @@ fn current_screen(body: &Value) -> Vec<Seen> {
             continue;
         };
         let hint = row.get("w").and_then(where_hint);
-        if !crate::rpgmaker::is_translatable(&visible_text(text))
+        if crate::codes::text_key_only(text)
+            || !crate::rpgmaker::is_translatable(&visible_text(text))
             || !dedup.insert((sighting_key(text), hint.clone()))
         {
             continue;
@@ -364,13 +358,8 @@ struct CoverageContext {
 }
 
 impl CoverageContext {
-    fn new(
-        game: &Game,
-        cfg: &serde_json::Map<String, Value>,
-        src: &str,
-        tgt: &str,
-    ) -> Result<Self> {
-        let scan = crate::flow::scan_cfg(cfg, game)?;
+    fn new(game: &Game, cfg: &Settings, src: &str, tgt: &str) -> Result<Self> {
+        let scan = crate::engine::scan_cfg(cfg, game)?;
         let assets = game.assets();
         let ex = crate::extract::extract(game, scan.as_ref(), assets.as_ref())?;
         let cache = (!src.is_empty())
@@ -485,7 +474,10 @@ impl CoverageContext {
         }
         // A plain line drawn inside formatting codes.
         if text.contains(['\u{1b}', '\\']) {
-            if let Some(source) = self.extracted.get(&crate::autofix::resolve::shown(text)) {
+            if let Some(source) = self
+                .extracted
+                .get(&crate::engine::mvmz::resolve::shown(text))
+            {
                 return Some(source);
             }
         }
@@ -1356,6 +1348,9 @@ pub struct Ledger {
     draw_runs: DrawRuns,
     /// Untranslated sightings for Auto fix, while it is on.
     fixes: Option<Vec<FixSighting>>,
+    /// Untranslated runtime text Auto fix did not take, by window class and
+    /// reason, while it is on. Counts only, for `autofix-explain`.
+    fix_drops: BTreeMap<(String, &'static str), usize>,
 }
 
 /// One untranslated sighting Auto fix can act on: an extracted line shown
@@ -1374,6 +1369,33 @@ pub(crate) struct FixSighting {
     pub map: Option<usize>,
     /// The window or draw call, for the issue log.
     pub whence: String,
+    /// The name a visible name box shows, for a message's speaker.
+    pub speaker: Option<String>,
+}
+
+/// The text of a visible name box in a snapshot: the speaker of the message
+/// on screen. Only a window whose class names a name box counts.
+fn name_box(body: &Value) -> Option<String> {
+    let name_box = |class: &str| {
+        let class = class.to_ascii_lowercase();
+        ["namebox", "namewindow", "nameplate"]
+            .iter()
+            .any(|part| class.contains(part))
+    };
+    body["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|window| window["w"].as_str().is_some_and(name_box))
+        .filter_map(|window| window["text"].as_str())
+        .chain(
+            screen_rows(body)
+                .filter(|row| row["cls"].as_str().is_some_and(name_box))
+                .filter_map(|row| row["t"].as_str()),
+        )
+        .map(str::trim)
+        .find(|text| !text.is_empty() && !text.contains('\n'))
+        .map(str::to_owned)
 }
 
 fn snapshot_place(body: &Value) -> (Option<String>, Option<usize>) {
@@ -1386,11 +1408,39 @@ fn snapshot_place(body: &Value) -> (Option<String>, Option<usize>) {
     )
 }
 
+/// The window class in a sighting's `whence`: a class name is code, not game
+/// text; anything else is counted as `other`.
+pub(crate) fn window_class(whence: &str) -> String {
+    let owner = whence.split(" at ").next().unwrap_or_default();
+    let identifier = owner
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let class = identifier
+        && ["Window_", "Scene_", "Sprite_"]
+            .iter()
+            .any(|prefix| owner.starts_with(prefix));
+    if class || matches!(owner, "drawn" | "battle log" | "menu" | "Bitmap") {
+        owner.to_owned()
+    } else {
+        "other".to_owned()
+    }
+}
+
 /// The window class that drew a text, when the snapshot names one.
+/// A draw that no visible row matches (a line assembled from its glyphs, a
+/// step of a growing line) is attributed to the window that owns its bitmap.
 fn draw_class(body: &Value, text: &str) -> Option<String> {
     screen_rows(body)
         .filter(|row| row["t"].as_str() == Some(text))
         .find_map(|row| row["cls"].as_str())
+        .or_else(|| {
+            ["lines", "drawn"]
+                .iter()
+                .flat_map(|field| body[*field].as_array().into_iter().flatten())
+                .filter(|row| row["t"].as_str() == Some(text))
+                .filter_map(|row| row["w"].as_str())
+                .find(|owner| *owner != "Bitmap")
+        })
         .map(str::to_owned)
 }
 
@@ -1418,6 +1468,7 @@ impl Ledger {
             superseded_draws: BTreeSet::new(),
             draw_runs: DrawRuns::default(),
             fixes: None,
+            fix_drops: BTreeMap::new(),
         }
     }
 
@@ -1535,7 +1586,7 @@ impl Ledger {
         };
         for s in sightings {
             let text = s.text.trim().to_string();
-            if text.is_empty() {
+            if text.is_empty() || crate::codes::text_key_only(&text) {
                 continue;
             }
             if coverage.is_none() && !Self::worth_reading(&crate::codes::mask_codes(&text).0) {
@@ -1622,6 +1673,7 @@ impl Ledger {
                             scene,
                             map,
                             whence: s.whence.clone(),
+                            speaker: name_box(body),
                         });
                     }
                     if diagnostic {
@@ -1690,14 +1742,32 @@ impl Ledger {
         whence: &str,
         context: &CoverageContext,
     ) {
-        let shown = crate::autofix::resolve::shown(text);
-        if !context.backstop_enabled
-            || !runtime_display(&shown)
-            || !self.checked_draws.insert(shown.clone())
-            || context.extracted.contains(&shown)
-            || context.answers.contains(&sighting_key(&shown))
-            || !runtime_source_language(&shown, &self.src_lang, &self.tgt_lang)
-        {
+        let shown = crate::engine::mvmz::resolve::shown(text);
+        if !self.checked_draws.insert(shown.clone()) {
+            return;
+        }
+        let dropped = if !context.backstop_enabled {
+            Some("backstop_off")
+        } else if !bounded_display(&shown) {
+            Some("too_long_or_no_letters")
+        } else if !crate::engine::mvmz::textfit::plain_display(&shown) {
+            Some("codes_in_text")
+        } else if context.extracted.contains(&shown) {
+            Some("extracted_line")
+        } else if context.answers.contains(&sighting_key(&shown)) {
+            Some("answered")
+        } else if !runtime_source_language(&shown, &self.src_lang, &self.tgt_lang) {
+            Some("language_unsure")
+        } else {
+            None
+        };
+        if let Some(reason) = dropped {
+            if self.fixes.is_some() {
+                *self
+                    .fix_drops
+                    .entry((window_class(whence), reason))
+                    .or_default() += 1;
+            }
             return;
         }
         let (usable, reviewed) = crate::engine::mvmz::textfit::assess_runtime(
@@ -1721,6 +1791,7 @@ impl Ledger {
                 scene,
                 map,
                 whence: whence.to_owned(),
+                speaker: name_box(body),
             });
         }
     }
@@ -1764,6 +1835,7 @@ impl Ledger {
                     runtime_only: true,
                     scene,
                     map,
+                    speaker: name_box(body),
                 });
             }
         }
@@ -1891,14 +1963,7 @@ struct CoverageSession {
     queue: PathBuf,
 }
 
-pub(crate) fn coverage_dir(game: &Path, src: &str, tgt: &str) -> Result<PathBuf> {
-    let pair = crate::lang::cache_file_name(src, tgt);
-    Ok(crate::config::app_dir()
-        .join("observe")
-        .join("coverage")
-        .join(crate::cache::game_key(game)?)
-        .join(pair))
-}
+pub(crate) use crate::game_store::coverage_dir;
 
 impl CoverageSession {
     fn new(game: &Path, src: &str, tgt: &str) -> Result<Self> {
@@ -1919,7 +1984,7 @@ impl CoverageSession {
                     return Ok(Self {
                         feed,
                         summary: dir.join(format!("{base}.json")),
-                        queue: dir.join("queue.json"),
+                        queue: crate::game_store::copy_path(&dir, crate::game_store::QUEUE_FILE),
                     })
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1999,6 +2064,8 @@ fn last_session(game: &Path, src: &str, tgt: &str) -> Result<Option<(PathBuf, Se
 pub(crate) struct FixReplay {
     /// Distinct strings the monitor judged untranslated.
     pub untranslated: usize,
+    /// Untranslated runtime text not taken, by window class and reason.
+    pub dropped: BTreeMap<(String, &'static str), usize>,
     /// What Auto fix would have taken from them, in order.
     pub fixes: Vec<FixSighting>,
 }
@@ -2024,7 +2091,7 @@ pub(crate) fn coverage_feed(game: &Path, src: &str, tgt: &str, session: &str) ->
 /// cache and scan as they are, Auto fix collecting. Nothing is written.
 pub(crate) fn replay_fixes(
     game: &Game,
-    cfg: &serde_json::Map<String, Value>,
+    cfg: &Settings,
     (src, tgt): (&str, &str),
     feed: &Path,
 ) -> Result<(
@@ -2051,6 +2118,7 @@ pub(crate) fn replay_fixes(
     }
     let replay = FixReplay {
         untranslated: ledger.untranslated_count(),
+        dropped: std::mem::take(&mut ledger.fix_drops),
         fixes: ledger.fixes.take().unwrap_or_default(),
     };
     Ok((replay, coverage.context.scan.clone()))
@@ -2199,6 +2267,7 @@ fn draw_texts(body: &Value) -> impl Iterator<Item = String> + '_ {
                 .filter(|row| row["window"] == "message window")
                 .filter_map(|row| row["t"].as_str())
                 .filter(|text| text.contains(['\u{1b}', '\x0c']))
+                .filter(|text| !crate::codes::text_key_only(text))
                 .flat_map(crate::engine::mvmz::textfit::rich_display_spans)
                 .map(str::to_owned),
         )
@@ -2226,9 +2295,13 @@ pub(crate) fn runtime_source_language(text: &str, src: &str, tgt: &str) -> bool 
 
 pub(crate) fn runtime_abstention_fallback(text: &str, src: &str, tgt: &str) -> bool {
     // Coverage abstains on brief labels. A draw can still supply a whole
-    // short label in source-only writing, or an anchored counter.
-    (crate::scriptcheck::leftover_count(text, src, tgt) >= 2
-        || crate::engine::mvmz::textfit::single_count(text).is_some())
+    // short label in source-only writing, an anchored counter, or a counted
+    // label (a floor, a turn): one source-only letter beside a number, with
+    // no target-language writing.
+    let leftover = crate::scriptcheck::leftover_count(text, src, tgt);
+    (leftover >= 2
+        || crate::engine::mvmz::textfit::single_count(text).is_some()
+        || (leftover == 1 && text.chars().any(|ch| ch.is_ascii_digit())))
         && crate::scriptcheck::completeness(text, src, tgt) == "untranslated"
 }
 
@@ -2255,7 +2328,7 @@ pub(crate) fn drawn_sightings(game: &Game, src: &str, tgt: &str) -> Result<BTree
         sources.extend(draws);
     }
 
-    let ledger = feed_dir(game).join("strings.jsonl");
+    let ledger = crate::game_store::monitor_strings(&feed_dir(game));
     let file = match std::fs::File::open(ledger) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(sources),
@@ -2270,7 +2343,7 @@ pub(crate) fn drawn_sightings(game: &Game, src: &str, tgt: &str) -> Result<BTree
         let belongs_to_pair = |field: &str, language: &str| {
             entry[field]
                 .as_str()
-                .is_none_or(|value| crate::flow::same_language(value, language))
+                .is_none_or(|value| crate::lang::selection::same_language(value, language))
         };
         if entry["kind"].as_str().is_some_and(display_kind)
             && entry["where"] != "Title"
@@ -2295,56 +2368,21 @@ pub(crate) fn enqueue_runtime(
     pending: &BTreeSet<String>,
 ) -> Result<()> {
     if !pending.is_empty() {
-        let dir = coverage_dir(game, src, tgt)?;
-        std::fs::create_dir_all(&dir)?;
-        update_queue(&dir.join("queue.json"), |queue| {
-            queue.extend(pending.iter().cloned())
-        })?;
+        let queue = crate::game_store::pair_file(game, src, tgt, crate::game_store::QUEUE_FILE)?;
+        update_queue(&queue, |queue| queue.extend(pending.iter().cloned()))?;
     }
     Ok(())
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-struct QueueFile {
-    /// A queue without `v` is version 1.
-    #[serde(default = "queue_v1")]
-    v: u64,
-    pending: BTreeSet<String>,
-}
-
-fn queue_v1() -> u64 {
-    1
-}
-
-fn read_queue(path: &Path) -> Result<BTreeSet<String>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error.into()),
-    };
-    crate::config::parse_json_record(&bytes, "coverage queue", 1)?;
-    Ok(serde_json::from_slice::<QueueFile>(&bytes)?.pending)
-}
-
-fn update_queue(path: &Path, update: impl FnOnce(&mut BTreeSet<String>)) -> Result<()> {
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_extension("json.lock"))?;
-    lock.lock()?;
-    let before = read_queue(path)?;
-    let mut pending = before.clone();
-    update(&mut pending);
-    if pending != before {
-        crate::config::atomic_write(path, &serde_json::to_vec(&QueueFile { v: 1, pending })?)?;
-    }
-    Ok(())
-}
+use crate::game_store::{read_queue, update_queue};
 
 pub(crate) fn queued(game: &Path, src: &str, tgt: &str) -> Result<BTreeSet<String>> {
-    read_queue(&coverage_dir(game, src, tgt)?.join("queue.json"))
+    read_queue(&crate::game_store::pair_file(
+        game,
+        src,
+        tgt,
+        crate::game_store::QUEUE_FILE,
+    )?)
 }
 
 pub(crate) fn clear_resolved(
@@ -2355,7 +2393,7 @@ pub(crate) fn clear_resolved(
 ) -> Result<()> {
     if !resolved.is_empty() {
         update_queue(
-            &coverage_dir(game, src, tgt)?.join("queue.json"),
+            &crate::game_store::pair_file(game, src, tgt, crate::game_store::QUEUE_FILE)?,
             |pending| {
                 pending.retain(|key| !resolved.contains(key));
             },
@@ -2426,8 +2464,9 @@ pub fn report_game(path: &str, target: Option<&str>, save: Option<&Path>) -> Res
         .as_ref()
         .map(|marker| marker.original.to_string_lossy());
     let game = Game::detect(original.as_deref().unwrap_or(path))?;
-    let src = crate::flow::game_source_language(&cfg, None, &game.path)?.unwrap_or_default();
-    let configured = crate::flow::target_language(&cfg);
+    let src =
+        crate::lang::selection::game_source_language(&cfg, None, &game.path)?.unwrap_or_default();
+    let configured = crate::lang::selection::target_language(&cfg);
     let tgt = target
         .or_else(|| copy.as_ref().and_then(|marker| marker.target.as_deref()))
         .unwrap_or(&configured);
@@ -2485,7 +2524,7 @@ impl Collector {
     pub(crate) fn track_activity(
         &mut self,
         game: &Game,
-        cfg: &serde_json::Map<String, Value>,
+        cfg: &Settings,
         src: &str,
         tgt: &str,
     ) -> Result<()> {
@@ -2594,15 +2633,14 @@ impl Collector {
             .session
             .as_ref()
             .map(|session| session.feed.clone())
-            .unwrap_or_else(|| self.dir.join(format!("feed-{}.jsonl", Self::today())));
+            .unwrap_or_else(|| crate::game_store::daily_feed(&self.dir, &Self::today()));
         let mut line = serde_json::to_string(&v)?;
         line.push('\n');
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        f.write_all(line.as_bytes())?;
-        crate::config::atomic_write(&self.dir.join("latest.json"), line.as_bytes())?;
+        crate::game_store::append_jsonl(&path, line.as_bytes())?;
+        crate::config::atomic_write(
+            &crate::game_store::latest_snapshot(&self.dir),
+            line.as_bytes(),
+        )?;
         self.events.fetch_add(1, Ordering::Relaxed);
         self.bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
         self.last_seen_ms.store(now_ms(), Ordering::Relaxed);
@@ -2697,7 +2735,7 @@ pub fn handle_conn(stream: &mut TcpStream, state: &Collector) -> bool {
             status == "200 OK"
         }
         "/latest" => {
-            let result = match std::fs::read(state.dir.join("latest.json")) {
+            let result = match std::fs::read(crate::game_store::latest_snapshot(&state.dir)) {
                 Ok(bytes) => decode_snapshot(&bytes),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     Ok(json!({"v": FEED_VERSION, "windows": [], "drawn": []}))
@@ -2778,46 +2816,16 @@ pub fn tail_and_display(
     mut should_stop: impl FnMut() -> bool,
     log: &mut dyn FnMut(&str),
 ) {
-    use std::io::Seek;
     let mut last_summary = String::new();
-    let mut offset: u64 = 0;
-    let mut pending = String::new();
+    let mut reader = crate::game_store::MonitorRead::default();
     loop {
         let stopping = should_stop();
-        let Ok(f) = std::fs::File::open(path) else {
-            if stopping {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            continue;
-        };
-        let mut f = f;
-        let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if size < offset {
-            // rotated or truncated by the plugin: start over
-            offset = 0;
-            pending.clear();
-        }
-        if f.seek(std::io::SeekFrom::Start(offset)).is_err() {
-            if stopping {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            continue;
-        }
-        let mut chunk = String::new();
-        if f.read_to_string(&mut chunk).is_err() {
-            if stopping {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            continue;
-        }
-        offset += chunk.len() as u64;
-        pending.push_str(&chunk);
-        while let Some(nl) = pending.find('\n') {
-            let line = pending[..nl].trim().to_string();
-            pending.drain(..nl + 1);
+        let chunk = reader.read(path).unwrap_or_default();
+        for raw in chunk.split(|byte| *byte == b'\n') {
+            let Ok(line) = std::str::from_utf8(raw) else {
+                continue;
+            };
+            let line = line.trim();
             if line.is_empty() {
                 continue;
             }
@@ -2843,7 +2851,7 @@ pub fn tail_and_display(
                     log(&format!("  {l}"));
                 }
             }
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
                 let s = summarize(&v);
                 if s != last_summary {
                     last_summary = s.clone();
@@ -3200,7 +3208,7 @@ impl SinkEvidence {
 fn learn_sinks(
     game: &Game,
     played: &Path,
-    cfg: &serde_json::Map<String, Value>,
+    cfg: &Settings,
     feed: &Path,
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
@@ -3378,7 +3386,7 @@ pub fn run(
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
     let cfg = crate::config::try_load_config()?;
-    let configured = crate::flow::target_language(&cfg);
+    let configured = crate::lang::selection::target_language(&cfg);
     let given = Path::new(path);
     let (g, wd, tgt) = if let Some(source) = workdir::read_source(given)? {
         let g = Game::detect(&source.original.to_string_lossy())?;
@@ -3394,10 +3402,11 @@ pub fn run(
         let wd = workdir::prepare_with_mode(&g, tgt, &configured, workdir::CopyMode::Reuse, log)?;
         (g, wd, tgt.to_string())
     };
-    let src = crate::flow::game_source_language(&cfg, None, &g.path)?.unwrap_or_else(|| {
-        log(crate::flow::SOURCE_NOT_DETECTED);
-        String::new()
-    });
+    let src =
+        crate::lang::selection::game_source_language(&cfg, None, &g.path)?.unwrap_or_else(|| {
+            log(crate::lang::selection::SOURCE_NOT_DETECTED);
+            String::new()
+        });
     let dir = feed_dir(&g);
     let opts = crate::runner::LaunchOptions::from_config(&cfg);
     let interrupt = crate::runner::InterruptFlag::install()?;
@@ -3406,7 +3415,7 @@ pub fn run(
     let collector = Arc::new(collector);
     let capture = Capture::start(&g, &wd)?;
     let mut process = crate::runner::launch_game(&wd, &opts, Some(&capture), log)?;
-    let game_feed = wd.join(FEED_FILE);
+    let game_feed = crate::game_store::copy_path(wd.as_ref(), FEED_FILE);
     log(&format!(
         "feed: {} (mirrored to {})",
         game_feed.display(),
@@ -3462,6 +3471,55 @@ pub fn run(
 #[cfg(test)]
 mod listener_tests {
     use super::*;
+
+    #[test]
+    fn a_counted_label_in_source_writing_is_queued() {
+        // One source-only letter beside a number: a floor, a turn, a count.
+        for text in ["1階：", "10層～", "【3】階"] {
+            assert!(
+                runtime_source_language(text, "japanese", "english"),
+                "{text}"
+            );
+        }
+        // Target-language writing in it, or no number: still abstained.
+        for text in ["B1階・", "階", "Floor 1"] {
+            assert!(
+                !runtime_source_language(text, "japanese", "english"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_draw_with_no_visible_row_names_its_window() {
+        let body = serde_json::json!({
+            "visible": [{"t": "その他", "cls": "Window_Help"}],
+            "lines": [{"t": "組み立てた行", "w": "Window_PartyLog"}],
+            "drawn": [{"t": "一文字", "w": "Bitmap"}],
+        });
+        assert_eq!(draw_class(&body, "その他").as_deref(), Some("Window_Help"));
+        assert_eq!(
+            draw_class(&body, "組み立てた行").as_deref(),
+            Some("Window_PartyLog")
+        );
+        assert_eq!(draw_class(&body, "一文字"), None);
+        assert_eq!(
+            window_class("Window_PartyLog at 0,0 · 20px"),
+            "Window_PartyLog"
+        );
+        assert_eq!(window_class("drawn"), "drawn");
+        assert_eq!(window_class("game text here"), "other");
+    }
+
+    #[test]
+    fn a_message_sighting_carries_the_name_box() {
+        let body = serde_json::json!({
+            "windows": [{"w": "Window_NameBox", "text": " Ann "}, {"w": "Window_Message", "text": "x"}],
+        });
+        assert_eq!(name_box(&body).as_deref(), Some("Ann"));
+        let none = serde_json::json!({"windows": [{"w": "Window_Message", "text": "x"}]});
+        assert_eq!(name_box(&none), None);
+    }
 
     #[test]
     fn a_growing_feed_is_decoded_once_per_row() {

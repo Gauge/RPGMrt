@@ -5,105 +5,23 @@
 //! guarantee that "what the button does" and "what the manual says" stay the
 //! same program.
 
+#[cfg(test)]
 use crate::cache::TranslationCache;
+use crate::config::Settings;
 use crate::config::{self};
 use crate::detect::Game;
-use crate::engine::mvmz::loadtime;
-use crate::engine::ScanCfg;
 use crate::extract;
 use crate::telemetry;
 use crate::workdir;
-use serde_json::Map;
+#[cfg(test)]
 use serde_json::Value;
 
-/// An explicit source selection wins over config. An empty value means auto.
-pub fn source_language(cfg: &Map<String, Value>, pinned: Option<&str>) -> String {
-    pinned
-        .or_else(|| cfg.get("source_language").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("unknown"))
-        .unwrap_or_default()
-        .to_string()
-}
-
-pub const SOURCE_NOT_DETECTED: &str = "source language not detected yet";
-pub(crate) const PICK_SOURCE: &str =
-    "Could not confidently detect the source language. Pick it in the game page or pass --lang.";
-const SOURCE_STATE_VERSION: u32 = 1;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct DetectedSource {
-    version: u32,
-    source: String,
-}
-
-fn source_state_path(game: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    use sha2::{Digest, Sha256};
-    let game = game.canonicalize()?;
-    let key = Sha256::digest(game.as_os_str().as_encoded_bytes());
-    Ok(config::state_dir().join(format!("source-{key:x}.json")))
-}
-
-pub fn game_source_language(
-    cfg: &Map<String, Value>,
-    pinned: Option<&str>,
-    game: &std::path::Path,
-) -> anyhow::Result<Option<String>> {
-    let explicit = source_language(cfg, pinned);
-    if !explicit.is_empty() {
-        return Ok(Some(explicit));
-    }
-    let path = source_state_path(game)?;
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let state: DetectedSource =
-        config::parse_versioned(&bytes, "source state", SOURCE_STATE_VERSION.into())?;
-    let source = source_language(&Map::new(), Some(&state.source));
-    Ok((!source.is_empty()).then_some(source))
-}
-
-pub(crate) fn save_detected_source(game: &std::path::Path, source: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !source_language(&Map::new(), Some(source)).is_empty(),
-        "{SOURCE_NOT_DETECTED}"
-    );
-    let path = source_state_path(game)?;
-    std::fs::create_dir_all(config::state_dir())?;
-    let state = DetectedSource {
-        version: SOURCE_STATE_VERSION,
-        source: source.to_owned(),
-    };
-    config::atomic_write(&path, &serde_json::to_vec(&state)?)
-}
-
-pub fn target_language(cfg: &Map<String, Value>) -> String {
-    config::get_str(cfg, "target_language", "English").to_string()
-}
-
-pub fn same_language(source: &str, target: &str) -> bool {
-    let source = crate::lang::canonical_lang_key(source);
-    source != "unknown" && source == crate::lang::canonical_lang_key(target)
-}
-
-pub fn already_in_language(target: &str) -> String {
-    format!(
-        "This game is already in {}.",
-        crate::llm::detect_display_name(target)
-    )
-}
-
-/// The extraction switches, read from the shared config and the game folder.
-///
-/// `translate_script_literals` is `off`, `allowlist` (the default) or `review`;
-/// `display_sinks` / `never_sinks` in the config and the game's own
-/// `rpgmrt-text-policy.json` add the sinks this tool's stock engine table
-/// cannot know about (`sinks.rs`).
-pub fn scan_cfg(cfg: &Map<String, Value>, g: &Game) -> anyhow::Result<Box<dyn ScanCfg>> {
-    g.engine().scan_cfg(g, cfg)
-}
+pub use crate::engine::scan_cfg;
+pub use crate::lang::selection::{
+    already_in_language, game_source_language, same_language, source_language, target_language,
+    SOURCE_NOT_DETECTED,
+};
+pub(crate) use crate::lang::selection::{save_detected_source, PICK_SOURCE};
 
 /// What `rpgmrt literals` answers: every sink a Script command in this game
 /// hands a string to, with its tier, its count and one example — the document a
@@ -122,7 +40,7 @@ pub struct LiteralReport {
     pub rewrite: Vec<(String, String, String)>,
 }
 
-pub fn literal_report(g: &Game, cfg: &Map<String, Value>) -> anyhow::Result<LiteralReport> {
+pub fn literal_report(g: &Game, cfg: &Settings) -> anyhow::Result<LiteralReport> {
     // The report is about what a game's sinks *are*, so it classifies even when
     // the game is configured not to rewrite anything: `off` hides the literals
     // from a translate run, and from a person deciding what to allow.
@@ -173,21 +91,6 @@ pub fn literal_report(g: &Game, cfg: &Map<String, Value>) -> anyhow::Result<Lite
     })
 }
 
-/// What an inject did.
-pub struct InjectReport {
-    pub workdir: std::path::PathBuf,
-    pub applied: usize,
-    /// Literal rewrites inside Script commands, counted apart from `applied`
-    /// because they are not whole data values (`workdir::apply_script_lits`).
-    pub applied_script: usize,
-    pub files: usize,
-    pub untranslated: usize,
-    pub seconds: f64,
-    /// One line for the game page, such as the translation file being kept
-    /// in the working copy because the game folder can't be written.
-    pub notice: Option<String>,
-}
-
 pub(crate) const LIVE_PENDING: &str =
     "Translations are live now; they'll be built into the game the next time it starts";
 
@@ -195,7 +98,7 @@ pub(crate) const LIVE_PENDING: &str =
 /// page. The page owns launch admission and knows when the process has exited.
 #[derive(Clone)]
 pub(crate) struct PendingInjection {
-    pub cfg: Map<String, Value>,
+    pub cfg: Settings,
     source: String,
     target: String,
 }
@@ -203,7 +106,7 @@ pub(crate) struct PendingInjection {
 impl PendingInjection {
     pub fn for_translation(
         g: &Game,
-        cfg: Map<String, Value>,
+        cfg: Settings,
         stats: &crate::pipeline::Stats,
     ) -> anyhow::Result<Self> {
         let (source, target) = injection_pair(g, &cfg, stats)?;
@@ -212,7 +115,7 @@ impl PendingInjection {
 
     /// A monitored game has a fixed pair even if selection moves to another
     /// game and its language controls before the working copy can be written.
-    pub(crate) fn for_pair(mut cfg: Map<String, Value>, source: String, target: String) -> Self {
+    pub(crate) fn for_pair(mut cfg: Settings, source: String, target: String) -> Self {
         if !source.is_empty() {
             cfg.insert("source_language".into(), source.clone().into());
         }
@@ -237,7 +140,7 @@ impl PendingInjection {
         let report = inject_game(game, &self.cfg, &self.source, &self.target, false, log, ctl)?;
         // The accepted answers are already durable in the cache. Retire the
         // derived feed after injection so stale rows cannot override later edits.
-        let table = std::path::Path::new(crate::engine::mvmz::textfit::LIVE_TABLE);
+        let table = std::path::Path::new(crate::game_store::LIVE_TABLE);
         crate::platform::verify_write(&report.workdir, table)?;
         match std::fs::remove_file(report.workdir.join(table)) {
             Ok(()) => {}
@@ -251,7 +154,7 @@ impl PendingInjection {
 
 pub(crate) fn enable_live_translation(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     ctl: &mut crate::pipeline::Ctl,
     log: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
@@ -282,19 +185,18 @@ pub(crate) fn end_live_translation(ctl: &crate::pipeline::Ctl) {
 /// The two phases of a launch, named for the Play button to show: the
 /// panel that used to say them is gone, so the button carries them and needs
 /// words it can match on rather than a stage string it has to guess at.
-pub(crate) const PREPARING_COPY: &str = "preparing the working copy";
+pub(crate) use crate::workdir::PREPARING_COPY;
 pub(crate) const STARTING_GAME: &str = "starting the game";
 
 pub fn prepare_for_play(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     source: Option<&str>,
     complete: bool,
     translating: bool,
     ctl: &crate::pipeline::Ctl,
     log: &mut dyn FnMut(&str),
 ) -> anyhow::Result<std::path::PathBuf> {
-    use crate::engine::mvmz::textfit;
     ctl.stage(PREPARING_COPY);
     let target = target_language(cfg);
     let copy = workdir::copy_path_for(&game.path, &target);
@@ -309,11 +211,15 @@ pub fn prepare_for_play(
     // `inject_game` names each of its own phases on the bar; from the Play
     // button's side they are all one thing, and the text-fit install that
     // follows belongs to the copy too.
-    log(&textfit::install_for_play(game, &copy, cfg, &target)?);
-    if matches!(game.engine.as_str(), "MV" | "MZ") {
-        if let Some(note) = loadtime::install_for_play(game, &copy, cfg, source, &target)? {
+    if let Some(runtime) = crate::engine::runtime_for(game) {
+        log(&runtime.install_text_fit(game, &copy, cfg, &target, None)?);
+        if let Some(note) =
+            runtime.install_translation_for_play(game, &copy, cfg, source, &target)?
+        {
             log(&note);
         }
+    } else if let Some(note) = crate::engine::data_for(game).inject_wrap_note(game) {
+        log(&note);
     }
     Ok(copy)
 }
@@ -326,7 +232,7 @@ pub fn prepare_for_play(
 /// is the only thing written.
 pub fn inject_game(
     g: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     src: &str,
     tgt: &str,
     fresh: bool,
@@ -341,191 +247,14 @@ pub fn inject_game(
     inject_game_with_mode(g, cfg, src, tgt, mode, log, ctl)
 }
 
-pub fn inject_game_with_mode(
-    g: &Game,
-    cfg: &Map<String, Value>,
-    src: &str,
-    tgt: &str,
-    mode: workdir::CopyMode,
-    log: &mut dyn FnMut(&str),
-    ctl: &crate::pipeline::Ctl,
-) -> anyhow::Result<InjectReport> {
-    let t0 = std::time::Instant::now();
-    ctl.stage("scanning");
-    let scfg = scan_cfg(cfg, g)?;
-    let assets = g.assets();
-    let ex = extract::extract_with_progress(
-        g,
-        scfg.as_ref(),
-        assets.as_ref(),
-        Some(&mut |st| {
-            ctl.set_progress(st.done, st.total);
-        }),
-    )
-    .inspect_err(|error| {
-        crate::activity::game_problem(g, error, "ending injection before copying")
-    })?;
-    anyhow::ensure!(
-        !src.is_empty() || ex.unique.is_empty(),
-        "{SOURCE_NOT_DETECTED}"
-    );
-    let cache = (!src.is_empty())
-        .then(|| TranslationCache::for_game(&g.path, src, tgt))
-        .transpose()?;
-    // A first inject of a big game spends most of its time here, inside a
-    // recursive copy that cannot report anything, so the stage name is the only
-    // honest thing the bar has to show.
-    ctl.stage("copying the game");
-    let wd = workdir::prepare_with_mode(g, tgt, &target_language(cfg), mode, log)?;
-    // Both managed plugins can write after the translated data.
-    for relative in [
-        "plugins.js",
-        "plugins/TranslatorTextFit.js",
-        "plugins/RPGMrtBootGuard.js",
-    ] {
-        crate::platform::verify_write(&wd, &std::path::Path::new(&g.js_base).join(relative))?;
-    }
-    ctl.stage("writing data");
-    // The step count is the list `apply` walks: every file holding a translatable
-    // value, plus the files whose only content is Script-command literals. It is
-    // counted here rather than returned from `apply` so the bar can be drawn at
-    // 0% before the first file is opened.
-    let total = {
-        use std::collections::BTreeSet;
-        let mut files: BTreeSet<&str> = ex.locations.iter().map(|(f, _, _)| f.as_str()).collect();
-        files.extend(ex.script_lits.iter().map(|l| l.relfile.as_str()));
-        files.extend(
-            ex.name_box_locations
-                .iter()
-                .map(|(file, _, _)| file.as_str()),
-        );
-        files.len()
-    };
-    let mut done = 0usize;
-    loadtime::TranslationMode::explicit(cfg)?;
-    let game_mode = crate::game_mode::mode(cfg, g);
-    let load_time = game_mode.uses_file();
-    let mut visited = std::collections::BTreeSet::new();
-    // A game copy gets the translation file too, the shareable translation
-    // in both modes: the injector runs once into memory to build it.
-    let copy_file = match &cache {
-        Some(cache) if !load_time && crate::game_mode::supports_load_time(&g.engine) => Some(
-            crate::engine::mvmz::data::capture_data_files(|| {
-                workdir::apply_with_progress(g, &ex, cache, &wd, src, tgt, &mut |_| {}, None)
-            })
-            .inspect_err(|error| crate::activity::game_problem(g, error, "stopping injection"))?
-            .1,
-        ),
-        _ => None,
-    };
-    let ((changed, applied_script), captured) = if let Some(cache) = &cache {
-        let log = &mut *log;
-        let mut run = || {
-            workdir::apply_with_progress(
-                g,
-                &ex,
-                cache,
-                &wd,
-                src,
-                tgt,
-                log,
-                Some(&mut |relfile: &str, _written: usize| {
-                    visited.insert(relfile.to_owned());
-                    done += 1;
-                    ctl.set_progress(done, total);
-                }),
-            )
-        };
-        if load_time {
-            crate::engine::mvmz::data::capture_data_files(run)
-        } else {
-            run().map(|applied| (applied, Default::default()))
-        }
-        .inspect_err(|error| crate::activity::game_problem(g, error, "stopping injection"))?
-    } else {
-        Default::default()
-    };
-    if load_time {
-        crate::game_mode::forget_written(&wd)?;
-    } else if crate::game_mode::supports_load_time(&g.engine) {
-        crate::game_mode::record_written(g, &wd, &visited)?;
-    }
-    if load_time {
-        let restored = loadtime::restore_data_files(g, &wd)?;
-        if restored > 0 {
-            log(&format!(
-                "  load-time: restored {restored} data file(s) in the copy to the original"
-            ));
-        }
-    }
-    // Overflow control follows the game plugins so its wrappers install
-    // after theirs.
-    ctl.stage("overflow control");
-    let note = g
-        .engine()
-        .install_text_fit(g, &wd, cfg, tgt, cache.as_ref(), &ex)?;
-    log(&format!("  {note}"));
-    crate::engine::mvmz::boot_guard::install(g, &wd)?;
-    let mut notice = None;
-    match (&cache, load_time) {
-        (Some(cache), true) => {
-            notice = loadtime::publish(g, &wd, &ex, cache, &captured, game_mode, log)?;
-        }
-        (None, true) => {}
-        (_, false) if matches!(g.engine.as_str(), "MV" | "MZ") => {
-            loadtime::uninstall(g, &wd)?;
-            if let (Some(cache), Some(captured)) = (&cache, &copy_file) {
-                notice = loadtime::write_file(g, &wd, &ex, cache, captured, None, log)?;
-            }
-        }
-        _ => {}
-    }
-    let applied: usize = changed.values().sum();
-    let location_flags = cache
-        .as_ref()
-        .map(|cache| crate::pipeline::assess_game_locations(g, cache, &ex))
-        .transpose()?
-        .unwrap_or_default();
-    let names = cache
-        .as_ref()
-        .map(|cache| crate::characters::name_box_translations(g, cache, &ex))
-        .transpose()?
-        .unwrap_or_default();
-    let untranslated = ex
-        .unique
-        .iter()
-        .filter(|s| {
-            !names.contains_key(s.as_str())
-                && location_flags.get(s.as_str()).map_or_else(
-                    || cache.as_ref().and_then(|c| c.get_with_meta(s)).is_none(),
-                    |flags| !flags.0,
-                )
-        })
-        .count();
-    // Only an inject that actually wrote something has earned the game a line in
-    // the pair's game list: the list is the library's answer to "does this game
-    // have translated content?", and a copy of a game whose cache was empty has
-    // none.
-    if applied + applied_script > 0 {
-        crate::pipeline::note_game(src, tgt, g, log);
-    }
-    Ok(InjectReport {
-        workdir: wd,
-        applied,
-        applied_script,
-        files: changed.len(),
-        untranslated,
-        seconds: t0.elapsed().as_secs_f64(),
-        notice,
-    })
-}
+pub use crate::pipeline::publish::{inject_game_with_mode, InjectReport};
 
 /// Translate into the cache, then apply that run's language pair to a copy.
 // Keep the shared CLI and GUI entry point compatible with existing library callers.
 #[allow(clippy::too_many_arguments)]
 pub fn translate_and_inject(
     g: &Game,
-    cfg: &mut Map<String, Value>,
+    cfg: &mut Settings,
     limit: Option<usize>,
     again: bool,
     fresh: bool,
@@ -541,7 +270,7 @@ pub fn translate_and_inject(
 #[allow(clippy::too_many_arguments)]
 pub fn translate_with_session(
     g: &Game,
-    cfg: &mut Map<String, Value>,
+    cfg: &mut Settings,
     limit: Option<usize>,
     again: bool,
     fresh: bool,
@@ -573,7 +302,7 @@ pub fn translate_with_session(
 
 fn injection_pair(
     g: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     stats: &crate::pipeline::Stats,
 ) -> anyhow::Result<(String, String)> {
     // An empty scan returns before selecting a pair. It still gets a working copy.
@@ -601,7 +330,7 @@ pub(crate) type TranslationSession<'a> = (
 /// Take in a translation file beside the game that RPGMrt didn't write
 /// (shared by another player). A file that can't be read is reported and
 /// left alone; scanning and translating carry on.
-pub fn take_in_translation_files(g: &Game, cfg: &Map<String, Value>, log: &mut dyn FnMut(&str)) {
+pub fn take_in_translation_files(g: &Game, cfg: &Settings, log: &mut dyn FnMut(&str)) {
     match crate::engine::mvmz::translation_file::take_in(g, cfg) {
         Ok(0) => {}
         Ok(lines) => log(&format!(
@@ -615,7 +344,7 @@ pub fn take_in_translation_files(g: &Game, cfg: &Map<String, Value>, log: &mut d
 
 pub(crate) fn translate_drafts_with_session(
     g: &Game,
-    cfg: &mut Map<String, Value>,
+    cfg: &mut Settings,
     limit: Option<usize>,
     again: bool,
     log: &mut dyn FnMut(&str),
@@ -666,7 +395,7 @@ pub(crate) fn translate_drafts_with_session(
         };
         let remaining = stats.remaining.take();
         absorb(&mut total, stats);
-        let Some(remaining) = remaining else {
+        let Some(remaining) = remaining.filter(|_| !ctl.cancelled()) else {
             break Ok(());
         };
         ctl.set_resume(Some(remaining.into_iter().collect()));
@@ -697,7 +426,7 @@ pub(crate) fn translate_drafts_with_session(
 /// Take the requested model into `cfg`. The old Self Host server stops
 /// first, so two are never running; a connection needs no server work.
 fn begin_switch(
-    cfg: &mut Map<String, Value>,
+    cfg: &mut Settings,
     ctl: &crate::pipeline::Ctl,
     session: Option<TranslationSession<'_>>,
     log: &mut dyn FnMut(&str),
@@ -760,6 +489,8 @@ fn absorb(total: &mut Option<crate::pipeline::Stats>, part: crate::pipeline::Sta
             sum.parallelism = sum.parallelism.max(part.parallelism);
             sum.first_reply_code_lines += part.first_reply_code_lines;
             sum.first_reply_code_ok += part.first_reply_code_ok;
+            sum.shift_reasks += part.shift_reasks;
+            sum.shift_reasks_changed += part.shift_reasks_changed;
             if part.slot_memory_limit.is_some() {
                 sum.slot_memory_limit = part.slot_memory_limit;
             }
@@ -797,12 +528,12 @@ pub fn left_notice(stats: &crate::pipeline::Stats) -> Option<String> {
 }
 
 /// A readable name for the model `cfg` translates with.
-pub(crate) fn translator_name(cfg: &Map<String, Value>) -> String {
+pub(crate) fn translator_name(cfg: &Settings) -> String {
     match config::translator(cfg) {
         Ok(config::Translator::Managed(id)) => crate::runtime::catalogue_model(id)
             .map_or_else(|_| id.to_owned(), |entry| entry.display_name.clone()),
         _ => {
-            let model = config::get_str(cfg, "model", "").trim();
+            let model = cfg.connection.model.as_deref().unwrap_or("").trim();
             if model.is_empty() {
                 "the translator".into()
             } else {
@@ -816,7 +547,7 @@ pub(crate) fn translator_name(cfg: &Map<String, Value>) -> String {
 /// failed before are retried with it too: there is no other model.
 pub(crate) fn translate_set(
     g: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     (source, target): (&str, &str),
     only: &std::collections::HashSet<String>,
     log: &mut dyn FnMut(&str),
@@ -861,7 +592,7 @@ pub(crate) fn translate_set(
     let id = &entry.id;
     // Self Host hosts one model: `ensure` stops another model's server
     // before this one starts.
-    let mut connect = |cfg: &Map<String, Value>, log: &mut dyn FnMut(&str)| {
+    let mut connect = |cfg: &Settings, log: &mut dyn FnMut(&str)| {
         let model = ensure_managed_model(cfg, (session, hardware), id, log, ctl)?;
         pipeline::connect_managed(cfg, &model, log)
     };
@@ -879,7 +610,7 @@ pub(crate) fn translate_set(
 #[allow(clippy::too_many_arguments)]
 fn translate_main(
     g: &Game,
-    cfg: &mut Map<String, Value>,
+    cfg: &mut Settings,
     limit: Option<usize>,
     again: bool,
     log: &mut dyn FnMut(&str),
@@ -908,7 +639,7 @@ fn translate_main(
             let id = &entry.id;
             let profile = runtime::prompt_profile(&entry.prompt_profile)?;
             let mut translation_device = None;
-            let mut connect = |cfg: &Map<String, Value>, log: &mut dyn FnMut(&str)| {
+            let mut connect = |cfg: &Settings, log: &mut dyn FnMut(&str)| {
                 let model = ensure_managed_model(cfg, (session, hardware), id, log, ctl)?;
                 translation_device = Some(model.activity_identity().2);
                 pipeline::connect_managed(cfg, &model, log)
@@ -974,7 +705,7 @@ fn translate_main(
 }
 
 pub(crate) fn connect_managed_session(
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     (session, hardware): TranslationSession<'_>,
     id: &str,
     log: &mut dyn FnMut(&str),
@@ -987,7 +718,7 @@ pub(crate) fn connect_managed_session(
 }
 
 pub(crate) fn ensure_managed_model(
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     (session, hardware): TranslationSession<'_>,
     id: &str,
     log: &mut dyn FnMut(&str),
@@ -1049,28 +780,6 @@ pub fn summary_line(s: &crate::pipeline::Stats) -> String {
 mod tests {
     use super::*;
     use crate::detect::Game;
-
-    /// `state/source-*.json` without a version reads as version
-    /// 1, the current file reads, and a newer version is refused.
-    #[test]
-    fn detected_source_state_reads_old_and_current_files_and_refuses_newer() {
-        let read = |text: &str| {
-            config::parse_versioned::<DetectedSource>(
-                text.as_bytes(),
-                "source state",
-                SOURCE_STATE_VERSION.into(),
-            )
-        };
-        assert_eq!(read(r#"{"source":"Japanese"}"#).unwrap().version, 1);
-        let current = serde_json::to_string(&DetectedSource {
-            version: SOURCE_STATE_VERSION,
-            source: "Turkish".into(),
-        })
-        .unwrap();
-        assert_eq!(read(&current).unwrap().source, "Turkish");
-        let error = read(r#"{"version":2,"source":"Japanese"}"#).err().unwrap();
-        assert!(error.to_string().contains("version 2"), "{error}");
-    }
 
     fn door(n: usize) -> (String, String) {
         (
@@ -1153,7 +862,7 @@ mod tests {
         let home = config::app_dir();
         let ctl = crate::pipeline::Ctl::silent();
         let b = connection(|| {});
-        let mut chosen = Map::new();
+        let mut chosen = Settings::default();
         chosen.insert(
             config::TRANSLATOR_KEY.into(),
             config::Translator::Endpoint.setting(),
@@ -1258,7 +967,7 @@ mod tests {
 
     #[test]
     fn pending_screen_injection_uses_the_monitored_pair_after_selection_changes() {
-        let settings = serde_json::Map::from_iter([
+        let settings = Settings::from_iter([
             ("source_language".into(), "French".into()),
             ("target_language".into(), "Spanish".into()),
         ]);

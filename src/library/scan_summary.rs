@@ -4,6 +4,7 @@
 use super::Progress;
 use crate::cache::{self, TranslationCache};
 use crate::codes::{self, EscapeBoundaries};
+use crate::config::Settings;
 use crate::connections::TokenEstimate;
 use crate::detect::Game;
 use crate::extract::Extraction;
@@ -26,7 +27,7 @@ const SCAN_RULE_VERSION: u32 = 5;
 pub(super) struct Summary {
     version: u32,
     pub fingerprint: String,
-    engine: String,
+    engine: crate::engine::EngineKind,
     title: String,
     unique: usize,
     positions: usize,
@@ -129,7 +130,7 @@ impl PairCaches {
 
 pub(super) struct Check {
     pub game: Game,
-    pub cfg: Map<String, Value>,
+    pub cfg: Settings,
     pub recent: Option<SystemTime>,
     path: PathBuf,
     source: Option<String>,
@@ -140,12 +141,12 @@ impl Check {
     pub fn new(
         root: &Path,
         game: Game,
-        cfg: Map<String, Value>,
+        cfg: Settings,
         source: Option<String>,
         target: String,
     ) -> Result<Self> {
         let key = cache::game_key(&game.path)?;
-        let path = root.join(format!("{key}.json"));
+        let path = scan_summary_path(root, &key);
         let recent = match fs::metadata(recent_path(root, &key)) {
             Ok(meta) => Some(meta.modified()?),
             Err(err) if err.kind() == ErrorKind::NotFound => None,
@@ -183,7 +184,7 @@ impl Check {
 
     pub fn scan(&self, ctl: &crate::pipeline::Ctl, caches: &mut PairCaches) -> Result<Progress> {
         let fingerprint = self.fingerprint()?;
-        let scan = crate::flow::scan_cfg(&self.cfg, &self.game)?;
+        let scan = crate::engine::scan_cfg(&self.cfg, &self.game)?;
         let assets = self.game.assets();
         let ex = crate::extract::extract_with_step(
             &self.game,
@@ -229,7 +230,7 @@ impl Check {
         Summary {
             version: VERSION,
             fingerprint,
-            engine: self.game.engine.clone(),
+            engine: self.game.engine,
             title: self.game.title.clone(),
             unique: ex.unique.len(),
             positions: ex.total(),
@@ -309,25 +310,16 @@ impl Check {
     }
 }
 
-pub(crate) fn directory() -> PathBuf {
-    crate::config::app_dir().join("scan-summaries")
-}
-
-fn recent_path(root: &Path, key: &str) -> PathBuf {
-    root.join("recent").join(format!("{key}.json"))
-}
+pub(crate) use crate::game_store::scan_summary_dir as directory;
+use crate::game_store::{recent_path, scan_summary_path, started_path};
 
 pub(crate) fn note_used(root: &Path, game: &Path) -> Result<()> {
     let key = cache::game_key(game)?;
     let path = recent_path(root, &key);
     fs::create_dir_all(path.parent().expect("recent directory"))?;
     // Recency is disposable and the mtime is the only input used for sorting.
-    fs::write(path, b"{\"version\":1}")?;
+    crate::config::atomic_write(&path, b"{\"version\":1}")?;
     Ok(())
-}
-
-fn started_path(root: &Path, key: &str) -> PathBuf {
-    root.join("started").join(format!("{key}.json"))
 }
 
 /// When Translate was last pressed on `game`. Like recency, this only orders
@@ -337,7 +329,7 @@ pub(crate) fn note_started(root: &Path, game: &Path) -> Result<()> {
     let key = cache::game_key(game)?;
     let path = started_path(root, &key);
     fs::create_dir_all(path.parent().expect("started directory"))?;
-    fs::write(path, b"{\"version\":1}")?;
+    crate::config::atomic_write(&path, b"{\"version\":1}")?;
     Ok(())
 }
 
@@ -348,19 +340,18 @@ pub(crate) fn started_at(root: &Path, game: &Path) -> Option<SystemTime> {
 
 fn fingerprint(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     source: Option<&str>,
     target: &str,
     rule_version: u32,
 ) -> Result<String> {
-    use crate::config::{get_bool, get_str};
     let mut hash = Sha256::new();
     // Auto detection can finish in a foreground job while this check runs.
     let discovered;
     let source = match source {
         Some(source) => Some(source),
         None => {
-            discovered = crate::flow::game_source_language(cfg, None, &game.path)?;
+            discovered = crate::lang::selection::game_source_language(cfg, None, &game.path)?;
             discovered.as_deref()
         }
     };
@@ -371,13 +362,16 @@ fn fingerprint(
         game.data_base,
         source,
         target,
-        get_bool(cfg, "translate_plugin_params", true),
-        get_bool(cfg, "translate_plugin_sources", false),
-        get_str(cfg, "translate_script_literals", "allowlist"),
-        cfg.get("display_sinks"),
-        cfg.get("never_sinks"),
-        cfg.get("plugin_commands"),
-        cfg.get("display_variables"),
+        cfg.translation.translate_plugin_params.unwrap_or(true),
+        cfg.translation.translate_plugin_sources.unwrap_or(false),
+        cfg.translation
+            .translate_script_literals
+            .as_deref()
+            .unwrap_or("allowlist"),
+        cfg.extra("display_sinks"),
+        cfg.extra("never_sinks"),
+        cfg.extra("plugin_commands"),
+        cfg.extra("display_variables"),
     ]);
     hash.update(serde_json::to_vec(&settings)?);
     let data = game.path.join(&game.data_base);
@@ -391,7 +385,9 @@ fn fingerprint(
         match path.extension().and_then(|ext| ext.to_str()) {
             Some("csv" | "txt") => stamp(&mut hash, path)?,
             Some("json") if root_file => json.push(path.to_owned()),
-            Some("js") if root_file && game.engine == "MV" => mv_wrappers.push(path.to_owned()),
+            Some("js") if root_file && matches!(game.engine, crate::engine::EngineKind::Mv) => {
+                mv_wrappers.push(path.to_owned())
+            }
             _ => {}
         }
         Ok(())
@@ -581,15 +577,15 @@ mod tests {
             )
             .unwrap()
         };
-        let initial = check(Map::new());
+        let initial = check(Settings::default());
         assert!(!current(&initial));
         initial
             .scan(&crate::pipeline::Ctl::default(), &mut PairCaches::default())
             .unwrap();
 
-        assert!(current(&check(Map::new())));
+        assert!(current(&check(Settings::default())));
         fs::write(game.join("readme.txt"), "unrelated").unwrap();
-        let mut unrelated_config = Map::new();
+        let mut unrelated_config = Settings::default();
         unrelated_config.insert("batch_strings".into(), 3.into());
         assert!(current(&check(unrelated_config)));
 
@@ -598,15 +594,15 @@ mod tests {
             let file = fs::OpenOptions::new().write(true).open(path).unwrap();
             file.set_modified(before + std::time::Duration::from_secs(2))
                 .unwrap();
-            let changed = check(Map::new());
+            let changed = check(Settings::default());
             assert!(!current(&changed), "changed {}", path.display());
             changed
                 .scan(&crate::pipeline::Ctl::default(), &mut PairCaches::default())
                 .unwrap();
-            assert!(current(&check(Map::new())));
+            assert!(current(&check(Settings::default())));
         }
 
-        let next_rules = check(Map::new());
+        let next_rules = check(Settings::default());
         let changed_rules = fingerprint(
             &next_rules.game,
             &next_rules.cfg,
@@ -620,7 +616,7 @@ mod tests {
             changed_rules
         );
 
-        let mut extraction_option = Map::new();
+        let mut extraction_option = Settings::default();
         extraction_option.insert("translate_plugin_params".into(), false.into());
         assert!(!current(&check(extraction_option)));
     }
@@ -638,7 +634,7 @@ mod tests {
             serde_json::json!({ "gameTitle": title }).to_string(),
         )
         .unwrap();
-        let cfg = Map::from_iter([("source_language".into(), "French".into())]);
+        let cfg = Settings::from_iter([("source_language".into(), "French".into())]);
         let check = Check::new(
             &temp.0.join("summaries"),
             Game::detect(game_dir.to_str().unwrap()).unwrap(),

@@ -20,6 +20,7 @@ fn item(text: &str) -> Item {
         source: None,
         runtime_only: false,
         seen: true,
+        shown: None,
     }
 }
 
@@ -166,13 +167,11 @@ fn translation_file_child() {
     let home = crate::config::app_dir();
     let root = home.join("originals/Sample");
     game_fixture(&root);
-    let cfg: Map<String, Value> = json!({
+    let cfg: crate::config::Settings = serde_json::from_value(json!({
         "source_language": "Japanese", "target_language": "English",
         "translation_mode": "load_time",
-    })
-    .as_object()
-    .unwrap()
-    .clone();
+    }))
+    .unwrap();
     let game = Game::detect(root.to_str().unwrap()).unwrap();
     let mut log = |line: &str| eprintln!("{line}");
     let mut cache = TranslationCache::for_game(&game.path, "Japanese", "English").unwrap();
@@ -262,9 +261,13 @@ fn translation_file_child() {
         &game, &copy_cfg, &copy, &ex, &cache, &answered, &rows, &mut log,
     )
     .unwrap();
-    assert!(copy.join(textfit::LIVE_TABLE).is_file());
+    assert!(crate::game_store::copy_path(copy.as_ref(), crate::game_store::LIVE_TABLE).is_file());
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    fs::remove_file(copy.join(textfit::LIVE_TABLE)).unwrap();
+    fs::remove_file(crate::game_store::copy_path(
+        copy.as_ref(),
+        crate::game_store::LIVE_TABLE,
+    ))
+    .unwrap();
     drop(cache);
 
     // ---- The seen list in both modes, carried when the mode changes ----
@@ -344,7 +347,7 @@ fn translation_file_child() {
     drop(list);
 
     // ---- Mismatches reach the issue log, each once ----
-    let plugin_log = copy.join(loadtime::LOG_FILE);
+    let plugin_log = crate::game_store::copy_path(copy.as_ref(), loadtime::LOG_FILE);
     fs::write(
         &plugin_log,
         concat!(

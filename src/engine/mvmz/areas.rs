@@ -260,7 +260,7 @@ mod tests {
         Game {
             path: root,
             title: name.into(),
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             js_base: "js".into(),
             data_base: "data".into(),
             exe: None,

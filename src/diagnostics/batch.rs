@@ -8,6 +8,7 @@
 
 use super::issues::{Issue, KINDS};
 use super::{runlog, Driver, Mode};
+use crate::config::Settings;
 use crate::detect::Game;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Map, Value};
@@ -396,7 +397,7 @@ fn games(folder: &Path) -> Result<(Vec<Game>, usize)> {
     let mut skipped = 0;
     for path in entries {
         match Game::detect(&path.to_string_lossy()) {
-            Ok(game) if super::disabled_reason(&game.engine).is_none() => found.push(game),
+            Ok(game) if super::disabled_reason(game.engine).is_none() => found.push(game),
             _ => skipped += 1,
         }
     }
@@ -405,7 +406,7 @@ fn games(folder: &Path) -> Result<(Vec<Game>, usize)> {
 
 pub(crate) fn cli(
     folder: &Path,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     mode: Mode,
     minutes: u64,
     seed: u32,
@@ -575,7 +576,7 @@ fn write_tables(
 
 /// Reclassify every run of a batch from what it recorded, then rewrite
 /// the tables.
-pub(crate) fn rebuild(dir: &Path, cfg: &Map<String, Value>) -> Result<()> {
+pub(crate) fn rebuild(dir: &Path, cfg: &Settings) -> Result<()> {
     let local = read_games(dir)?;
     let previous: Value = serde_json::from_slice(&std::fs::read(dir.join("batch.json"))?)?;
     runlog::check_v(&previous, "diagnostics batch.json")?;
@@ -843,6 +844,6 @@ mod tests {
         refused(read_games(run).unwrap_err());
         write("games.json", &games);
         write("batch.json", &json!({"v": 2, "mode": "marker"}));
-        refused(rebuild(run, &Map::new()).unwrap_err());
+        refused(rebuild(run, &Settings::default()).unwrap_err());
     }
 }

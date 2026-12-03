@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Settings;
 
 impl App {
     /// App-wide operations such as changing the active translator or clearing
@@ -364,7 +365,7 @@ where
 }
 
 fn refresh_entries(
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     pairs: &std::collections::HashMap<PathBuf, (String, String)>,
     tx: &Sender<Msg>,
     ctl: &Ctl,
@@ -405,14 +406,14 @@ fn refresh_entries(
 
 pub(super) fn scan_on_worker(
     g: &crate::detect::Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     log: &mut dyn FnMut(&str),
     ctl: &Ctl,
 ) -> Result<ScanInfo, String> {
     if ctl.cancelled() {
         return Err("scan cancelled".into());
     }
-    if !g.engine().can_scan(g) {
+    if !crate::engine::data_for(g).can_scan(g) {
         return Err(format!("Unsupported engine: {}", g.engine));
     }
     ctl.stage("Scanning game data");
@@ -443,7 +444,7 @@ pub(super) fn scan_on_worker(
 
 pub(super) fn refresh_after_translate(
     g: &crate::detect::Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     tx: &Sender<Msg>,
     log: &mut dyn FnMut(&str),
     ctl: &Ctl,
@@ -914,9 +915,12 @@ impl App {
             || self.launch_jobs.contains_key(&path)
             || self.job.is_some()
             || self.editor_working();
+        let shape =
+            crate::autofix::Shape::for_translator(&self.cfg, Some(&self.translator.session));
         let Some(state) = &mut self.auto_fix else {
             return;
         };
+        state.session.queue.set_shape(shape);
         if blocked || !state.session.ready(now) {
             return;
         }
@@ -1014,6 +1018,8 @@ impl App {
                             asked: Some(result.asked),
                             translate_millis: Some((result.translate_seconds * 1000.0) as u64),
                             skipped: result.skipped.clone(),
+                            requests: Some(result.requests),
+                            slots: (result.requests > 0).then_some(result.slots),
                         },
                     )
                 });
@@ -1036,7 +1042,12 @@ impl App {
                 }
             }
             Err(error) => {
-                state.session.queue.abandon();
+                match state.session.abandon_batch() {
+                    Ok(lines) => dropped = lines,
+                    Err(save) => {
+                        unsaved = Some(format!("Auto fix could not save the seen list: {save:#}"));
+                    }
+                }
                 failed = Some(format!("Auto fix: a batch failed: {error}"));
             }
         }
@@ -1104,7 +1115,7 @@ impl App {
                 log,
             )
             .map_err(|error| format!("{error:#}"))?;
-            let watch = if monitor {
+            let watch = if monitor && g.engine.caps().observer {
                 let src = source.unwrap_or_else(|| {
                     log(flow::SOURCE_NOT_DETECTED);
                     String::new()
@@ -1130,7 +1141,10 @@ impl App {
             // The collector reads the whole game as it starts, so it starts
             // here rather than on the window's thread.
             let watch = watch.map(|(capture, src, tgt)| {
-                let (feed, dir) = (wd.join(observe::FEED_FILE), observe::feed_dir(&g));
+                let (feed, dir) = (
+                    crate::game_store::copy_path(wd.as_ref(), observe::FEED_FILE),
+                    observe::feed_dir(&g),
+                );
                 log(&format!(
                     "monitor: feed {} → {}",
                     feed.display(),
@@ -1169,7 +1183,7 @@ impl App {
 
 fn queue_injection(
     game: &crate::detect::Game,
-    cfg: Map<String, Value>,
+    cfg: Settings,
     stats: &pipeline::Stats,
     tx: &Sender<Msg>,
 ) -> Result<(), String> {
@@ -1219,9 +1233,9 @@ impl App {
     pub(super) fn switch_selected(&mut self, path: PathBuf, to_copy: bool) {
         let mut cfg = self.cfg_form();
         if to_copy {
-            cfg.insert("translation_mode".into(), "copy".into());
-        } else if cfg.get("translation_mode").and_then(Value::as_str) != Some("draw_time") {
-            cfg.insert("translation_mode".into(), "load_time".into());
+            cfg.playing.translation_mode = Some(crate::game_mode::GameMode::GameCopy);
+        } else if cfg.playing.translation_mode != Some(crate::game_mode::GameMode::ScreenOnly) {
+            cfg.playing.translation_mode = Some(crate::game_mode::GameMode::LoadTime);
         }
         let game_path = path.clone();
         self.spawn_game(path.clone(), JobKind::Switch, move |tx, ctl, log| {
@@ -1291,81 +1305,63 @@ impl App {
         });
     }
 
-    /// Fill the model menu from what has already been measured, without asking the
-    /// network. The window opens holding a real list instead of an empty box, so a
-    /// machine that cannot reach the server is not a special case: the pickers shows
-    /// the models this endpoint offered the last time it answered.
+    /// Show the last successful discovery while the live request runs.
     pub(super) fn load_model_choices(&mut self) {
-        let base = provider::normalize_base(config::get_str(&self.cfg, "api_url", ""));
-        if base.is_empty() {
-            self.models.clear();
-            self.models_at = String::new();
-            return;
-        }
-        if self.models_at != base || self.models.is_empty() {
-            self.models = provider::cached_models(&base);
-            self.models_at = base;
-        }
+        let base = provider::normalize_base(self.cfg.connection.api_url.as_deref().unwrap_or(""));
+        self.models = provider::cached_models(&base);
+        self.models_at = base;
     }
 
-    /// Ask the endpoint which models it will serve. Deliberately not a probe: a list
-    /// is one GET, and choosing a model should not cost four generation calls. The
-    /// typed field next to the menu stays usable either way, because a server that
-    /// will not answer `/v1/models` can still happily translate with a model it
-    /// never listed.
     pub(super) fn refresh_models(&mut self) {
-        let url = match settings::validated_endpoint(self.api_url.trim()) {
-            Ok(url) => url,
-            Err(error) => {
-                self.settings_error = Some(error);
-                return;
+        let cfg = if self.translator.connecting {
+            match self.draft_endpoint_settings() {
+                Ok(cfg) => cfg,
+                Err(error) => {
+                    self.settings_error = Some(error);
+                    return;
+                }
             }
+        } else if matches!(
+            config::translator(&self.cfg),
+            Ok(config::Translator::Endpoint)
+        ) {
+            self.cfg.clone()
+        } else {
+            return;
         };
-        let base = provider::normalize_base(&url);
-        let key = self.api_key.trim().to_owned();
+        let base = provider::normalize_base(cfg.connection.api_url.as_deref().unwrap_or(""));
         if base.is_empty() {
-            self.report_problem(None, config::NO_ENDPOINT);
             return;
         }
-        self.spawn(JobKind::Models, move |tx, _ctl, log| {
-            log(&format!("models: asking {base} what it serves"));
-            let models = provider::list_models(&base, &key);
-            if models.is_empty() {
-                return Err(format!(
-                    "{base} listed no models - it is either offline or does not answer \
-                     /v1/models; the field beside the menu still takes a name you know"
-                ));
-            }
-            let n = format_count(models.len());
+        if self.models_at != base {
+            self.models = provider::cached_models(&base);
+            self.models_at.clone_from(&base);
+        }
+        self.model_list_request += 1;
+        self.model_list_pending = true;
+        self.model_list_error = None;
+        let request = self.model_list_request;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = provider::refresh_models(&cfg).map_err(|error| error.to_string());
             let _ = tx.send(Msg::Models {
-                base: base.clone(),
-                models,
+                request,
+                base,
+                result,
             });
-            Ok(format!("{n} model(s) at {base}"))
         });
     }
 
-    /// Ask the endpoint what it is before an hour of work depends on it.
-    /// `provider` already probes dialect, thinking support and the model list;
-    /// this is the button that finally calls it from the window.
     pub(super) fn probe(&mut self) {
         let cfg = self.cfg_form();
+        self.model_list_error = None;
         self.spawn(JobKind::Probe, move |tx, _ctl, log| {
-            let prof = provider::profile_for(&cfg, true, log);
+            let prof = provider::probe_configured(&cfg, log).map_err(|error| error.to_string())?;
             if prof.base.is_empty() {
                 return Err(config::NO_ENDPOINT.into());
             }
             if !prof.probed_ok {
                 return Err(format!("{} did not answer", prof.base));
-            }
-            // A probe already fetched the model list and recorded the thinking
-            // verdict for the model it tested; the menu is the place that answer
-            // earns anything, so it goes there too.
-            if !prof.model_names.is_empty() {
-                let _ = tx.send(Msg::Models {
-                    base: prof.base.clone(),
-                    models: prof.model_names.clone(),
-                });
             }
             let _ = tx.send(Msg::EndpointReady);
             let thinks = match prof.thinking {
@@ -1394,7 +1390,6 @@ impl App {
             JobKind::Launch => self.play_selected(),
             JobKind::Diagnose => self.request_diagnostics(),
             JobKind::Probe => self.test_active(),
-            JobKind::Models => self.refresh_models(),
             JobKind::Download => {
                 if let Ok(Some(model)) = self.model_pending() {
                     self.download_model(model);
@@ -1532,14 +1527,19 @@ impl App {
                 Msg::Hardware(hardware) => self.set_detected_hardware(hardware),
                 Msg::Local(services) => self.translator.local = Some(services),
                 Msg::ConnectionSelected(changes) => self.apply_connection(changes),
-                Msg::EndpointReady => self.translator.tested = true,
+                Msg::EndpointReady => {
+                    self.translator.tested = true;
+                    if !self.translator.connecting {
+                        self.load_model_choices();
+                    }
+                }
                 Msg::ConnectionSaved(changes) => {
-                    if let Ok(Some(profile)) = config::active_connection(&changes) {
+                    if let Ok(Some(profile)) = config::active_connection(&changes.clone().into()) {
                         self.translator.online_connections.insert(profile.id);
                     }
+                    self.translator.connecting = false;
                     self.apply_connection(changes);
                     self.translator.tested = true;
-                    self.translator.connecting = false;
                 }
                 Msg::NetworkScan(result, cancelled) => {
                     self.translator.scan = None;
@@ -1560,10 +1560,21 @@ impl App {
                         self.translation_notices.remove(&path);
                     }
                 },
-                Msg::Models { base, models } => {
-                    self.models = models;
-                    self.models_at = base;
+                Msg::Models {
+                    request,
+                    base,
+                    result,
+                } if request == self.model_list_request => {
+                    self.model_list_pending = false;
+                    match result {
+                        Ok(models) => {
+                            self.models = models;
+                            self.models_at = base;
+                        }
+                        Err(error) => self.model_list_error = Some((base, error)),
+                    }
                 }
+                Msg::Models { .. } => {}
                 Msg::Launched {
                     process,
                     game,

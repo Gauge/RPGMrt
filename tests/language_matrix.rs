@@ -501,13 +501,13 @@ fn language_evidence_handles_mixed_text_names_numbers_and_han_variants() {
 
 #[test]
 fn unset_source_language_requests_auto_detection() {
-    assert_eq!(flow::source_language(&Map::new(), None), "");
-    let cfg = json!({"source_language": "  auto  "});
-    assert_eq!(flow::source_language(cfg.as_object().unwrap(), None), "");
     assert_eq!(
-        flow::source_language(cfg.as_object().unwrap(), Some("ภาษาไทย")),
-        "ภาษาไทย"
+        flow::source_language(&rpgmrt::config::Settings::default(), None),
+        ""
     );
+    let cfg = serde_json::from_value(json!({"source_language": "  auto  "})).unwrap();
+    assert_eq!(flow::source_language(&cfg, None), "");
+    assert_eq!(flow::source_language(&cfg, Some("ภาษาไทย")), "ภาษาไทย");
 }
 
 #[test]

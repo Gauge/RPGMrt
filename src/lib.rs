@@ -19,6 +19,7 @@ pub mod engine;
 pub mod extract;
 pub mod flow;
 pub mod game_mode;
+mod game_store;
 pub mod gui;
 pub mod harness;
 pub mod improve;

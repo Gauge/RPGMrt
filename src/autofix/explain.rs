@@ -3,12 +3,12 @@
 //!
 //! It replays the session's saved screen monitor feed through the monitor's
 //! own mapping ([`crate::observe::replay_fixes`]), then the same queue,
-//! planner ([`plan::Planner`]) and live rows ([`plan::rows_for`]) a batch
+//! planner ([`plan::Planner`]) and live rows ([`publish::rows_for`]) a batch
 //! uses, against the cache and working copy as they are now. No game text is
 //! printed, so the output can be shared from a machine whose game stays
 //! there.
 
-use super::{plan, Item, Queue};
+use super::{plan, publish, Item, Queue};
 use crate::cache::TranslationCache;
 use crate::detect::Game;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -30,25 +30,18 @@ pub(crate) struct Explanation {
     pub rows: BTreeMap<String, usize>,
     /// Queued lines by the window or scene class that drew them.
     pub windows: BTreeMap<String, usize>,
+    /// Untranslated runtime text the monitor did not hand to Auto fix, by
+    /// window class and reason.
+    pub dropped: BTreeMap<(String, &'static str), usize>,
 }
 
-/// A class name is code, not game text; anything else is counted as other.
 fn class_name(whence: &str) -> String {
-    let identifier = whence
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
-    if identifier && (whence.starts_with("Window_") || whence.starts_with("Scene_")) {
-        whence.to_owned()
-    } else if whence == "drawn" {
-        "drawn".to_owned()
-    } else {
-        "other".to_owned()
-    }
+    crate::observe::window_class(whence)
 }
 
 pub(crate) fn explain(
     game: &Game,
-    cfg: &serde_json::Map<String, serde_json::Value>,
+    cfg: &crate::config::Settings,
     session: &str,
 ) -> anyhow::Result<Explanation> {
     let source = crate::flow::game_source_language(cfg, None, &game.path)?.ok_or_else(|| {
@@ -67,6 +60,7 @@ pub(crate) fn explain(
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default(),
         untranslated: replay.untranslated,
+        dropped: replay.dropped,
         ..Explanation::default()
     };
     let memo = crate::pipeline::scan_memo::ScanMemo::default();
@@ -89,6 +83,11 @@ pub(crate) fn explain(
             source,
             runtime_only: sighting.runtime_only,
             seen: true,
+            shown: super::shown::Shown::of(
+                &sighting.whence,
+                sighting.scene.as_deref(),
+                sighting.speaker.as_deref(),
+            ),
         };
         if queue.offer(item.clone(), now) {
             *out.windows.entry(class_name(&sighting.whence)).or_default() += 1;
@@ -102,15 +101,13 @@ pub(crate) fn explain(
     let cache = TranslationCache::for_game(&game.path, pair.0, pair.1)?;
     let failures = crate::pipeline::editor_outcomes::load(&game.path, pair.0, pair.1)?;
     let locations = plan::locations(game, &scan, &cache, pair);
-    let live: HashSet<String> = std::fs::read_to_string(
-        game.workdir_path()
-            .join(crate::engine::mvmz::textfit::LIVE_TABLE),
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-    .map(|row| row.to_string())
-    .collect();
+    let live: HashSet<String> =
+        std::fs::read_to_string(game.workdir_path().join(crate::game_store::LIVE_TABLE))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .map(|row| row.to_string())
+            .collect();
     let mut asked = BTreeSet::new();
     for item in &items {
         let kind = planner.kind_of(item);
@@ -125,7 +122,7 @@ pub(crate) fn explain(
                     .get_with_meta(source)
                     .map(|(answer, _)| answer.to_owned())
                     .unwrap_or_default();
-                let rows = plan::rows_for(&kind, &answer);
+                let rows = publish::rows_for(&kind, &answer);
                 for row in &rows {
                     let shape = row
                         .as_object()
@@ -167,6 +164,9 @@ pub(crate) fn print(explanation: &Explanation, out: &mut dyn Write) -> std::io::
     writeln!(out, "session {}", explanation.session)?;
     writeln!(out, "monitor untranslated {}", explanation.untranslated)?;
     writeln!(out, "queue lines {}", explanation.queued)?;
+    for ((class, reason), count) in &explanation.dropped {
+        writeln!(out, "dropped {class} {reason} {count}")?;
+    }
     let stages: [(&str, Vec<(String, usize)>); 5] = [
         ("window", explanation.windows.clone().into_iter().collect()),
         ("mapping", owned(&explanation.mapping)),

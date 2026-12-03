@@ -7,6 +7,236 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
+## 2.0.0 — 2026-12-03
+
+### Added
+- **Thinking** in the Translator's In use strip lets you choose a level or
+  turn thinking on and off after RPGMrt measures your connection's control.
+- **quickmt ja-en v2** joins Self Host as the fastest CPU option for Japanese
+  → English. Its 211 MB model download uses a CC BY 4.0 licence. The bundled
+  CTranslate2 engine runs int8 on Linux and Windows and preserves RPG Maker
+  control codes.
+- **RPG Maker VX Ace games** are detected (`Game.rgss3a` or loose `Data/`,
+  or `Game.ini` naming RGSS3), listed and translated in a game copy, like
+  the other engines without load-time translation. The text comes from
+  Show Text, Show Choices and Show Scrolling Text, actor name changes,
+  database names and descriptions, system terms and map display names.
+  Script sections are counted (`rpgmrt scan`) but not translated.
+- **A packed VX Ace game's copy is unpacked:** the copy gets the archive's
+  files loose and leaves the archive out, so the game loads the translated
+  files. The original game folder is not changed.
+- **VX Ace text fit:** message and help text is wrapped at word boundaries
+  to the stock window width as it is written, measured with the game's own
+  font when it ships the one its scripts name. Nothing is shortened and no
+  window is resized; the inject log counts lines still too wide.
+- **PLaMo 3 Translate 0.8B and 2B (Japanese → English)** join the Self
+  Host catalogue. The 0.8B is a small, fast model for low-end PCs: a 573 MB
+  download that runs in under 1 GB of graphics memory or on the CPU. The 2B
+  (1.8 GB, about 2 GB of graphics memory) comes close to Index-Translate 9B
+  on Japanese → English at several times its speed. Both are offered only
+  for Japanese → English. Their GGUF files are also recognised when added as
+  your own model.
+- **Model recommendations follow the language pair and hardware.** For
+  Japanese → English, Self Host recommends PLaMo 3 Translate 0.8B on CPU-only
+  PCs and smaller GPUs, PLaMo 3 Translate 2B on 4–8 GB GPUs, and Index-Translate
+  9B above 8 GB when it fits. First-run downloads ask for licence acceptance
+  when required. Other pairs retain the Index-Translate recommendations.
+  Upgrading preserves your selected model.
+- **Model licences are shown at download:** the Download button, the
+  download card and `rpgmrt models download` show the model's licence, its
+  conditions and a link. A licence with conditions, such as PLaMo's (which
+  asks commercial users to register with Preferred Networks first), is
+  accepted once before the first download: the app asks in a confirmation,
+  and `rpgmrt models download` asks on the terminal or takes
+  `--accept-licence`. RPGMrt remembers the answer and asks again only if the
+  conditions change.
+- **Dedicated translation models get their own request shape:** a model's
+  profile can describe the request its chat template was trained on (only
+  the line, plus options such as the languages and neighbouring lines), so
+  RPGMrt no longer sends its instructions to a model that would translate
+  them as text.
+- **Hunyuan Hy-MT3 1.8B replaces Hy-MT2 1.8B** in the Self Host model list
+  (1.35 GB, Apache-2.0), for the same language pairs. It sends the
+  request its model card recommends (the card's instruction around each
+  line); a line whose control codes were lost is asked again with the card's
+  delimiter instruction. It is an option, not a recommendation. If you
+  already downloaded Hy-MT2 it stays in your list and keeps working; it is
+  no longer offered for download, and a fetch of it names Hy-MT3 instead.
+  A Hy-MT3 GGUF added as your own model is recognised.
+
+### Fixed
+- **Local and External connections** use the configured thinking level on
+  servers that support levels. Connections with a verified thinking switch
+  send it in the server's expected format. Saved connections are checked again
+  automatically on their next use.
+- **Model lists** in Self Host and `rpgmrt models` show a quality score only
+  when the current benchmark produced one for the selected language pair.
+- Translation removes a stray JSON separator when the rest of the answer
+  passes validation. If the punctuation might belong to the line, the app re-asks.
+- Translation re-asks full lines that come back as a lone character, stray
+  punctuation or just the speaker's name.
+- Translation re-asks copied all-caps English labels when translating into
+  another Latin-script language.
+- **Translate and Auto fix** skip lines that only contain lookup escapes. A
+  lookup escape within a sentence stays intact while the surrounding text is
+  translated.
+- **Single-line translation retries** discard truncated answers and retry a
+  timed-out request once.
+- **Single-line retries to external servers** allow up to 8,000 output tokens
+  when no smaller guard applies. If the server rejects the limit, RPGMrt
+  retries without it and remembers that for the connection.
+- **Model bundle downloads** check licence acceptance before creating the
+  download lock.
+- **Batch translation** re-asks a line on its own when a number that belongs
+  to the end of the preceding multiline entry appears in its answer.
+- **Endpoint model discovery** refreshes when a connection is opened, selected
+  or tested. It uses saved API keys, reports rejected credentials and servers
+  without a model listing, and shows display names and context windows when
+  the server supplies them. Recognized catalogue models use their own prompts
+  and supported language pairs on compatible endpoints.
+- **VX Ace release folders** are detected when the game is in a subfolder
+  alongside extras such as documentation or utilities.
+- **Language checks before accepting model answers** catch more source text
+  copied into other languages, Japanese characters left in Chinese, and
+  untranslated Han characters in Korean. The checks distinguish Simplified
+  and Traditional Chinese and recognize German capitalized nouns and
+  Vietnamese diacritics. Identical UI terms, shared Chinese and Japanese
+  labels, retained names, and Korean Hanja glosses can pass when there is
+  no evidence of untranslated prose. Copied English commands such as
+  “Wait here” are still re-asked, including when they use title case. Common
+  RPG menu and battle labels are checked against the target language's
+  shared spellings.
+- **The model check before Translate uses the model's own direction:** a
+  model that translates only Japanese → English is now checked with Japanese
+  sample lines instead of English ones, which it could fail. Translate also
+  refuses a language pair such a model does not translate, with a message
+  saying which pairs it does, and so do Improve and `rpgmrt models test`.
+  For other pairs the model stays in the lists, greyed out with the pair it
+  translates, and the Translator page and game page warn when the model in
+  use does not translate the current pair. The check now has sample lines
+  for every tested language.
+- **Index-Translate 2B no longer gives a line its neighbour's
+  translation:** when Self Host sends several lines in one request, the
+  model was made to answer with exactly as many lines as it was sent.
+  Index-Translate 2B sometimes slipped by a line and then padded or merged
+  answers to fit, so a line could show the next line's translation (or two
+  lines could swap) and every check passed. Its answer still has to be a
+  list of lines, but no longer of a forced length: a slip now shows as a
+  wrong count, and the request is asked again with a number on every line
+  (or in halves), never by trusting the answers' order. On real Japanese → English
+  lines this removed the wrong-line answers in the benchmark, missed fewer
+  lines and scored better, most of all on multi-line dialogue. The other
+  models keep the exact count, which measured as good or better for them.
+- **A batch answer that slipped onto the next line is asked again:** when
+  two nearby lines of a request get nearly the same translation although
+  their sources differ, either straight from the model or once a failed
+  line has been asked again alone, the request's answers from there on are
+  asked again one line at a time, and again further back if a fresh answer
+  shows the slip began earlier. Activity shows these as "the batch answer
+  may belong to a neighbouring line".
+- **Older Linux releases of MV/MZ games start again:** the NW.js these
+  releases bundle could not read the font settings of current Linux
+  distributions and closed at start-up ("Could not find the default font").
+  When a build carries its own copy of fontconfig that cannot read the
+  system's configuration, RPGMrt starts it with a plain font configuration in
+  its working copy. That configuration lists the font folders that exist on
+  the system. Other builds keep the system configuration, the game's own
+  fonts are unaffected, and a `FONTCONFIG_FILE` you set yourself is kept.
+  RPGMrt also names the game's package (the folder with `package.json`, or
+  `package.nw`) when it starts such a build. Started without it, the bundled
+  NW.js showed nothing when the folder's path contained a space.
+- **The boot check no longer fails games for things a player never meets:**
+  - a game that turns its main menu off is not made to open it; the check
+    reports that the menu is turned off;
+  - a font the engine does not wait for (MV draws such text with a system
+    font) is noted, not counted as an error;
+  - a script a plugin adds by itself, outside the engine's plugin loader,
+    is noted when it is missing; anything that needed it still fails;
+- **Folders RPGMrt cannot translate name their engine** in `rpgmrt scan`
+  and the other commands, as the library list already did: for example
+  "Unsupported engine: Godot (RPG Maker MV, MZ and VX Ace are supported)".
+  An NW.js application whose files are packed is named HTML5.
+- **A macOS release says so when played:** Play on a folder with only a
+  `.app` bundle explains that it is a macOS release and that the Windows or
+  Linux release is needed to play. Translating it works as before.
+
+## 1.2.8 — 2026-12-01
+
+### Changed
+- Translate refills available request slots as dependency-ready batches become
+  available, checkpoints the translation cache periodically, and waits for a
+  sustained throughput drop before reducing concurrency.
+- **Auto fix tells the model where a line was shown:** a line Auto fix
+  queues from the screen is sent with one short line saying where it was
+  drawn, such as `Shown in: battle log (Scene_Battle)`: the kind of window
+  (a message, a menu item, a battle log or log, help text, a name box or a
+  label) and the scene. A message's speaker comes from the name box when
+  it shows one. The seen list keeps this with the line, so a line asked in
+  a later session gets it too. Lines from the game's files are sent as
+  before. Each model's prompt profile can turn it off.
+- **Lines drawn without a visible row name their window:** text the screen
+  monitor joins from glyphs, or a step of a growing line, is attributed to
+  the window that drew it instead of `drawn`, in Activity, the issue log,
+  `rpgmrt autofix-explain` and the line's prompt.
+- **`rpgmrt autofix-explain`** also lists untranslated screen text that was
+  not queued, by window class and reason.
+
+### Fixed
+- **A coloured line shows its whole translation:** when a name coloured
+  inside a log or message line had a translation of its own, only the name
+  was swapped and the rest of the line stayed in the source language, even
+  with an answer for the whole line. The whole line's answer now comes
+  first; a line with no answer of its own still swaps its pieces.
+- **Short counted labels are queued:** a label of one source-language
+  letter beside a number (a floor, a turn, a count) was never queued,
+  because the language check abstains on text that short. It is queued when
+  it has no target-language writing, and its numeric row covers the other
+  numbers.
+
+## 1.2.7 — 2026-12-01
+
+### Fixed
+- **Auto fix no longer queues every step of text that types itself out:**
+  a window that types its text out, or redraws a growing string inside a
+  fixed frame (brackets, a name tag, a trailing marker), showed Auto fix
+  every step, and each step was queued and translated as a line of its
+  own. A drawn line is now held until it stops growing (0.7 s; the screen
+  monitor reports about every quarter second) and only its last step is
+  queued. A step queued during a longer pause is taken back while it still
+  waits.
+- **Lines that differ only in their numbers queue once:** a counter or a
+  log line drawn with a new number each time is asked once, and its answer's
+  numeric row shows the others. The rest are counted as `number_variant` in
+  Activity.
+- **The seen list is tidied when it opens:** steps of a longer line and
+  number variants already in it leave (the translation file's `seen`
+  section and `seen.json` alike). Activity reports the counts before and
+  after, once.
+- **A batch that fails outright counts a try:** its lines show as failed in
+  the seen list and get one more try, instead of staying queued forever.
+
+## 1.2.6 — 2026-12-01
+
+### Changed
+- **Auto fix works through a backlog much faster:** with many lines waiting,
+  a batch now carries one full request for every slot the translation
+  server has (within the model's lines and characters per request) instead
+  of a fixed 8 lines, sends those requests at once instead of one at a
+  time, and starts the next batch without waiting. Lines the player saw
+  still go first. A trickle of new lines still waits 2 seconds for more to
+  join it.
+- **Lines go live as each request is checked:** a quick answer is on screen
+  without waiting for a slower request in the same batch (Auto fix and
+  Translate while playing).
+- **Self Host uses more of a GPU the game doesn't render on:** when the game
+  renders on another GPU (an integrated GPU, or a second card), the
+  translation server keeps only a small reserve free instead of the 2 GB
+  kept for a game on the same GPU, so a laptop's 8 GB card runs the 9B
+  model with 4 parallel slots instead of 1. A game on the same GPU, or one
+  whose GPU can't be told, keeps the reserve.
+- **Activity:** each Auto fix batch shows its requests and the slots it
+  used.
+
 ## 1.2.5 — 2026-11-30
 
 ### Fixed

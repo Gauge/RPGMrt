@@ -11,9 +11,16 @@ use std::cell::RefCell;
 use std::net::SocketAddrV4;
 use std::time::{Duration, Instant};
 
-use crate::config::{app_dir, get_bool, get_i64, get_str};
+use crate::config::app_dir;
 use crate::connections::Service;
 use crate::telemetry;
+
+mod endpoint;
+pub(crate) use endpoint::probe_configured;
+pub(crate) use endpoint::EndpointBackend;
+#[cfg(test)]
+pub(crate) use endpoint::{endpoint_preflight_ping, endpoint_preflight_translation};
+pub use endpoint::{probe, profile_for};
 
 thread_local! {
     static HTTP: RefCell<std::collections::HashMap<(u64, bool), ureq::Agent>> =
@@ -141,7 +148,8 @@ fn request_with_agent(
                 "http {method} {url} failed after {:.1}s: {e}",
                 t0.elapsed().as_secs_f64()
             ));
-            Err(anyhow::anyhow!("transport error: {e}"))
+            let message = format!("transport error: {e}");
+            Err(anyhow::Error::new(e).context(message))
         }
     }
 }
@@ -214,6 +222,36 @@ pub fn normalize_base(url: &str) -> String {
 // Profile
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointModel {
+    pub id: String,
+    pub name: Option<String>,
+    pub context_window: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelListError {
+    Authentication,
+    Unsupported,
+    Http(u16),
+    InvalidResponse,
+    Unreachable,
+}
+
+impl std::fmt::Display for ModelListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Authentication => f.write_str("The endpoint rejected the API key."),
+            Self::Unsupported => f.write_str("This endpoint doesn't list models."),
+            Self::Http(status) => write!(f, "The model listing returned HTTP {status}."),
+            Self::InvalidResponse => f.write_str("The endpoint returned an invalid model list."),
+            Self::Unreachable => f.write_str("Could not reach the endpoint to list models."),
+        }
+    }
+}
+
+impl std::error::Error for ModelListError {}
+
 #[derive(Clone, Default)]
 pub struct Profile {
     pub base: String,
@@ -230,6 +268,10 @@ pub struct Profile {
     pub project_names: Map<String, Value>,
     pub loaded_names: Vec<String>,
     pub model_caps: Map<String, Value>,
+    pub model_labels: Map<String, Value>,
+    pub model_contexts: Map<String, Value>,
+    pub models_listed_at: f64,
+    pub model_list_error: Option<ModelListError>,
     pub thinking: Option<bool>,
     pub think_knob: Option<Value>,
     pub json_mode: Option<String>, // json_schema | json_object | None
@@ -240,15 +282,35 @@ pub struct Profile {
     pub probed_ok: bool,
 }
 
+/// User-selectable thinking controls measured for an endpoint model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThinkingSupport {
+    None,
+    OnOff,
+    Levels,
+}
+
 /// The pinned server uses a native root-array schema, leaving the array prompt
 /// and the unconstrained retry compatible with the exact same messages.
-pub(crate) fn managed_array_schema(count: usize) -> Value {
-    json!({
-        "type": "array",
-        "items": {"type": "string"},
-        "minItems": count,
-        "maxItems": count,
-    })
+///
+/// `exact` demands one answer per input. Otherwise the schema keeps the answer
+/// an array of strings but does not force its length: a model that drifted by
+/// a row would otherwise pad or merge answers to fit and the drift would pass
+/// every check; with a free length it shows as a count mismatch and the
+/// recovery ladder handles it.
+pub(crate) fn managed_array_schema(count: usize, exact: bool) -> Value {
+    // A single line stays exact: a free length would let a multi-line answer
+    // come back split, which fails the one-line request outright.
+    let defaults = crate::runtime::request_defaults();
+    let (min, max) = if exact || count <= 1 {
+        (count, count)
+    } else {
+        (1, count + defaults.managed_batch_slack)
+    };
+    let mut schema = defaults.managed_batch_schema.clone();
+    schema["minItems"] = min.into();
+    schema["maxItems"] = max.into();
+    schema
 }
 
 pub(crate) fn managed_profile(
@@ -256,7 +318,7 @@ pub(crate) fn managed_profile(
     model: &str,
     prompt: &crate::runtime::PromptProfile,
 ) -> Profile {
-    use crate::runtime::{OutputConstraint, ReasoningOff};
+    use crate::runtime::ReasoningOff;
     Profile {
         base,
         model: model.into(),
@@ -270,7 +332,9 @@ pub(crate) fn managed_profile(
             }
             ReasoningOff::Budget => Some(json!({"thinking_budget_tokens": 0})),
         },
-        json_mode: (prompt.output_constraint == OutputConstraint::ExactArray)
+        json_mode: prompt
+            .output_constraint
+            .array()
             .then(|| "json_schema".into()),
         ..Profile::default()
     }
@@ -310,6 +374,8 @@ impl Profile {
             "model_names": self.model_names, "model_sizes": self.model_sizes,
             "project_names": self.project_names, "loaded_names": self.loaded_names,
             "model_caps": self.model_caps, "thinking": self.thinking,
+            "model_labels": self.model_labels, "model_contexts": self.model_contexts,
+            "models_listed_at": self.models_listed_at,
             "think_knob": self.think_knob, "json_mode": self.json_mode,
             "verified": self.verified, "measured": self.measured,
             "notes": self.notes, "discovered_at": self.discovered_at,
@@ -324,6 +390,28 @@ impl Profile {
     /// asked again on every run, or a slow alias never gets a batch translated.
     pub fn measured_reasoning(&self) -> bool {
         self.verified.get("reason_probe").and_then(|x| x.as_i64()) == Some(VERDICT_VERSION)
+    }
+
+    /// The controls available to the user. Tuned models manage thinking themselves.
+    pub fn thinking_support(&self) -> ThinkingSupport {
+        if !self.measured_reasoning()
+            || crate::runtime::endpoint_prompt_profile(&self.model)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return ThinkingSupport::None;
+        }
+        match crate::llm::thinking_request(self.think_knob.as_ref(), false, "medium", false) {
+            Some(body)
+                if body.get("reasoning_effort").is_some()
+                    || body.get("thinking_budget").is_some() =>
+            {
+                ThinkingSupport::Levels
+            }
+            Some(_) => ThinkingSupport::OnOff,
+            None => ThinkingSupport::None,
+        }
     }
 
     pub fn from_value(v: &Value) -> Profile {
@@ -366,8 +454,12 @@ impl Profile {
             project_names: as_map(g("project_names")),
             loaded_names: as_str_vec(g("loaded_names")),
             model_caps: as_map(g("model_caps")),
+            model_labels: as_map(g("model_labels")),
+            model_contexts: as_map(g("model_contexts")),
+            models_listed_at: g("models_listed_at").and_then(Value::as_f64).unwrap_or(0.0),
+            model_list_error: None,
             thinking: g("thinking").and_then(|x| x.as_bool()),
-            think_knob: g("think_knob").cloned(),
+            think_knob: g("think_knob").filter(|v| !v.is_null()).cloned(),
             json_mode: g("json_mode").and_then(|x| x.as_str()).map(String::from),
             verified: as_map(g("verified")),
             measured: as_map(g("measured")),
@@ -381,12 +473,49 @@ impl Profile {
             // Only the thinking verdicts go. Which grammar mode a server accepts was
             // measured the same way then as now, and re-asking costs a generation
             // call each.
-            prof.verified.retain(|k, _| !k.starts_with("think_off:"));
+            prof.verified
+                .retain(|k, _| k != "reason_probe" && !k.starts_with("think_off:"));
         }
         prof
     }
 
+    pub fn models(&self) -> Vec<EndpointModel> {
+        self.model_names
+            .iter()
+            .map(|id| EndpointModel {
+                id: id.clone(),
+                name: self
+                    .model_labels
+                    .get(id)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                context_window: self.model_contexts.get(id).and_then(Value::as_i64),
+            })
+            .collect()
+    }
+
+    fn copy_model_list(&mut self, fresh: &Self) {
+        self.model_names.clone_from(&fresh.model_names);
+        self.model_labels.clone_from(&fresh.model_labels);
+        self.model_contexts.clone_from(&fresh.model_contexts);
+        self.model_sizes.clone_from(&fresh.model_sizes);
+        self.project_names.clone_from(&fresh.project_names);
+        self.model_caps
+            .retain(|model, _| self.model_names.contains(model));
+        self.model_caps.extend(fresh.model_caps.clone());
+        self.loaded_names
+            .retain(|model| self.model_names.contains(model));
+        self.models_listed_at = fresh.models_listed_at;
+    }
+
     pub fn ctx_per_slot(&self) -> Option<i64> {
+        self.context_for_model(&self.model)
+    }
+
+    fn context_for_model(&self, model: &str) -> Option<i64> {
+        if let Some(context) = self.model_contexts.get(model).and_then(Value::as_i64) {
+            return Some(context);
+        }
         match (self.n_ctx, self.total_slots) {
             (Some(n), Some(t)) if t > 0 => Some(n / t.max(1)),
             (n, _) => n,
@@ -403,6 +532,7 @@ pub fn providers_path() -> std::path::PathBuf {
 }
 
 const PROVIDERS_VERSION: u64 = 1;
+const EXTERNAL_SINGLE_CAP_VERDICT: &str = "external_single_max_tokens";
 
 fn load_store_at(path: &std::path::Path) -> anyhow::Result<Map<String, Value>> {
     let mut store = crate::config::read_object(path)?.unwrap_or_default();
@@ -432,7 +562,92 @@ fn store_profile_at(path: &std::path::Path, prof: &Profile) -> anyhow::Result<()
     let _lock = crate::config::lock_file(&path.with_extension("json.lock"))?;
     let mut store = load_store_at(path)?;
     store.insert("providers_version".into(), PROVIDERS_VERSION.into());
-    store.insert(prof.key(), prof.to_value());
+    let mut prof = prof.clone();
+    let key = prof.key();
+    if store
+        .get(&key)
+        .is_some_and(|saved| saved["verified"][EXTERNAL_SINGLE_CAP_VERDICT] == Value::Bool(false))
+    {
+        prof.verified
+            .insert(EXTERNAL_SINGLE_CAP_VERDICT.into(), Value::Bool(false));
+    }
+    if let Some(discovery) = profile_in(&store, &prof.base, "").filter(|p| p.models_listed_at > 0.0)
+    {
+        if prof.model_names.contains(&prof.model) && !discovery.model_names.contains(&prof.model) {
+            return Ok(());
+        }
+        if discovery.models_listed_at > prof.models_listed_at {
+            prof.copy_model_list(&discovery);
+        }
+    }
+    store.insert(key, prof.to_value());
+    crate::config::atomic_write(path, &serde_json::to_vec_pretty(&store)?)
+}
+
+/// Publish the latest list, removing verdicts for models that disappeared.
+fn store_discovery_at(
+    path: &std::path::Path,
+    fresh: &Profile,
+    full_probe: bool,
+) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _lock = crate::config::lock_file(&path.with_extension("json.lock"))?;
+    let mut store = load_store_at(path)?;
+    let mut discovery = profile_in(&store, &fresh.base, "").unwrap_or_else(|| Profile {
+        base: fresh.base.clone(),
+        ..Profile::default()
+    });
+    let newer_list =
+        fresh.models_listed_at > 0.0 && fresh.models_listed_at >= discovery.models_listed_at;
+    let newer_probe = full_probe && fresh.discovered_at >= discovery.discovered_at;
+    if !newer_list && !newer_probe {
+        return Ok(());
+    }
+    if newer_list {
+        let prefix = format!("{}|", fresh.base);
+        store.retain(|key, value| {
+            let Some(model) = key.strip_prefix(&prefix) else {
+                return true;
+            };
+            if model.is_empty() {
+                return false;
+            }
+            let mut profile = Profile::from_value(value);
+            if profile.model_names.iter().any(|name| name == model)
+                && !fresh.model_names.iter().any(|name| name == model)
+            {
+                return false;
+            }
+            profile.copy_model_list(fresh);
+            *value = profile.to_value();
+            true
+        });
+        discovery.copy_model_list(fresh);
+        discovery.auth.clone_from(&fresh.auth);
+    }
+    if newer_probe {
+        if discovery.models_listed_at == 0.0 {
+            discovery.auth.clone_from(&fresh.auth);
+        }
+        discovery.dialect.clone_from(&fresh.dialect);
+        discovery.server_version.clone_from(&fresh.server_version);
+        discovery.loaded = fresh.loaded;
+        discovery.loaded_names.clone_from(&fresh.loaded_names);
+        if discovery.models_listed_at > 0.0 {
+            discovery
+                .loaded_names
+                .retain(|id| discovery.model_names.contains(id));
+        }
+        discovery.n_ctx = fresh.n_ctx;
+        discovery.total_slots = fresh.total_slots;
+        discovery.busy_slots = fresh.busy_slots;
+        discovery.discovered_at = fresh.discovered_at;
+        discovery.probed_ok = fresh.probed_ok;
+    }
+    store.insert(discovery.key(), discovery.to_value());
+    store.insert("providers_version".into(), PROVIDERS_VERSION.into());
     crate::config::atomic_write(path, &serde_json::to_vec_pretty(&store)?)
 }
 
@@ -451,6 +666,7 @@ fn profile_in(store: &Map<String, Value>, base: &str, model: &str) -> Option<Pro
 /// Every model name recorded for one endpoint, gathered from the profiles earlier
 /// probes wrote. Split from [`cached_models`] so it can be tested without writing a
 /// providers.json into whoever's home directory the tests happen to run in.
+#[cfg(test)]
 fn models_in(store: &Map<String, Value>, base: &str) -> Vec<String> {
     let base = base.trim_end_matches('/');
     let mut out: Vec<String> = store
@@ -489,14 +705,40 @@ fn verdicts_in(store: &Map<String, Value>, base: &str) -> Vec<(String, Option<bo
 /// The model names already known for this endpoint, no network involved: the
 /// Settings menu fills from these the moment it opens, so the list is there with the
 /// server switched off and on a machine that has never been able to reach it.
-pub fn cached_models(base: &str) -> Vec<String> {
-    models_in(&load_store(&mut |message| eprintln!("{message}")), base)
+pub(crate) fn cached_models(base: &str) -> Vec<EndpointModel> {
+    let store = load_store(&mut |message| eprintln!("{message}"));
+    if let Some(profile) = profile_in(&store, base, "").filter(|p| p.models_listed_at > 0.0) {
+        return profile.models();
+    }
+    let prefix = format!("{}|", base.trim_end_matches('/'));
+    let mut models: Vec<_> = store
+        .iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .flat_map(|(_, value)| Profile::from_value(value).models())
+        .collect();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    models
 }
 
 /// The thinking verdicts already measured for this endpoint's models. See
 /// [`verdicts_in`] for what the three states mean.
 pub fn thinking_verdicts(base: &str) -> Vec<(String, Option<bool>)> {
     verdicts_in(&load_store(&mut |message| eprintln!("{message}")), base)
+}
+
+/// Read the saved thinking controls for a connection without contacting its server.
+pub fn cached_thinking_support(base: &str, model: &str) -> anyhow::Result<ThinkingSupport> {
+    let store = load_store_at(&providers_path())?;
+    let base = normalize_base(base);
+    let mut model = model.trim().to_owned();
+    if let Some(mut discovery) = profile_in(&store, &base, "")
+        .filter(|_| model.is_empty() || model == crate::config::DEFAULT_MODEL)
+    {
+        model = resolve_model(&mut discovery, &model, &mut |_| {});
+    }
+    Ok(profile_in(&store, &base, &model)
+        .map_or(ThinkingSupport::None, |profile| profile.thinking_support()))
 }
 
 // ---------------------------------------------------------------------------
@@ -526,8 +768,7 @@ fn contains_any(name: &str, parts: &[&str]) -> bool {
     parts.iter().any(|p| l.contains(p))
 }
 
-/// Auth-aware GET that remembers which header style worked (mutates `style`).
-/// `reachable` flips true the first time the server answers at all.
+/// Auth-aware GET that remembers which header style worked.
 fn ep_get(
     base: &str,
     path: &str,
@@ -535,77 +776,151 @@ fn ep_get(
     style: &mut String,
     timeout_s: u64,
     reachable: &mut bool,
-) -> Option<Value> {
-    let mut styles = vec![];
+) -> Result<Value, ModelListError> {
+    use ModelListError::*;
+    let mut styles = vec![style.as_str()];
     if !key.is_empty() {
-        styles.push(style.clone());
-        for s in ["bearer", "x-api-key"] {
-            if !styles.iter().any(|x| x == s) {
-                styles.push(s.to_string());
-            }
-        }
-    } else {
-        styles.push("none".to_string());
+        styles.push(if style == "bearer" {
+            "x-api-key"
+        } else {
+            "bearer"
+        });
     }
-    for st in styles {
-        let hdrs = auth_headers(if st == "none" { "" } else { key }, &st);
-        match request("GET", &format!("{base}{path}"), &hdrs, None, timeout_s) {
-            Ok(res) => {
-                *reachable = true;
-                if res.status == 401 || res.status == 403 {
-                    continue;
-                }
-                if !(200..300).contains(&res.status) {
-                    return None;
-                }
-                let data = serde_json::from_str(&res.body).ok()?;
-                if st != "none" && !key.is_empty() {
-                    *style = st;
-                }
-                return Some(data);
-            }
-            Err(_) => continue,
-        }
-    }
-    None
-}
-
-/// The names an endpoint will serve, and nothing else.
-///
-/// [`probe`] learns far more — dialect, thinking, grammar modes — and pays for it
-/// with several generation calls, which is much too expensive for a menu that only
-/// needs a list. Both listing routes are tried because the dialect is not known until
-/// something answers: Ollama serves `/api/tags`, everything else `/v1/models`.
-///
-/// An empty list means it could not be asked, not that the server has no models —
-/// which is why the caller keeps the typed field rather than trusting a blank menu.
-pub fn list_models(base: &str, api_key: &str) -> Vec<String> {
-    let base = normalize_base(base);
-    let mut style = "bearer".to_string();
-    let mut reachable = false;
-    for path in ["/v1/models", "/api/tags"] {
-        let Some(v) = ep_get(&base, path, api_key, &mut style, 8, &mut reachable) else {
+    let mut error = Unreachable;
+    for candidate in styles {
+        let hdrs = auth_headers(key, candidate);
+        let Ok(res) = request("GET", &format!("{base}{path}"), &hdrs, None, timeout_s) else {
             continue;
         };
-        let names: Vec<String> = v
-            .get("data")
-            .or_else(|| v.get("models"))
-            .and_then(|x| x.as_array())
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|m| {
-                m.get("id")
-                    .or_else(|| m.get("name"))
-                    .and_then(|x| x.as_str())
-            })
-            .map(|s| s.to_string())
-            .collect();
-        if !names.is_empty() {
-            return names;
+        *reachable = true;
+        match res.status {
+            401 | 403 => error = Authentication,
+            404 | 405 => return Err(Unsupported),
+            200..=299 => {
+                let data = serde_json::from_str(&res.body).map_err(|_| InvalidResponse)?;
+                if !key.is_empty() && candidate != style {
+                    *style = candidate.to_owned();
+                }
+                return Ok(data);
+            }
+            status => return Err(Http(status)),
         }
     }
-    Vec::new()
+    Err(error)
+}
+
+fn read_model_list(
+    profile: &mut Profile,
+    data: &Value,
+    ollama: bool,
+) -> Result<(), ModelListError> {
+    let entries = data
+        .get("data")
+        .or_else(|| data.get("models"))
+        .and_then(Value::as_array)
+        .ok_or(ModelListError::InvalidResponse)?;
+    for model in entries {
+        let text = |field| {
+            model
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        let Some(id) = text("id")
+            .or_else(|| text("model"))
+            .or_else(|| text("name"))
+        else {
+            continue;
+        };
+        if profile.model_names.iter().any(|name| name == id) {
+            continue;
+        }
+        profile.model_names.push(id.into());
+        if let Some(name) = text("name") {
+            profile.model_labels.insert(id.into(), json!(name));
+        }
+        if let Some(window) = model
+            .get("context_window")
+            .and_then(Value::as_i64)
+            .filter(|&n| n > 0)
+        {
+            profile.model_contexts.insert(id.into(), json!(window));
+        }
+        if let Some(caps) = model
+            .get("capabilities")
+            .filter(|c| c.is_object() || c.is_array())
+        {
+            profile.model_caps.insert(id.into(), caps.clone());
+        }
+        if let Some(size) = model.get("size") {
+            profile.model_sizes.insert(id.into(), size.clone());
+        }
+        let project = if ollama {
+            model["details"]["family"]
+                .as_str()
+                .unwrap_or_else(|| id.split(':').next().unwrap_or(id))
+        } else {
+            text("owned_by").unwrap_or_else(|| id.split('/').next().unwrap_or(id))
+        };
+        profile.project_names.insert(id.into(), json!(project));
+        if model["loaded"] == true {
+            profile.loaded = Some(true);
+        }
+    }
+    if !entries.is_empty() && profile.model_names.is_empty() {
+        return Err(ModelListError::InvalidResponse);
+    }
+    profile.models_listed_at = now_epoch();
+    Ok(())
+}
+
+fn fetch_model_list(base: &str, key: &str) -> Result<Profile, ModelListError> {
+    let base = normalize_base(base);
+    let mut style = "bearer".into();
+    let mut reachable = false;
+    let mut first_error = None;
+    for (path, ollama) in [("/v1/models", false), ("/api/tags", true)] {
+        let result = ep_get(&base, path, key, &mut style, 8, &mut reachable).and_then(|data| {
+            let mut profile = Profile {
+                base: base.clone(),
+                auth: if key.is_empty() {
+                    "none".into()
+                } else {
+                    style.clone()
+                },
+                ..Profile::default()
+            };
+            read_model_list(&mut profile, &data, ollama)?;
+            Ok(profile)
+        });
+        match result {
+            Ok(profile) => return Ok(profile),
+            Err(ModelListError::Authentication) => {
+                first_error = Some(ModelListError::Authentication)
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(first_error.unwrap_or(ModelListError::Unreachable))
+}
+
+/// List models without running generation or writing the provider cache.
+pub fn list_models(base: &str, key: &str) -> Result<Vec<EndpointModel>, ModelListError> {
+    Ok(fetch_model_list(base, key)?.models())
+}
+
+/// Refresh model discovery for a configured endpoint without generating any text.
+pub fn refresh_models(cfg: &crate::config::Settings) -> anyhow::Result<Vec<EndpointModel>> {
+    let base = normalize_base(cfg.connection.api_url.as_deref().unwrap_or(""));
+    anyhow::ensure!(!base.is_empty(), "{}", crate::config::NO_ENDPOINT);
+    let key = crate::config::endpoint_key(cfg)?;
+    let profile = fetch_model_list(&base, &key)?;
+    if let Err(error) = store_discovery_at(&providers_path(), &profile, false) {
+        eprintln!("could not save provider profiles: {error:#}");
+    }
+    Ok(profile.models())
 }
 
 /// The menu probes only numeric addresses chosen by the caller, independent
@@ -743,17 +1058,43 @@ fn discover_service_at(target: SocketAddrV4, standard_port: u16) -> Option<Servi
 /// Verify with a synthetic completion, since some services expose a public
 /// model list but require authorization to translate. No game text is sent.
 pub(crate) fn test_connection(base: &str, model: &str, key: &str) -> anyhow::Result<String> {
-    let resolved;
+    let model = model.trim();
+    let mut profile = match fetch_model_list(base, key) {
+        Ok(profile) => profile,
+        Err(error)
+            if !model.is_empty()
+                && !matches!(
+                    error,
+                    ModelListError::Authentication | ModelListError::Unreachable
+                ) =>
+        {
+            Profile {
+                base: normalize_base(base),
+                auth: "bearer".into(),
+                ..Profile::default()
+            }
+        }
+        Err(error) => return Err(error.into()),
+    };
     let model = if model.is_empty() {
-        let names = list_models(base, key);
-        resolved = names.iter().find(|&name| name == crate::config::DEFAULT_MODEL)
-            .or_else(|| names.first()).cloned()
-            .context("The service did not list any models. Check its address and API key, or enter a model name.")?;
-        resolved.as_str()
+        profile
+            .model_names
+            .iter()
+            .find(|name| *name == crate::config::DEFAULT_MODEL)
+            .or_else(|| profile.model_names.first())
+            .map(String::as_str)
+            .context("The endpoint listed no models. Enter a model name to test it.")?
     } else {
         model
-    };
-    let body = call_body(model, "Reply with exactly: OK", 16, None);
+    }
+    .to_owned();
+    if let Some(prompt) = crate::runtime::endpoint_prompt_profile(&model)? {
+        profile.model.clone_from(&model);
+        profile.probed_ok = true;
+        endpoint::test_catalogue_connection(&crate::config::defaults(), profile, prompt, key)?;
+        return Ok(model);
+    }
+    let body = call_body(&model, "Reply with exactly: OK", 16, None);
     for style in if key.is_empty() {
         &["none"][..]
     } else {
@@ -761,7 +1102,7 @@ pub(crate) fn test_connection(base: &str, model: &str, key: &str) -> anyhow::Res
     } {
         let response = request(
             "POST",
-            &format!("{base}/v1/chat/completions"),
+            &format!("{}/v1/chat/completions", profile.base),
             &auth_headers(key, style),
             Some(&body),
             20,
@@ -780,184 +1121,9 @@ pub(crate) fn test_connection(base: &str, model: &str, key: &str) -> anyhow::Res
             data["choices"][0]["message"].is_object(),
             "The service did not return a chat response."
         );
-        return Ok(model.into());
+        return Ok(model);
     }
-    anyhow::bail!("The service rejected the API key.")
-}
-
-/// Probe an endpoint; never raises — unreachable yields `probed_ok == false`.
-pub fn probe(base: &str, api_key: &str, log: &mut dyn FnMut(&str)) -> Profile {
-    let t0 = Instant::now();
-    let mut prof = Profile {
-        base: base.trim_end_matches('/').to_string(),
-        dialect: "unknown".into(),
-        auth: "none".into(),
-        ..Default::default()
-    };
-    let mut style = "bearer".to_string();
-    let mut reachable = false;
-    let b = prof.base.clone();
-    macro_rules! get {
-        ($path:expr, $timeout:expr) => {
-            ep_get(&b, $path, api_key, &mut style, $timeout, &mut reachable)
-        };
-    }
-
-    if let Some(v) = get!("/api/version", 8) {
-        prof.dialect = "ollama".into();
-        prof.server_version = v
-            .get("version")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string();
-    }
-    if let Some(v) = get!("/props", 8) {
-        if prof.dialect == "unknown" {
-            prof.dialect = "llama_cpp".into();
-        }
-        prof.n_ctx = deep_find_int(&v, &["n_ctx", "nctx"]).or(prof.n_ctx);
-        if prof.server_version.is_empty() {
-            prof.server_version = v
-                .get("build_commit")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-        }
-    }
-    if prof.dialect == "unknown" {
-        prof.dialect = "openai".into();
-    }
-
-    let mut names = Vec::new();
-    if prof.dialect == "ollama" {
-        if let Some(v) = get!("/api/tags", 8) {
-            for m in v
-                .get("models")
-                .and_then(|x| x.as_array())
-                .cloned()
-                .unwrap_or_default()
-            {
-                if let Some(n) = m.get("name").and_then(|x| x.as_str()) {
-                    names.push(n.to_string());
-                    if let Some(sz) = m.get("size") {
-                        prof.model_sizes.insert(n.into(), sz.clone());
-                    }
-                    let fam = m
-                        .get("details")
-                        .and_then(|d| d.get("family"))
-                        .and_then(|f| f.as_str())
-                        .map(String::from)
-                        .unwrap_or_else(|| n.split(':').next().unwrap_or(n).to_string());
-                    prof.project_names.insert(n.into(), Value::String(fam));
-                }
-            }
-        }
-        if let Some(v) = get!("/api/ps", 8) {
-            let mut ln: Vec<String> = v
-                .get("models")
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            ln.sort();
-            prof.loaded_names = ln;
-            if !names.is_empty() {
-                prof.loaded = Some(!prof.loaded_names.is_empty());
-            }
-        }
-    } else {
-        if let Some(v) = get!("/v1/models", 8) {
-            let arr = v
-                .get("data")
-                .or_else(|| v.get("models"))
-                .and_then(|x| x.as_array())
-                .cloned()
-                .unwrap_or_default();
-            for m in arr {
-                let Some(n) = m
-                    .get("id")
-                    .or_else(|| m.get("name"))
-                    .and_then(|x| x.as_str())
-                    .map(String::from)
-                else {
-                    continue;
-                };
-                names.push(n.clone());
-                if let Some(sz) = m.get("size") {
-                    prof.model_sizes.insert(n.clone(), sz.clone());
-                }
-                let owner = m
-                    .get("owned_by")
-                    .and_then(|x| x.as_str())
-                    .map(String::from)
-                    .unwrap_or_else(|| n.split('/').next().unwrap_or(&n).to_string());
-                prof.project_names.insert(n.clone(), Value::String(owner));
-                if m.get("loaded").and_then(|x| x.as_bool()).unwrap_or(false) {
-                    prof.loaded = Some(true);
-                }
-            }
-        }
-    }
-    prof.model_names = names;
-    if !api_key.is_empty() {
-        prof.auth = style.clone();
-    }
-
-    if let Some(v) = get!("/slots", 8) {
-        if let Some(a) = v.as_array() {
-            prof.total_slots = Some(a.len() as i64);
-            prof.busy_slots = Some(
-                a.iter()
-                    .filter(|s| {
-                        s.get("status")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_lowercase()
-                            != "idle"
-                    })
-                    .count() as i64,
-            );
-        }
-    }
-    if prof.n_ctx.is_none() {
-        if let Some(v) = get!("/server_info", 8) {
-            prof.n_ctx = deep_find_int(&v, &["max_model_len", "n_ctx", "nctx"]);
-        }
-    }
-    prof.probed_ok = reachable;
-    if !reachable {
-        prof.note(&format!("endpoint unreachable at {}", prof.base));
-    }
-    prof.discovered_at = now_epoch();
-    log(&format!(
-        "provider: {} dialect={} models={} version={}",
-        prof.base,
-        prof.dialect,
-        prof.model_names.len(),
-        if prof.server_version.is_empty() {
-            "?"
-        } else {
-            &prof.server_version
-        }
-    ));
-    telemetry::log_pipeline_event(
-        "provider_probe",
-        None,
-        None,
-        None,
-        Some(
-            json!({"base": prof.base, "dialect": prof.dialect, "models": prof.model_names.len(),
-                    "version": prof.server_version, "reachable": reachable,
-                    "n_ctx": prof.n_ctx, "slots": prof.total_slots}),
-        ),
-        Some(t0.elapsed().as_secs_f64()),
-        reachable,
-        None,
-    );
-    prof
+    Err(ModelListError::Authentication.into())
 }
 
 fn now_epoch() -> f64 {
@@ -971,18 +1137,26 @@ fn now_epoch() -> f64 {
 // Knob verification by measurement (measure, do not guess)
 // ---------------------------------------------------------------------------
 
-fn think_knob_candidates(dialect: &str) -> Vec<Value> {
+fn think_knob_candidates(dialect: &str, prefer_levels: bool) -> Vec<Value> {
     match dialect {
         "ollama" => vec![
             json!({"think": false}),
             json!({"chat_template_kwargs": {"thinking": false}}),
             json!({"chat_template_kwargs": {"enable_thinking": false}}),
         ],
-        "llama_cpp" => vec![
-            json!({"chat_template_kwargs": {"enable_thinking": false}}),
-            json!({"chat_template_kwargs": {"thinking": false}}),
-            json!({"thinking_budget": 0}),
-        ],
+        "llama_cpp" => {
+            let mut knobs = vec![
+                json!({"chat_template_kwargs": {"enable_thinking": false}}),
+                json!({"chat_template_kwargs": {"thinking": false}}),
+                json!({"thinking_budget": 0}),
+            ];
+            if prefer_levels {
+                // A router can expose llama.cpp routes and accept named levels.
+                // Tuned models keep the probe order used for their off request.
+                knobs.insert(0, json!({"reasoning_effort": "none"}));
+            }
+            knobs
+        }
         _ => vec![
             // Prefer a level-aware API when the measured off setting works.
             json!({"reasoning_effort": "none"}),
@@ -1107,13 +1281,13 @@ const REASONING_PROBE: &str = "Translate this JSON array of 4 English strings to
 /// at length, so everything written under it records "does not think" about models
 /// that spend most of their output thinking. [`Profile::from_value`] drops those;
 /// reading them under a new meaning is how a wrong answer outlives its bug.
-// v4 also treats empty reasoning fields as absent and probes level-aware
-// controls first.
-const VERDICT_VERSION: i64 = 4;
+// v5 checks for named levels on generic llama.cpp connections.
+const VERDICT_VERSION: i64 = 5;
 
 enum ProbeFailure {
     Authentication,
-    NoReply,
+    Rejected,
+    Transient,
 }
 
 /// One warm-up call, distinguishing rejected credentials from other failures.
@@ -1137,7 +1311,7 @@ fn probe_call(
     );
     match req {
         Ok(r) if (200..300).contains(&r.status) => {
-            serde_json::from_str(&r.body).map_err(|_| ProbeFailure::NoReply)
+            serde_json::from_str(&r.body).map_err(|_| ProbeFailure::Transient)
         }
         Ok(r) => {
             let error = if trace_api {
@@ -1168,7 +1342,9 @@ fn probe_call(
             );
             Err(match r.status {
                 401 | 403 => ProbeFailure::Authentication,
-                _ => ProbeFailure::NoReply,
+                408 | 429 => ProbeFailure::Transient,
+                400..=499 => ProbeFailure::Rejected,
+                _ => ProbeFailure::Transient,
             })
         }
         Err(e) => {
@@ -1189,7 +1365,7 @@ fn probe_call(
                     json!("knob_verify"),
                 )])),
             );
-            Err(ProbeFailure::NoReply)
+            Err(ProbeFailure::Transient)
         }
     }
 }
@@ -1208,183 +1384,6 @@ fn call_body(model: &str, user_msg: &str, max_tokens: u64, extra: Option<&Value>
         }
     }
     body
-}
-
-/// Warm-up measurements: thinking-off knob, then JSON grammar mode. One
-/// variable per call; results land in `think_knob` / `json_mode`.
-///
-/// `probe_wait` is how long one probe may take, and it belongs to the caller
-/// because it belongs to the endpoint. With a hard 90 s ceiling, these probes
-/// timed out against an alias measured answering a real batch in 193 s — and a
-/// profile with no verdict is read downstream as "does not think", the exact
-/// mistake this function exists to stop. So the ceiling follows the configured
-/// `timeout`, clamped to keep a fresh profile's setup bounded.
-fn verify_knobs(
-    prof: &mut Profile,
-    api_key: &str,
-    probe_wait: u64,
-    trace_api: bool,
-    log: &mut dyn FnMut(&str),
-) {
-    if prof.base.is_empty() {
-        return;
-    }
-    let style = if prof.auth == "x-api-key" {
-        "x-api-key"
-    } else {
-        "bearer"
-    };
-    let probe_model = if !prof.model.is_empty() {
-        prof.model.clone()
-    } else {
-        prof.model_names.first().cloned().unwrap_or_default()
-    };
-    let base = prof.base.clone();
-    let call = |extra: Option<&Value>, msg: &str, mt: u64| {
-        let body = call_body(&probe_model, msg, mt, extra);
-        probe_call(
-            &base,
-            api_key,
-            style,
-            &probe_model,
-            &body,
-            probe_wait,
-            trace_api,
-        )
-    };
-
-    // -- thinking off --------------------------------------------------------
-    // Measured on a translation-shaped prompt under a 512-token ceiling: room
-    // for a direct answer, nowhere near room for a thinking pass, which is what
-    // makes the ratio legible. That ceiling is this probe's own — a translation
-    // request carries no token limit of any kind.
-    let baseline = match call(None, REASONING_PROBE, 512) {
-        Ok(reply) => Some(reply),
-        Err(ProbeFailure::Authentication) => {
-            log("provider: the service rejected the API key. Check the connection's credentials.");
-            return;
-        }
-        Err(ProbeFailure::NoReply) => None,
-    };
-    if let Some(data) = baseline {
-        let probe = measure_reasoning(&data);
-        prof.thinking = Some(probe.thinks());
-        prof.measured.insert("reasoning".into(), probe.to_value());
-        prof.verified
-            .insert("baseline".into(), json!(!probe.thinks()));
-        prof.verified
-            .insert("reason_probe".into(), json!(VERDICT_VERSION));
-        if probe.thinks() {
-            log(&format!(
-                "provider: this model reasons by default - measured {}",
-                probe.describe()
-            ));
-            for knob in think_knob_candidates(&prof.dialect) {
-                let desc = serde_json::to_string(&knob).unwrap_or_default();
-                // A probe that never answered is *unknown*, not "this knob does
-                // not work": recorded as false it would be stored and trusted, and
-                // the one endpoint feature this file is meant to measure would be
-                // decided by a timeout.
-                let verdict = call(Some(&knob), REASONING_PROBE, 512)
-                    .ok()
-                    .map(|d| !measure_reasoning(&d).thinks());
-                prof.verified.insert(
-                    format!("think_off:{desc}"),
-                    match verdict {
-                        Some(b) => json!(b),
-                        None => Value::Null,
-                    },
-                );
-                if verdict == Some(true) {
-                    prof.think_knob = Some(knob);
-                    log(&format!("provider: thinking-off knob verified: {desc}"));
-                    break;
-                }
-            }
-            if prof.think_knob.is_none() {
-                // The one sentence that turns a five-day run into a config edit:
-                // the tool cannot switch this off, and only a different model can.
-                prof.note("reasons by default; no request parameter switches it off");
-                log(&format!(
-                    "provider: no thinking-off knob works - every batch of {probe_model} pays for \
-                     its thinking pass ({}). Nothing in the config changes that; `model:` names \
-                     another one.",
-                    probe.describe()
-                ));
-            }
-        }
-    } else {
-        // Nothing to measure. Said out loud, because a profile with no verdict is
-        // not a profile that says the model answers directly — and `thinking:
-        // None` is read downstream as exactly that.
-        prof.note(&format!(
-            "could not measure thinking: no usable probe reply (deadline {probe_wait} s)"
-        ));
-        log(&format!(
-            "provider: could not measure whether {probe_model} reasons - no usable probe reply \
-             (deadline {probe_wait} s). The server's default thinking setting applies."
-        ));
-        // Recorded as *attempted*, so an alias too slow for the wait this config
-        // allows is not asked again on every run. The note above is the honest record
-        // of why there is no verdict; silence would be read as "does not think".
-        prof.verified
-            .insert("reason_probe".into(), json!(VERDICT_VERSION));
-    }
-    // -- JSON grammar mode ---------------------------------------------------
-    for mode in ["json_schema", "json_object"] {
-        let rf = if mode == "json_schema" {
-            json!({"type": "json_schema", "json_schema": {"name": "t",
-                 "schema": {"type": "object", "properties": {"a": {"type": "string"}},
-                            "required": ["a"], "additionalProperties": false}}})
-        } else {
-            json!({"type": "json_object"})
-        };
-        let ok = call(
-            Some(&json!({"response_format": rf})),
-            "Answer with JSON {\"a\":\"ok\"}",
-            64,
-        )
-        .ok()
-        .and_then(|d| {
-            let c = d
-                .get("choices")?
-                .get(0)?
-                .get("message")?
-                .get("content")?
-                .as_str()?
-                .to_string();
-            let (i, j) = match (c.find('{'), c.rfind('}')) {
-                (Some(i), Some(j)) if j > i => (i, j),
-                _ => return Some(false),
-            };
-            let v: Value = serde_json::from_str(&c[i..=j]).ok()?;
-            Some(v.is_object() && v.get("a").is_some())
-        })
-        .unwrap_or(false);
-        prof.verified
-            .insert(format!("response_format:{mode}"), json!(ok));
-        if ok {
-            prof.json_mode = Some(mode.to_string());
-            break;
-        }
-    }
-    if prof.discovered_at == 0.0 {
-        prof.discovered_at = now_epoch();
-    }
-    store_profile(prof);
-    telemetry::log_pipeline_event(
-        "provider_verify",
-        None,
-        None,
-        None,
-        Some(
-            json!({"base": prof.base, "model": prof.model, "thinking": prof.thinking,
-                    "think_knob": prof.think_knob, "json_mode": prof.json_mode}),
-        ),
-        None,
-        true,
-        None,
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,7 +1417,6 @@ pub fn pick_model(prof: &Profile, want: &str) -> String {
         .and_then(|m| m.as_object())
         .cloned()
         .unwrap_or_default();
-    let ctx_slot = prof.ctx_per_slot().unwrap_or(0);
     let loaded: std::collections::HashSet<&String> = prof.loaded_names.iter().collect();
     let mut best: Option<(String, f64)> = None;
     for n in names {
@@ -1450,6 +1448,7 @@ pub fn pick_model(prof: &Profile, want: &str) -> String {
         } else if size > 30e9 {
             s -= 10.0;
         }
+        let ctx_slot = prof.context_for_model(n).unwrap_or(0);
         if ctx_slot >= 4096 {
             s += 20.0;
         } else if ctx_slot >= 2048 {
@@ -1540,86 +1539,44 @@ pub fn resolve_model(prof: &mut Profile, want: &str, log: &mut dyn FnMut(&str)) 
     picked
 }
 
-/// Cached profile for the endpoint (+model), probing / verifying when needed.
-pub fn profile_for(cfg: &Map<String, Value>, verify: bool, log: &mut dyn FnMut(&str)) -> Profile {
-    let base = normalize_base(get_str(cfg, "api_url", ""));
-    if base.is_empty() {
-        log(crate::config::NO_ENDPOINT);
-        return Profile::default();
-    }
-    let key = get_str(cfg, "api_key", "").to_string();
-    let want = get_str(cfg, "model", "").trim().to_string();
-    let store = load_store(log);
-    let cached = profile_in(&store, &base, &want).or_else(|| profile_in(&store, &base, ""));
-    let needs_probe = match &cached {
-        None => true,
-        Some(p) => !p.probed_ok || (p.model_names.is_empty() && !want.is_empty()),
-    };
-    let mut prof = if needs_probe {
-        let mut fresh = probe(&base, &key, log);
-        if fresh.probed_ok {
-            if let Some(old) = &cached {
-                if !old.verified.is_empty() {
-                    fresh.verified = old.verified.clone();
-                    fresh.think_knob = old.think_knob.clone();
-                    fresh.json_mode = old.json_mode.clone();
-                    fresh.thinking = old.thinking;
-                }
-                fresh.measured = old.measured.clone();
-            }
-            fresh
-        } else if let Some(old) = cached {
-            old
-        } else {
-            fresh
-        }
-    } else {
-        cached.unwrap()
-    };
-    prof.base = base.clone();
-    // An explicit model from config wins verbatim: servers such as llama.cpp
-    // resolve any name to the loaded model, so validating against the model
-    // list here would silently translate with a different model than preflight
-    // just tested. The shipped default is the exception it deserves: it is not a
-    // choice anybody made, and it is never worth a "model not found" on an
-    // endpoint that does not serve it — see [`resolve_model`].
-    prof.model = resolve_model(&mut prof, &want, log);
-    if verify && prof.probed_ok && (prof.verified.is_empty() || !prof.measured_reasoning()) {
-        // How long one capability probe may wait. Clamped, not fixed: measured on
-        // one gateway, an alias answered a four-string probe in over 90 s and a
-        // real batch in 193 s, so the old hard 90 s ceiling reported "cannot tell"
-        // about a model that is merely slow — and "cannot tell" is read downstream
-        // as "does not think".
-        let probe_wait = get_i64(cfg, "timeout", 600).clamp(90, 240) as u64;
-        verify_knobs(
-            &mut prof,
-            &key,
-            probe_wait,
-            get_bool(cfg, "trace_api", false),
-            log,
-        );
-    }
-    store_profile(&prof);
-    // A name the caller asked for that resolution moved away from carries the same
-    // measurements. Without this, an endpoint that does not serve the shipped
-    // default would re-probe and re-verify — four generation calls, minutes on a
-    // slow alias — on every run, to reach the same answer.
-    if !want.is_empty() && want != prof.model {
-        let mut under = prof.clone();
-        under.model = want.clone();
-        store_profile(&under);
-    }
-    prof
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
+    use super::endpoint::verify_knobs;
     use super::*;
     use crate::config::DEFAULT_MODEL;
+
+    #[test]
+    fn array_schemas_fix_the_shape_and_only_an_exact_one_the_length() {
+        let bounds = |schema: Value| (schema["minItems"].clone(), schema["maxItems"].clone());
+        assert_eq!(bounds(managed_array_schema(8, true)), (json!(8), json!(8)));
+        assert_eq!(
+            bounds(managed_array_schema(8, false)),
+            (json!(1), json!(10))
+        );
+        // One line stays exact: a split answer would fail it outright.
+        assert_eq!(bounds(managed_array_schema(1, false)), (json!(1), json!(1)));
+        assert_eq!(
+            managed_array_schema(2, false)["items"],
+            json!({"type": "string"})
+        );
+        let catalogue = |id| {
+            crate::runtime::prompt_profile(id)
+                .unwrap()
+                .output_constraint
+        };
+        assert_eq!(
+            catalogue("index-translate-2b"),
+            crate::runtime::OutputConstraint::Array
+        );
+        assert_eq!(
+            catalogue("index-translate-9b"),
+            crate::runtime::OutputConstraint::ExactArray
+        );
+    }
 
     fn fake_http(
         responses: Vec<(&'static str, &'static str, Value)>,
@@ -1766,6 +1723,7 @@ mod tests {
         let error = || json!({"error":"invalid fixture-key"});
         fake_http(
             vec![
+                ("/v1/models", "200 OK", json!({"data":[{"id":"alpha"}]})),
                 ("/v1/chat/completions", "401 Unauthorized", error()),
                 ("/v1/chat/completions", "403 Forbidden", error()),
             ],
@@ -1824,7 +1782,7 @@ mod tests {
     #[test]
     fn openai_probe_prefers_the_level_aware_reasoning_off_setting() {
         assert_eq!(
-            think_knob_candidates("openai")[0],
+            think_knob_candidates("openai", true)[0],
             json!({"reasoning_effort": "none"})
         );
     }
@@ -1844,13 +1802,447 @@ mod tests {
                     ..Default::default()
                 };
                 let mut messages = Vec::new();
-                verify_knobs(&mut profile, "fixture-key", 2, false, &mut |message| {
-                    messages.push(message.to_owned());
-                });
+                verify_knobs(
+                    &mut profile,
+                    "fixture-key",
+                    2,
+                    false,
+                    true,
+                    &mut |message| {
+                        messages.push(message.to_owned());
+                    },
+                );
                 assert_eq!(messages.len(), 1);
                 assert!(messages[0].contains("rejected the API key"));
                 assert!(!messages[0].contains("fixture-key"));
                 assert!(profile.verified.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn model_listing_reports_authentication_and_unsupported_routes() {
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            fake_http(
+                vec![
+                    (
+                        "/v1/models",
+                        status,
+                        json!({"error": {"message": "Invalid API key"}}),
+                    ),
+                    ("/api/tags", "404 Not Found", json!({})),
+                ],
+                |target| {
+                    let error = list_models(&format!("http://{target}"), "").unwrap_err();
+                    assert_eq!(error, ModelListError::Authentication);
+                    assert_eq!(error.to_string(), "The endpoint rejected the API key.");
+                },
+            );
+        }
+        fake_http(
+            vec![
+                ("/v1/models", "405 Method Not Allowed", json!({})),
+                ("/api/tags", "404 Not Found", json!({})),
+            ],
+            |target| {
+                assert_eq!(
+                    list_models(&format!("http://{target}"), "")
+                        .unwrap_err()
+                        .to_string(),
+                    "This endpoint doesn't list models."
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn stale_or_missing_model_refreshes_discovery_and_preserves_retained_verdicts() {
+        let run = |missing| {
+            let root = std::env::temp_dir()
+                .join(format!("rpgmrt-discovery-{}-{missing}", std::process::id()));
+            let path = root.join("providers.json");
+            fake_http(
+                vec![
+                    ("/api/version", "404 Not Found", json!({})),
+                    ("/props", "200 OK", json!({"n_ctx": 16384})),
+                    (
+                        "/v1/models",
+                        "200 OK",
+                        json!({"data": [
+                            {"id": "current", "name": "Current model", "context_window": 32768},
+                            {"id": "id-only"}
+                        ]}),
+                    ),
+                    (
+                        "/slots",
+                        "200 OK",
+                        json!([{"id":0,"is_processing":false}, {"id":1,"is_processing":false}]),
+                    ),
+                ],
+                |target| {
+                    let base = format!("http://{target}");
+                    let discovered_at = now_epoch() - if missing { 120.0 } else { 7200.0 };
+                    let cached = Profile {
+                        base: base.clone(),
+                        model: "current".into(),
+                        models_listed_at: discovered_at,
+                        model_names: if missing {
+                            vec!["old".into()]
+                        } else {
+                            vec!["old".into(), "current".into()]
+                        },
+                        discovered_at,
+                        probed_ok: true,
+                        thinking: Some(false),
+                        verified: Map::from_iter([("reason_probe".into(), json!(VERDICT_VERSION))]),
+                        model_caps: Map::from_iter([
+                            ("current".into(), json!({"streaming":true})),
+                            ("old".into(), json!({"streaming":false})),
+                        ]),
+                        ..Profile::default()
+                    };
+                    store_profile_at(&path, &cached).unwrap();
+                    store_profile_at(
+                        &path,
+                        &Profile {
+                            model: "old".into(),
+                            ..cached.clone()
+                        },
+                    )
+                    .unwrap();
+                    let mut cfg = crate::config::defaults();
+                    cfg.connection.api_url = Some(base.clone());
+                    cfg.connection.model = Some("current".into());
+
+                    let profile =
+                        endpoint::profile_for_key(&cfg, "", true, false, &path, &mut |_| {});
+                    assert_eq!(profile.model_names, ["current", "id-only"]);
+                    assert_eq!(profile.models()[0].name.as_deref(), Some("Current model"));
+                    assert_eq!(profile.models()[1].name, None);
+                    assert_eq!(profile.ctx_per_slot(), Some(32768));
+                    assert_eq!(profile.total_slots, Some(2));
+                    assert_eq!(profile.thinking, Some(false));
+                    assert!(profile.measured_reasoning());
+                    assert_eq!(profile.model_caps["current"]["streaming"], true);
+                    assert!(!profile.model_caps.contains_key("old"));
+
+                    let store = load_store_at(&path).unwrap();
+                    assert_eq!(models_in(&store, &base), ["current", "id-only"]);
+                    assert!(profile_in(&store, &base, "old").is_none());
+                    store_profile_at(
+                        &path,
+                        &Profile {
+                            model: "old".into(),
+                            ..cached
+                        },
+                    )
+                    .unwrap();
+                    assert!(profile_in(&load_store_at(&path).unwrap(), &base, "old").is_none());
+                    let again =
+                        endpoint::profile_for_key(&cfg, "", true, false, &path, &mut |_| {});
+                    assert_eq!(again.thinking, Some(false));
+                    assert_eq!(again.ctx_per_slot(), Some(32768));
+                },
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        };
+        run(false);
+        run(true);
+    }
+
+    #[test]
+    fn manual_tests_can_translate_with_an_explicit_model_when_listing_is_unavailable() {
+        fake_http(
+            vec![
+                ("/api/version", "404 Not Found", json!({})),
+                ("/props", "404 Not Found", json!({})),
+                ("/v1/models", "405 Method Not Allowed", json!({})),
+                ("/server_info", "404 Not Found", json!({})),
+                (
+                    "/v1/chat/completions",
+                    "200 OK",
+                    completion(8, "Direct", None, "stop"),
+                ),
+                (
+                    "/v1/chat/completions",
+                    "200 OK",
+                    completion(8, r#"{"a":"ok"}"#, None, "stop"),
+                ),
+            ],
+            |target| {
+                let home = crate::runtime::tests::TestHome::new();
+                let path = home.path().join("providers.json");
+                let mut cfg = crate::config::defaults();
+                cfg.connection.api_url = Some(format!("http://{target}"));
+                cfg.connection.model = Some("explicit".into());
+
+                let profile = endpoint::probe_configured_at(&cfg, &path, &mut |_| {}).unwrap();
+                assert!(profile.measured_reasoning());
+                assert_eq!(profile.json_mode.as_deref(), Some("json_schema"));
+                assert_eq!(profile.model, "explicit");
+                for _ in 0..2 {
+                    let cached =
+                        endpoint::profile_for_key(&cfg, "", true, false, &path, &mut |_| {});
+                    assert_eq!(cached.discovered_at, profile.discovered_at);
+                }
+            },
+        );
+
+        for (status, body) in [
+            ("500 Internal Server Error", json!({})),
+            ("200 OK", json!({"unexpected": true})),
+        ] {
+            fake_http(
+                vec![
+                    ("/v1/models", status, body),
+                    ("/api/tags", "404 Not Found", json!({})),
+                    (
+                        "/v1/chat/completions",
+                        "200 OK",
+                        completion(8, "OK", None, "stop"),
+                    ),
+                ],
+                |target| {
+                    assert_eq!(
+                        test_connection(&format!("http://{target}"), "explicit", "").unwrap(),
+                        "explicit"
+                    )
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_recent_list_and_the_shipped_default_do_not_trigger_missing_model_probes() {
+        let home = crate::runtime::tests::TestHome::new();
+        let path = home.path().join("providers.json");
+        fake_http(vec![("/only-expected", "200 OK", json!({}))], |target| {
+            let mut cfg = crate::config::defaults();
+            let recent = now_epoch();
+            for (want, discovered_at, expected) in [
+                ("custom", recent, "custom"),
+                (DEFAULT_MODEL, recent - 120.0, "other"),
+            ] {
+                let base = format!("http://{target}/{want}");
+                cfg.connection.api_url = Some(base.clone());
+                let profile = Profile {
+                    base,
+                    model_names: vec!["other".into()],
+                    models_listed_at: discovered_at,
+                    discovered_at,
+                    probed_ok: true,
+                    ..Profile::default()
+                };
+                store_discovery_at(&path, &profile, true).unwrap();
+                cfg.connection.model = Some(want.into());
+                let cached = endpoint::profile_for_key(&cfg, "", false, false, &path, &mut |_| {});
+                assert_eq!(cached.model, expected);
+                assert_eq!(cached.discovered_at, discovered_at);
+            }
+            request(
+                "GET",
+                &format!("http://{target}/only-expected"),
+                &[],
+                None,
+                2,
+            )
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_late_full_probe_keeps_its_fields_and_the_newer_listing() {
+        let home = crate::runtime::tests::TestHome::new();
+        let path = home.path().join("providers.json");
+        let base = "http://example.invalid";
+        let listing = Profile {
+            base: base.into(),
+            model_names: vec!["new".into()],
+            models_listed_at: 30.0,
+            auth: "bearer".into(),
+            ..Profile::default()
+        };
+        let probe = Profile {
+            base: base.into(),
+            model_names: vec!["old".into()],
+            loaded_names: vec!["old".into()],
+            models_listed_at: 20.0,
+            discovered_at: 40.0,
+            auth: "x-api-key".into(),
+            dialect: "llama_cpp".into(),
+            n_ctx: Some(8192),
+            total_slots: Some(2),
+            busy_slots: Some(1),
+            probed_ok: true,
+            ..Profile::default()
+        };
+
+        store_discovery_at(&path, &listing, false).unwrap();
+        store_discovery_at(&path, &probe, true).unwrap();
+        let stored = profile_in(&load_store_at(&path).unwrap(), base, "").unwrap();
+        assert_eq!(stored.model_names, ["new"]);
+        assert_eq!(stored.models_listed_at, 30.0);
+        assert_eq!(stored.auth, "bearer");
+        assert!(stored.loaded_names.is_empty());
+        assert!(stored.probed_ok);
+        assert_eq!(stored.dialect, "llama_cpp");
+        assert_eq!(stored.n_ctx, Some(8192));
+        assert_eq!(stored.total_slots, Some(2));
+        assert_eq!(stored.busy_slots, Some(1));
+        assert_eq!(stored.discovered_at, 40.0);
+    }
+
+    #[test]
+    fn root_schema_retries_transient_failures_without_reasoning_probes_for_hy_mt2() {
+        let model = "hunyuan-hy-mt2-1-8b";
+        let cfg = crate::config::defaults();
+        fake_http(
+            vec![
+                ("/v1/chat/completions", "429 Too Many Requests", json!({})),
+                ("/v1/chat/completions", "503 Service Unavailable", json!({})),
+                (
+                    "/v1/chat/completions",
+                    "200 OK",
+                    completion(8, r#"["OK"]"#, None, "stop"),
+                ),
+                ("/v1/chat/completions", "400 Bad Request", json!({})),
+                ("/v1/chat/completions", "400 Bad Request", json!({})),
+                (
+                    "/v1/chat/completions",
+                    "200 OK",
+                    completion(8, r#"{"a":"ok"}"#, None, "stop"),
+                ),
+            ],
+            |target| {
+                let sample = Profile {
+                    base: format!("http://{target}"),
+                    model: model.into(),
+                    // Recover a legacy verdict which may have come from a timeout.
+                    verified: Map::from_iter([("root_schema".into(), json!(false))]),
+                    ..Profile::default()
+                };
+                let mut profile = sample.clone();
+                for _ in 0..2 {
+                    endpoint::verify_profile(&mut profile, "", &cfg, &mut |_| {});
+                    assert_eq!(profile.verified, sample.verified);
+                    assert!(profile.json_mode.is_none());
+                }
+                for _ in 0..2 {
+                    endpoint::verify_profile(&mut profile, "", &cfg, &mut |_| {});
+                }
+                assert_eq!(profile.json_mode.as_deref(), Some("root_schema"));
+                assert!(!profile.measured_reasoning());
+
+                let mut rejected = sample;
+                for _ in 0..2 {
+                    endpoint::verify_profile(&mut rejected, "", &cfg, &mut |_| {});
+                }
+                assert_eq!(rejected.json_mode.as_deref(), Some("json_object"));
+                assert_eq!(rejected.verified["root_schema_checked"], false);
+                assert_eq!(rejected.verified["response_format:json_schema"], false);
+                assert_eq!(rejected.verified["response_format:json_object"], true);
+                assert!(!rejected.measured_reasoning());
+            },
+        );
+    }
+
+    #[test]
+    fn endpoint_negotiates_and_reloads_capabilities() {
+        use crate::llm::backend::Backend;
+        use crate::llm::StructuredOutput;
+
+        fake_http(
+            vec![
+                ("/api/version", "404 Not Found", json!({})),
+                ("/props", "200 OK", json!({"n_ctx": 16384})),
+                (
+                    "/v1/models",
+                    "200 OK",
+                    json!({"data": [{
+                        "id": "alpha", "capabilities": {
+                            "streaming": true, "chat_template_kwargs": true, "honours_sampling": false
+                        }
+                    }]}),
+                ),
+                (
+                    "/slots",
+                    "200 OK",
+                    json!([{"id":0, "is_processing":false}, {"id":1, "status":"busy"}]),
+                ),
+                (
+                    "/v1/chat/completions",
+                    "200 OK",
+                    completion(8, "Direct", None, "stop"),
+                ),
+                (
+                    "/v1/chat/completions",
+                    "400 Bad Request",
+                    json!({"error": "schema unsupported"}),
+                ),
+                (
+                    "/v1/chat/completions",
+                    "200 OK",
+                    completion(8, r#"{"a":"ok"}"#, None, "stop"),
+                ),
+            ],
+            |target| {
+                let mut profile = probe(&format!("http://{target}"), "", &mut |_| {});
+                profile.model = "alpha".into();
+                verify_knobs(&mut profile, "", 2, false, true, &mut |_| {});
+                let json = profile.to_value();
+                let mut cached = Profile::from_value(&json);
+                let backend = EndpointBackend::default();
+                let mut cfg = crate::config::defaults();
+                cfg.insert("parallel_requests".into(), json!(5));
+                let caps = backend.capabilities(&cached, &cfg);
+                assert_eq!(caps.output, StructuredOutput::JsonObject);
+                assert_eq!(caps.judgment, None);
+                assert!(caps.template_options && caps.batch_of_lines);
+                assert_eq!(cached.total_slots, Some(2));
+                assert_eq!(cached.busy_slots, Some(1));
+                assert_eq!(caps.max_parallel_requests, 5);
+                assert_eq!(caps.context_window, Some(8192));
+                assert_eq!(caps.streaming, Some(true));
+                assert_eq!(caps.sampling, Some(false));
+                assert_eq!(cached.verified["response_format:json_schema"], false);
+                assert_eq!(cached.verified["response_format:json_object"], true);
+
+                let mut body = json!({"response_format": {"type":"json_object"}});
+                assert!(backend.demote_rejected_knobs(&mut cached, &mut body, true));
+                assert_eq!(body, json!({}));
+                assert_eq!(
+                    backend.capabilities(&cached, &cfg).output,
+                    StructuredOutput::Plain
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn slot_probe_requires_llama_slot_objects() {
+        assert_eq!(endpoint::slot_usage(&json!([{}, {}])), None);
+        assert_eq!(
+            endpoint::slot_usage(&json!([{"id":0,"status":"unrelated"}])),
+            None
+        );
+        assert_eq!(
+            endpoint::slot_usage(&json!([
+                {"id":0, "is_processing":false}, {"id":0, "is_processing":true}
+            ])),
+            None
+        );
+        fake_http(
+            vec![
+                ("/api/version", "404 Not Found", json!({})),
+                ("/props", "404 Not Found", json!({})),
+                ("/v1/models", "200 OK", json!({"data":[{"id":"alpha"}]})),
+                ("/server_info", "200 OK", json!({"max_model_len":8192})),
+            ],
+            |target| {
+                let profile = probe(&format!("http://{target}"), "", &mut |_| {});
+                assert_eq!(profile.dialect, "openai");
+                assert_eq!(profile.n_ctx, Some(8192));
+                assert_eq!(profile.total_slots, None);
             },
         );
     }
@@ -1949,6 +2341,25 @@ mod tests {
         assert_eq!(said, "qwen-quality");
         // Nothing configured: the plain pick, with no note about a default.
         assert!(!pick_model(&prof, "").is_empty());
+    }
+
+    #[test]
+    fn saving_a_stale_profile_keeps_the_single_line_cap_rejection() {
+        let dir = crate::platform::tests::TestDir::new();
+        let path = dir.0.join("providers.json");
+        let stale = Profile {
+            base: "http://endpoint".into(),
+            model: "m".into(),
+            ..Profile::default()
+        };
+        let mut rejected = stale.clone();
+        rejected
+            .verified
+            .insert(EXTERNAL_SINGLE_CAP_VERDICT.into(), Value::Bool(false));
+        store_profile_at(&path, &rejected).unwrap();
+        store_profile_at(&path, &stale).unwrap();
+        let saved = profile_in(&load_store_at(&path).unwrap(), &stale.base, &stale.model).unwrap();
+        assert_eq!(saved.verified[EXTERNAL_SINGLE_CAP_VERDICT], false);
     }
 
     #[test]
@@ -2074,6 +2485,7 @@ mod tests {
         // must not be re-asked on every run, or a slow alias never translates a batch.
         let fresh = Profile::from_value(&json!({
             "base": "http://gw", "model": "m", "thinking": null,
+            "verdict_version": VERDICT_VERSION,
             "verified": {"reason_probe": VERDICT_VERSION, "json_object": true},
             "notes": ["could not measure thinking: the probe did not answer within 90 s"],
         }));

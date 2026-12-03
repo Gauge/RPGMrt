@@ -754,6 +754,7 @@ impl App {
             )
         });
         let finished = self.auto_fix_finished_hint(&entry.path);
+        let pair_issue = source.and_then(|source| self.managed_pair_issue(source, target));
         let auto_fix = self.auto_fix_on(entry, translated);
         let help = if let Some(to_copy) = self.switching_to() {
             crate::game_mode::switch_hint(to_copy)
@@ -782,7 +783,14 @@ impl App {
             ui.label(dim(&flow::already_in_language(target)));
             return;
         }
+        // Auto fix, Improve and Translate again stay offered in every state,
+        // so a model that cannot translate this pair is always named.
+        let pair_issue = pair_issue.filter(|_| !translating);
+        if let Some(issue) = &pair_issue {
+            ui.colored_label(WARN, issue);
+        }
         match (self.model_pending(), self.managed_fit_issue()) {
+            _ if pair_issue.is_some() => {}
             _ if state.filled == Filled::Play
                 || finished.is_some()
                 || self.switching_to().is_some() =>
@@ -849,7 +857,7 @@ impl App {
         match action {
             Action::Diagnose => {
                 let entry = self.selected_entry()?;
-                diagnostics::disabled_reason(&entry.engine)
+                diagnostics::disabled_reason(entry.engine)
                     .or_else(|| self.proton_reason(&entry.path))
                     .or_else(|| {
                         self.playing_this()
@@ -1103,7 +1111,7 @@ impl App {
     /// copy, so nothing changes under a player mid-game, and a translated
     /// game keeps its mode when the Settings default changes later.
     fn remember_mode(&mut self, entry: &Entry, target: &str, translated: bool) {
-        if !crate::game_mode::supports_load_time(&entry.engine)
+        if !entry.engine.caps().load_time
             || crate::game_mode::recorded(&self.cfg, &entry.path).is_some()
             || !self.mode_checked.insert(entry.path.clone())
         {
@@ -1120,15 +1128,32 @@ impl App {
     }
 
     pub(super) fn save_game_copy(&mut self, game: &Path, copy: bool) -> bool {
-        // Ticking either toggle unticks the other; unticking the game copy
-        // goes back to load-time.
-        if crate::game_mode::recorded_draw_time(&self.cfg, game)
-            && !self.save_draw_time(game, false)
-        {
-            return false;
-        }
-        match crate::game_mode::record(&self.cfg, game, copy) {
-            Ok(games) => self.set_setting(crate::game_mode::GAMES_KEY, games),
+        self.save_mode(game, crate::game_mode::copy_choice(copy))
+    }
+
+    fn save_draw_time(&mut self, game: &Path, on: bool) -> bool {
+        use crate::game_mode::GameMode;
+        self.save_mode(
+            game,
+            if on {
+                GameMode::ScreenOnly
+            } else {
+                GameMode::LoadTime
+            },
+        )
+    }
+
+    fn save_mode(&mut self, game: &Path, mode: crate::game_mode::GameMode) -> bool {
+        match crate::game_mode::save_mode(game, mode) {
+            Ok((key, settings)) => {
+                self.cfg
+                    .playing
+                    .games
+                    .get_or_insert_default()
+                    .insert(key, settings);
+                self.settings_error = None;
+                true
+            }
             Err(error) => {
                 self.report_problem(
                     self.selected_entry(),
@@ -1139,40 +1164,17 @@ impl App {
         }
     }
 
-    /// Record "Translate on screen only" for a game, on or off.
-    pub(super) fn save_draw_time(&mut self, game: &Path, on: bool) -> bool {
-        let mode = if on { "draw_time" } else { "load_time" };
-        match crate::game_mode::record_mode_named(&self.cfg, game, mode) {
-            Ok(changes) => changes
-                .get(crate::game_mode::DRAW_TIME_KEY)
-                .cloned()
-                .is_none_or(|value| self.set_setting(crate::game_mode::DRAW_TIME_KEY, value)),
-            Err(error) => {
-                self.report_problem(
-                    self.selected_entry(),
-                    &format!("could not record how the game is translated: {error:#}"),
-                );
-                false
-            }
-        }
-    }
-
-    /// Whether the game is translated on screen only: not a game copy, and
-    /// `translation_mode` set by hand, or else the game's own choice.
     pub(super) fn draw_time(&self, entry: &Entry) -> bool {
-        use crate::engine::mvmz::loadtime::TranslationMode;
-        if self.game_copy(entry) {
-            return false;
-        }
-        match TranslationMode::explicit(&self.cfg) {
-            Ok(Some(mode)) => mode == TranslationMode::DrawTime,
-            _ => crate::game_mode::recorded_draw_time(&self.cfg, &entry.path),
-        }
+        self.selected_mode(entry) == crate::game_mode::GameMode::ScreenOnly
     }
 
     /// Why the ⋯ menu's "Translate on screen only" can't change.
     pub(super) fn draw_time_reason(&self, entry: &Entry) -> Option<&'static str> {
         self.game_copy_reason(entry)
+            .or_else(|| {
+                (!entry.engine.caps().screen_only)
+                    .then_some("Screen-only translation is unavailable for this engine.")
+            })
             .or_else(|| self.game_copy(entry).then_some("Not used in a game copy."))
     }
 
@@ -1190,22 +1192,20 @@ impl App {
             return;
         }
         let mut cfg = self.cfg_form();
-        cfg.insert(
-            "translation_mode".into(),
-            if on { "draw_time" } else { "load_time" }.into(),
-        );
+        cfg.playing.translation_mode = Some(if on {
+            crate::game_mode::GameMode::ScreenOnly
+        } else {
+            crate::game_mode::GameMode::LoadTime
+        });
         let target = flow::target_language(&cfg);
         let switched =
             crate::detect::Game::detect(&entry.path.to_string_lossy()).and_then(|game| {
                 let copy = workdir::copy_path_for(&entry.path, &target);
                 let source = flow::game_source_language(&cfg, None, &game.path)?;
-                crate::engine::mvmz::loadtime::install_for_play(
-                    &game,
-                    &copy,
-                    &cfg,
-                    source.as_deref(),
-                    &target,
-                )
+                let runtime = crate::engine::runtime_for(&game).ok_or_else(|| {
+                    anyhow::anyhow!("This engine is always translated in a game copy.")
+                })?;
+                runtime.install_translation_for_play(&game, &copy, &cfg, source.as_deref(), &target)
             });
         if let Err(error) = switched {
             // The toggle goes back.
@@ -1219,7 +1219,7 @@ impl App {
 
     /// Why the ⋯ menu's "Write translations into a game copy" can't change.
     fn game_copy_reason(&self, entry: &Entry) -> Option<&'static str> {
-        if !crate::game_mode::supports_load_time(&entry.engine) {
+        if !entry.engine.caps().load_time {
             return Some("This engine is always translated in a game copy.");
         }
         if crate::engine::mvmz::loadtime::TranslationMode::explicit(&self.cfg)
@@ -1322,7 +1322,10 @@ impl App {
     }
 
     pub(super) fn warn_visible_diagnostics(&self) -> bool {
-        config::get_bool(&self.cfg, DIAGNOSTIC_WARNING_SETTING, true)
+        self.cfg
+            .diagnostics
+            .warn_visible_diagnostics
+            .unwrap_or(true)
     }
 
     /// The spoiler warning comes before every visible run while its setting
@@ -1570,6 +1573,9 @@ impl App {
     /// Whether Auto fix is on for this game: its own remembered choice, or the
     /// default for a game with any translation.
     pub(super) fn auto_fix_on(&self, entry: &Entry, translated: bool) -> bool {
+        if !entry.engine.caps().observer {
+            return false;
+        }
         let key = crate::cache::game_key(&entry.path).unwrap_or_default();
         crate::autofix::enabled_for(
             &self.cfg,
@@ -1582,6 +1588,12 @@ impl App {
     fn auto_fix_toggle(&mut self, ui: &mut egui::Ui, entry: &Entry, translated: bool) {
         let before = self.auto_fix_on(entry, translated);
         let mut on = before;
+        if !entry.engine.caps().observer {
+            available_ui(ui, Some(observe::UNSUPPORTED), |ui| {
+                toggle(ui, &mut on, "Auto fix");
+            });
+            return;
+        }
         let response = toggle(ui, &mut on, "Auto fix");
         let hover = self.auto_fix_hardware_reason().unwrap_or(
             "While you play, translates the untranslated text you see, and the rest of that \
@@ -1594,15 +1606,17 @@ impl App {
         let Ok(key) = crate::cache::game_key(&entry.path) else {
             return;
         };
-        let mut games = self
-            .cfg
-            .get(crate::autofix::GAMES_KEY)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        games.insert(key, on.into());
-        if self.set_setting(crate::autofix::GAMES_KEY, games.into()) {
-            self.auto_fix_changed(&entry.path, on);
+        match config::update_game(&key, |settings| settings.auto_fix = Some(on)) {
+            Ok(settings) => {
+                self.cfg
+                    .playing
+                    .games
+                    .get_or_insert_default()
+                    .insert(key, settings);
+                self.settings_error = None;
+                self.auto_fix_changed(&entry.path, on);
+            }
+            Err(error) => self.settings_error = Some(format!("Could not save Auto fix. {error:#}")),
         }
     }
 
@@ -1682,7 +1696,8 @@ impl App {
                 ui,
                 source
                     .is_none()
-                    .then_some("Choose a source language first."),
+                    .then_some("Choose a source language first.")
+                    .or_else(|| (!entry.engine.caps().observer).then_some(observe::UNSUPPORTED)),
                 egui::Button::new("View coverage report"),
             )
             .clicked()
@@ -2092,7 +2107,7 @@ impl App {
             JobKind::Rebuild => "The working copy could not be rebuilt.",
             JobKind::Scan => "The game could not be scanned.",
             JobKind::ClearCache => "The translations could not be cleared.",
-            JobKind::Probe | JobKind::Models => "The endpoint could not be reached.",
+            JobKind::Probe => "The endpoint could not be reached.",
             JobKind::Download => "The model could not be downloaded.",
             JobKind::AddModel => "The model file could not be added.",
             JobKind::Switch => "The working copy could not be switched.",
@@ -2470,12 +2485,12 @@ mod diagnostic_tests {
             "Creates a report of crashes or missed text"
         );
         assert_eq!(
-            diagnostics::disabled_reason("VX"),
+            diagnostics::disabled_reason(crate::engine::EngineKind::Vx),
             Some("Diagnostics support RPG Maker MV and MZ games.")
         );
         #[cfg(target_os = "windows")]
         assert_eq!(
-            diagnostics::disabled_reason("MV"),
+            diagnostics::disabled_reason(crate::engine::EngineKind::Mv),
             crate::platform::diagnostic::disabled_reason()
         );
     }

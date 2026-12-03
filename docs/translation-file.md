@@ -407,7 +407,7 @@ template, a plugin parameter or a line of its text file with the value it
 expects. Load-time mode keeps labels original in memory, but the rest is
 translated as it loads. In **draw-time mode** (`translation_mode =
 "draw_time"`, or `--mode draw_time` on `translate`, `inject` and `launch`,
-remembered per game in `draw_time_games`) the game's memory keeps every
+remembered as `"mode": "draw_time"` under `games`) the game's memory keeps every
 original value, and every translation is applied where text reaches the
 screen. It's a general compatibility mode with no game- or plugin-specific
 rules.

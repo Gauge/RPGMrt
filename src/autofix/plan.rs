@@ -4,14 +4,13 @@
 //! A batch, and `rpgmrt autofix-explain`, take each line through the same
 //! stages: which source it is ([`Kind`]), whether the cache already answers
 //! it by the pipeline's own checks ([`State`]), and which live rows put an
-//! answer on screen ([`rows_for`]). A line that cannot be asked at all is
+//! answer on screen ([`super::publish::rows_for`]). A line that cannot be asked at all is
 //! [`Kind::Skip`] with a reason, and is neither fixed nor couldn't.
 
+use super::{Item, Skipped};
 use crate::cache::TranslationCache;
-use crate::engine::mvmz::textfit;
 use crate::observe;
 use crate::pipeline::{self, editor_outcomes::Outcome, scan_memo::Scan};
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Why a line is not asked.
@@ -91,6 +90,14 @@ pub(crate) struct Planner<'a> {
     lookahead: HashSet<&'a str>,
 }
 
+pub(crate) struct Selected<'a> {
+    pub planned: Vec<(&'a Item, Kind, String)>,
+    pub ask: HashSet<String>,
+    pub retried: usize,
+    pub skipped: Skipped,
+    pub not_needed: Vec<String>,
+}
+
 impl<'a> Planner<'a> {
     pub(crate) fn new(
         scan: &'a Scan,
@@ -110,10 +117,55 @@ impl<'a> Planner<'a> {
         }
     }
 
+    pub(crate) fn select<'b>(
+        &self,
+        items: &'b [Item],
+        cache: &TranslationCache,
+        locations: &HashMap<&str, (bool, bool)>,
+        failures: &BTreeMap<String, Outcome>,
+    ) -> Selected<'b> {
+        let mut skipped = Skipped::new();
+        let mut not_needed = Vec::new();
+        let mut planned = Vec::new();
+        let mut ask = HashSet::new();
+        let mut retried = HashSet::new();
+        for item in items {
+            let kind = self.kind_of(item);
+            if let Kind::Skip(skip) = kind {
+                *skipped.entry(skip.code().into()).or_default() += 1;
+                not_needed.push(item.text.clone());
+                continue;
+            }
+            let line = kind
+                .source()
+                .expect("a planned line has a source")
+                .to_owned();
+            match self.state(&kind, cache, locations, failures) {
+                State::Answered => {}
+                State::Retry => {
+                    retried.insert(line.clone());
+                    ask.insert(line.clone());
+                }
+                State::Fresh => {
+                    ask.insert(line.clone());
+                }
+            }
+            planned.push((item, kind, line));
+        }
+        Selected {
+            planned,
+            ask,
+            retried: retried.len(),
+            skipped,
+            not_needed,
+        }
+    }
+
     /// Which source a queued line is. The screen monitor may already have
     /// resolved a drawn text to its extracted line.
     pub(crate) fn kind_of(&self, item: &super::Item) -> Kind {
         match item.source.as_deref() {
+            Some(source) if crate::codes::text_key_only(source) => Kind::Skip(Skip::NotDisplayText),
             Some(source) if source == item.text => Kind::Extracted(item.text.clone()),
             Some(source) if self.scan.ex.seen.contains(source) => Kind::Resolved {
                 source: source.to_owned(),
@@ -125,6 +177,9 @@ impl<'a> Planner<'a> {
 
     /// Which source a text is.
     pub(crate) fn kind(&self, text: &str) -> Kind {
+        if crate::codes::text_key_only(text) {
+            return Kind::Skip(Skip::NotDisplayText);
+        }
         if self.scan.ex.seen.contains(text) {
             return Kind::Extracted(text.to_owned());
         }
@@ -159,16 +214,12 @@ impl<'a> Planner<'a> {
         let Some(source) = kind.source() else {
             return false;
         };
-        let entry = cache.get_with_meta(source);
-        let (usable, reviewed) =
-            if matches!(kind, Kind::Runtime(_)) || self.scan.ex.backstop_names.contains(source) {
-                textfit::assess_runtime(entry, source)
-            } else {
-                locations
-                    .get(source)
-                    .copied()
-                    .unwrap_or_else(|| pipeline::assess(entry, source))
-            };
+        let (usable, reviewed) = pipeline::plan::assess_source(
+            cache,
+            locations,
+            source,
+            matches!(kind, Kind::Runtime(_)) || self.scan.ex.backstop_names.contains(source),
+        );
         usable || reviewed
     }
 
@@ -206,27 +257,4 @@ pub(crate) fn locations<'a>(
         .map(crate::characters::kept_names)
         .unwrap_or_default();
     pipeline::assess_locations(cache, &scan.ex, &terms)
-}
-
-/// The live rows that show `answer` for a line on screen, or none when no
-/// row can.
-pub(crate) fn rows_for(kind: &Kind, answer: &str) -> Vec<Value> {
-    match kind {
-        Kind::Extracted(source) => textfit::live_rows(source, answer).collect(),
-        Kind::Resolved { source, drawn } => {
-            let mut rows: Vec<Value> = textfit::live_rows(source, answer).collect();
-            // A line whose codes only colour it draws as its plain text,
-            // which a draw-time row keys on.
-            if super::resolve::formatting_only(source) {
-                let shown = super::resolve::shown(drawn);
-                let answer = super::resolve::shown(answer);
-                if shown != answer {
-                    rows.extend(textfit::live_rows(&shown, &answer));
-                }
-            }
-            rows
-        }
-        Kind::Runtime(source) => textfit::runtime_rows(source, answer),
-        Kind::Skip(_) => Vec::new(),
-    }
 }

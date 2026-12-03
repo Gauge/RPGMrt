@@ -11,10 +11,11 @@
 use super::issues::{self, Issue};
 use super::report::{self, Inputs};
 use super::{explain, Finished, GameRun, Mode};
+use crate::config::Settings;
 use crate::{config, detect::Game};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -25,7 +26,7 @@ pub(crate) struct Meta {
     pub run: String,
     pub game: PathBuf,
     pub title: String,
-    pub engine: String,
+    pub engine: crate::engine::EngineKind,
     pub mode: Mode,
     pub seed: u32,
     pub minutes: u64,
@@ -171,7 +172,7 @@ pub(crate) fn write(
     saved: &Saved,
     game: &Game,
     plugin_root: Option<&Path>,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
 ) -> Result<Finished> {
     let mut collected = report::collect(&Inputs {
         game,
@@ -258,7 +259,7 @@ pub(crate) struct Sightings {
     pub drawn: std::collections::BTreeSet<String>,
 }
 
-pub(crate) fn sightings(dir: &Path, cfg: &Map<String, Value>) -> Result<Sightings> {
+pub(crate) fn sightings(dir: &Path, cfg: &Settings) -> Result<Sightings> {
     let (meta, _) = load_meta(dir)?;
     let game = Game::detect(&meta.game.to_string_lossy())?;
     let saved = load_saved(dir)?;
@@ -294,7 +295,7 @@ pub(crate) fn sightings(dir: &Path, cfg: &Map<String, Value>) -> Result<Sighting
 }
 
 pub(crate) fn runs_dir() -> PathBuf {
-    config::app_dir().join("diagnostics")
+    crate::game_store::diagnostics_dir(&config::app_dir())
 }
 
 /// A run named by its id or by its folder.
@@ -354,7 +355,7 @@ pub(crate) fn load_saved(dir: &Path) -> Result<Saved> {
 }
 
 /// Rebuild a run's report and issue log from what it recorded.
-pub(crate) fn rebuild_cli(run: &str, cfg: &Map<String, Value>) -> Result<()> {
+pub(crate) fn rebuild_cli(run: &str, cfg: &Settings) -> Result<()> {
     let batch = Path::new(run);
     let batch = if batch.join("games.json").is_file() {
         Some(batch.to_path_buf())
@@ -369,7 +370,7 @@ pub(crate) fn rebuild_cli(run: &str, cfg: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn rebuild_run(run: &str, cfg: &Map<String, Value>) -> Result<Finished> {
+pub(crate) fn rebuild_run(run: &str, cfg: &Settings) -> Result<Finished> {
     let dir = find_run(run)?;
     let (meta, _) = load_meta(&dir)?;
     let game = Game::detect(&meta.game.to_string_lossy())?;
@@ -397,7 +398,7 @@ pub(crate) fn reproduces<'a>(issue: &Issue, issues: &'a [Issue]) -> Option<&'a I
 }
 
 /// Replay one issue's map with today's explorer and check it comes back.
-pub(crate) fn repro_cli(id: &str, cfg: &Map<String, Value>, minutes: Option<u64>) -> Result<()> {
+pub(crate) fn repro_cli(id: &str, cfg: &Settings, minutes: Option<u64>) -> Result<()> {
     let (dir, issue) = find_issue(id)?;
     let (meta, _) = load_meta(&dir)?;
     let game = Game::detect(&meta.game.to_string_lossy())?;

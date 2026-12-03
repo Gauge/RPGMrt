@@ -1,4 +1,5 @@
 use super::platform;
+use crate::config::Settings;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +152,8 @@ pub struct Hardware {
     pub gpus: Vec<Gpu>,
     pub warnings: Vec<String>,
     pub(crate) gpu_preference: Option<String>,
+    /// The Settings choice of the GPU games render on ("auto" or an ID).
+    pub(crate) game_gpu_preference: Option<String>,
 }
 
 impl Hardware {
@@ -158,9 +161,42 @@ impl Hardware {
         platform::detect_hardware()
     }
 
-    pub fn with_preference(mut self, cfg: &serde_json::Map<String, serde_json::Value>) -> Self {
+    pub fn with_preference(mut self, cfg: &Settings) -> Self {
         self.gpu_preference = Some(translation_preference(cfg).to_owned());
+        self.game_gpu_preference =
+            Some(cfg.playing.game_gpu.as_deref().unwrap_or("auto").to_owned());
         self
+    }
+
+    /// The GPU a game renders on, when it is known: the chosen game GPU, or
+    /// on Linux the GPU driving the display (where a game renders unless
+    /// told otherwise). `None` when it can't be told.
+    pub(crate) fn game_gpu(&self) -> Option<usize> {
+        #[cfg(target_os = "linux")]
+        let display = {
+            const PRIME: [&str; 4] = [
+                "DRI_PRIME",
+                "MESA_VK_DEVICE_SELECT",
+                "__NV_PRIME_RENDER_OFFLOAD",
+                "VK_LOADER_DEVICE_SELECT",
+            ];
+            // An inherited render preference sends the game elsewhere.
+            let redirected = PRIME
+                .iter()
+                .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+            (!redirected)
+                .then(|| platform::display_gpu_pci_ids(std::path::Path::new("/sys/class/drm")))
+                .flatten()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let display = None;
+        game_gpu_index(&self.gpus, self.game_gpu_preference.as_deref(), display)
+    }
+
+    /// The graphics memory the translation server leaves free on `device`'s
+    /// GPU: the game's share when the game may render there, else headroom.
+    pub(crate) fn vram_reserve(&self, device: &Device) -> u64 {
+        vram_reserve(self.game_gpu(), device.gpu_index)
     }
 
     pub fn missing_preference(&self) -> Option<&str> {
@@ -189,6 +225,7 @@ impl Hardware {
         let (cpu, ram, gpu) = match kind {
             "cpu" => ("Pentium Silver", 8, None),
             "laptop" => ("Ryzen 9 5900HS", 22, Some(("RTX 3070 Mobile", 8))),
+            "midrange" => ("Ryzen 5 5600H", 16, Some(("RTX 3060 Mobile", 6))),
             _ => ("Ryzen 9 9950X", 91, Some(("RTX 5080", 16))),
         };
         Self {
@@ -196,6 +233,7 @@ impl Hardware {
             cpu_cores: Some(match kind {
                 "cpu" => 4,
                 "laptop" => 8,
+                "midrange" => 6,
                 _ => 16,
             }),
             ram_bytes: Some(ram << 30),
@@ -350,19 +388,47 @@ fn memory(bytes: Option<u64>) -> String {
     )
 }
 
-pub(crate) fn translation_preference(cfg: &serde_json::Map<String, serde_json::Value>) -> &str {
-    crate::config::get_str(
-        cfg,
-        "translation_gpu",
-        if crate::config::get_bool(cfg, "cpu_only", false) {
+/// The GPU a game renders on: the chosen one, else the one driving the
+/// display, matched by its PCI vendor and device when only one GPU has them.
+pub(crate) fn game_gpu_index(
+    gpus: &[Gpu],
+    choice: Option<&str>,
+    display: Option<(u32, u32)>,
+) -> Option<usize> {
+    if let Some(id) = choice.filter(|id| *id != "auto") {
+        return gpus.iter().position(|gpu| gpu.matches_identity(id));
+    }
+    let display = display?;
+    let mut matching = gpus
+        .iter()
+        .enumerate()
+        .filter(|(_, gpu)| gpu.pci_ids == Some(display));
+    let (index, _) = matching.next()?;
+    matching.next().is_none().then_some(index)
+}
+
+/// Only a game known to render on another GPU frees the game's share.
+fn vram_reserve(game: Option<usize>, translator: Option<usize>) -> u64 {
+    match (game, translator) {
+        (Some(game), Some(translator)) if game != translator => {
+            crate::harness::SEPARATE_VRAM_RESERVE
+        }
+        _ => crate::harness::SHARED_VRAM_RESERVE,
+    }
+}
+
+pub(crate) fn translation_preference(cfg: &Settings) -> &str {
+    cfg.playing
+        .translation_gpu
+        .as_deref()
+        .unwrap_or(if cfg.playing.cpu_only.unwrap_or(false) {
             "cpu"
         } else {
             "auto"
-        },
-    )
+        })
 }
 
-pub fn cpu_only(cfg: &serde_json::Map<String, serde_json::Value>) -> bool {
+pub fn cpu_only(cfg: &Settings) -> bool {
     translation_preference(cfg) == "cpu"
 }
 
@@ -376,4 +442,57 @@ pub(crate) fn uuid_hex(bytes: [u8; 16]) -> String {
 
 pub(crate) fn pci_bus(domain: u32, bus: u32, device: u32, function: u32) -> String {
     format!("{domain:04x}:{bus:02x}:{device:02x}.{function:x}")
+}
+
+#[cfg(test)]
+mod game_gpu_tests {
+    use super::*;
+    use crate::harness::{SEPARATE_VRAM_RESERVE, SHARED_VRAM_RESERVE};
+
+    fn gpu(kind: DeviceKind, pci_ids: (u32, u32), bus: &str) -> Gpu {
+        Gpu {
+            vendor: String::new(),
+            name: String::new(),
+            vram_bytes: None,
+            kind,
+            shared_vram_bytes: None,
+            pci_bus: Some(bus.into()),
+            vulkan_uuid: None,
+            pci_ids: Some(pci_ids),
+            cuda_uuid: None,
+            vulkan_index: None,
+        }
+    }
+
+    #[test]
+    fn the_game_gpu_decides_the_vram_reserve_on_the_translation_gpu() {
+        // A laptop: the display runs on the iGPU, translation on the dGPU.
+        let gpus = [
+            gpu(DeviceKind::Discrete, (0x10de, 0x24dd), "0000:01:00.0"),
+            gpu(DeviceKind::Integrated, (0x1002, 0x1638), "0000:05:00.0"),
+        ];
+        let igpu = Some((0x1002, 0x1638));
+        let game = game_gpu_index(&gpus, Some("auto"), igpu);
+        assert_eq!(game, Some(1));
+        assert_eq!(vram_reserve(game, Some(0)), SEPARATE_VRAM_RESERVE);
+        // The game renders on the translation GPU: the reserve stays.
+        let game = game_gpu_index(&gpus, Some("auto"), Some((0x10de, 0x24dd)));
+        assert_eq!(vram_reserve(game, Some(0)), SHARED_VRAM_RESERVE);
+        // A chosen game GPU wins over the display.
+        let game = game_gpu_index(&gpus, Some("0000:01:00.0"), igpu);
+        assert_eq!(vram_reserve(game, Some(0)), SHARED_VRAM_RESERVE);
+        let game = game_gpu_index(&gpus, Some("0000:05:00.0"), None);
+        assert_eq!(vram_reserve(game, Some(0)), SEPARATE_VRAM_RESERVE);
+        // Unknown: no display reading, or two identical cards.
+        assert_eq!(game_gpu_index(&gpus, None, None), None);
+        assert_eq!(vram_reserve(None, Some(0)), SHARED_VRAM_RESERVE);
+        let twins = [
+            gpu(DeviceKind::Discrete, (0x10de, 0x2684), "0000:01:00.0"),
+            gpu(DeviceKind::Discrete, (0x10de, 0x2684), "0000:02:00.0"),
+        ];
+        assert_eq!(game_gpu_index(&twins, None, Some((0x10de, 0x2684))), None);
+        // A second discrete card for the game frees the translation card.
+        let game = game_gpu_index(&twins, Some("0000:02:00.0"), None);
+        assert_eq!(vram_reserve(game, Some(0)), SEPARATE_VRAM_RESERVE);
+    }
 }

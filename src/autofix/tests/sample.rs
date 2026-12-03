@@ -13,7 +13,7 @@
 //! a session `rpgmrt autofix-explain` can replay before Auto fix runs.
 
 use super::super::*;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::fs;
 
 fn env_or(key: &str, default: &str) -> String {
@@ -79,7 +79,7 @@ fn sample_end_to_end() {
     let capture = crate::observe::Capture::start(&game, &copy).unwrap();
     let dir = crate::observe::feed_dir(&game);
     let mut watch = crate::observe::start_session(
-        &copy.join(crate::observe::FEED_FILE),
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
         &dir,
         "Japanese",
         "English",
@@ -137,7 +137,7 @@ fn sample_end_to_end() {
         let Some(session) = session.as_mut() else {
             continue;
         };
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
         if !session.queue.ready(Instant::now()) {
             continue;
         }

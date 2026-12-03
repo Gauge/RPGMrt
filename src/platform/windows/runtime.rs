@@ -87,6 +87,13 @@ pub(crate) struct ServerJob {
     _handle: OwnedHandle,
 }
 
+pub(crate) type SidecarJob = super::game_job::GameJob;
+
+pub(crate) fn spawn_sidecar(command: &mut Command) -> Result<(Child, SidecarJob)> {
+    let (child, job) = super::game_job::spawn_in_job(command, true, "the CTranslate2 sidecar")?;
+    Ok((child, job.expect("a kill-on-close job is mandatory")))
+}
+
 pub(crate) fn spawn_server(
     command: &mut Command,
     _library_dir: &Path,

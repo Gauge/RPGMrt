@@ -27,8 +27,13 @@ stop_server() {
         timeout -k 2s 10s wineserver -w 9>&-
 }
 trap 'stop_server || printf "Windows gate: could not stop the test wineserver\n" >&2' EXIT
+# A timeout or Ctrl-C must still stop this prefix's wineserver: turn the
+# signal into an exit so the EXIT trap runs.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
-cargo clippy --target "$target" --all-targets -- -D warnings 9>&-
+cargo clippy --target "$target" --all-targets --features full-tests -- -D warnings 9>&-
 
 if [[ ! -f "$WINEPREFIX/system.reg" ]]; then
     status=0
@@ -83,4 +88,15 @@ printf 'Windows gate: nsiproxy is running in %s\n' "$WINEPREFIX"
 # A smaller harness pool keeps the short loopback discovery deadlines
 # reliable while Wine starts and schedules the test threads.
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
-CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine cargo test --target "$target" "$@" 9>&-
+
+# Wine cannot replace a destination while a reader holds it open.
+# Native Windows CI still checks Rust's FileRenameInfoEx fallback.
+separator=(--)
+for arg in "$@"; do
+    if [[ "$arg" == -- ]]; then
+        separator=()
+        break
+    fi
+done
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine cargo test --target "$target" --features full-tests \
+    "$@" "${separator[@]}" --skip game_store::tests::atomic_snapshots_can_replace_a_file_held_open_for_reading 9>&-

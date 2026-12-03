@@ -51,7 +51,7 @@ impl GameJob {
     fn create(kill_on_close: bool) -> Result<Self> {
         // A null name and attributes give a private, non-inheritable job.
         let handle = owned(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })
-            .context("creating the game's Windows job")?;
+            .context("creating the Windows job")?;
         // No breakaway flag is set, so children stay in the job.
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         if kill_on_close {
@@ -67,7 +67,7 @@ impl GameJob {
             )
         } == 0
         {
-            return Err(io::Error::last_os_error()).context("setting the game job's limits");
+            return Err(io::Error::last_os_error()).context("setting the Windows job limits");
         }
         Ok(Self { handle })
     }
@@ -130,7 +130,7 @@ fn resume(child: &Child) -> io::Result<()> {
     }
     if resumed == 0 {
         return Err(io::Error::other(
-            "the suspended game had no thread to resume",
+            "the suspended process had no thread to resume",
         ));
     }
     Ok(())
@@ -151,8 +151,16 @@ fn stop_child(child: &mut Child) -> Result<()> {
 /// game to a job (a parent job that forbids nesting), the game still starts
 /// and RPGMrt watches only its first process, as before.
 pub(crate) fn spawn(command: &mut Command, check: bool) -> Result<(Child, Option<GameJob>)> {
-    let job = GameJob::create(check)?;
-    let flags = if check {
+    spawn_in_job(command, check, "the game")
+}
+
+pub(super) fn spawn_in_job(
+    command: &mut Command,
+    kill_on_close: bool,
+    name: &str,
+) -> Result<(Child, Option<GameJob>)> {
+    let job = GameJob::create(kill_on_close)?;
+    let flags = if kill_on_close {
         CREATE_NO_WINDOW
     } else {
         CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
@@ -165,9 +173,11 @@ pub(crate) fn spawn(command: &mut Command, check: bool) -> Result<(Child, Option
         Some(job)
     } else {
         let error = io::Error::last_os_error();
-        if check {
-            stop_child(&mut child).context("stopping a game that could not join its job")?;
-            return Err(error).context("could not attach the game to its Windows job");
+        if kill_on_close {
+            stop_child(&mut child)
+                .with_context(|| format!("stopping {name} after job assignment failed"))?;
+            return Err(error)
+                .with_context(|| format!("could not attach {name} to its Windows job"));
         }
         eprintln!(
             "could not attach the game to a Windows job ({error}); RPGMrt will watch only its first process"
@@ -182,8 +192,8 @@ pub(crate) fn spawn(command: &mut Command, check: bool) -> Result<(Child, Option
                 eprintln!("could not stop the game's job: {terminate}");
             }
         }
-        stop_child(&mut child).context("stopping a game that could not resume")?;
-        return Err(error).context("starting the game");
+        stop_child(&mut child).with_context(|| format!("stopping {name} after resume failed"))?;
+        return Err(error).with_context(|| format!("starting {name}"));
     }
     Ok((child, job))
 }
@@ -334,6 +344,22 @@ mod tests {
         // The session only ends when the job is empty, so the 120 s game
         // process must have been terminated with it.
         assert!(at.duration_since(started) < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn sidecars_die_when_their_job_handle_closes() {
+        let (mut child, job) =
+            super::super::runtime::spawn_sidecar(&mut helper("game:120")).unwrap();
+        assert_eq!(job.active_processes().unwrap(), 1);
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "closing the sidecar job left it running"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

@@ -1,5 +1,9 @@
 const GIB: u64 = 1 << 30;
-const VRAM_RESERVE: u64 = 2 * GIB;
+/// Graphics memory kept free when the game may render on the translation GPU.
+pub const SHARED_VRAM_RESERVE: u64 = 2 * GIB;
+/// Graphics memory kept free when the game renders on another GPU: headroom
+/// for the driver and the server's own buffers only.
+pub const SEPARATE_VRAM_RESERVE: u64 = 512 << 20;
 const RAM_FLOOR: u64 = 4 * GIB;
 const DEFAULT_RAM_PER_SLOT: u64 = 256 << 20;
 
@@ -13,6 +17,8 @@ pub struct SlotHardware {
     pub available_ram_bytes: Option<u64>,
     /// Mid-run signal that concurrent requests have raised latency.
     pub latency_rising: bool,
+    /// Graphics memory left free beyond the model and its slots.
+    pub vram_reserve_bytes: u64,
 }
 
 impl SlotHardware {
@@ -24,7 +30,7 @@ impl SlotHardware {
 
     pub(crate) fn below_vram_reserve(&self) -> bool {
         self.available_vram_bytes
-            .is_some_and(|free| free < VRAM_RESERVE)
+            .is_some_and(|free| free < self.vram_reserve_bytes)
     }
 }
 
@@ -51,7 +57,7 @@ impl ModelSlots<'_> {
         }
         let additional = hardware
             .available_vram_bytes
-            .and_then(|vram| vram.checked_sub(VRAM_RESERVE))
+            .and_then(|vram| vram.checked_sub(hardware.vram_reserve_bytes))
             .and_then(|spare| spare.checked_div(self.kv_bytes_per_slot))
             .unwrap_or(0);
         self.largest_proven(|count| (count - 1) as u64 <= additional)
@@ -99,6 +105,7 @@ pub(crate) struct DispatchWidth {
     samples: usize,
     totals: [f64; 4],
     settle: usize,
+    slow_windows: usize,
     check_latency: bool,
 }
 
@@ -120,12 +127,19 @@ impl DispatchWidth {
             samples: 0,
             totals: [0.0; 4],
             settle: 0,
+            slow_windows: 0,
             check_latency,
         }
     }
 
     pub(crate) fn width(&self) -> usize {
         self.allowed[self.current]
+    }
+
+    /// Start at the widest allowed width: a short run (an Auto fix batch)
+    /// ends before a ramp from one would reach the server's slots.
+    pub(crate) fn start_wide(&mut self) {
+        self.current = self.allowed.len().saturating_sub(1);
     }
 
     #[cfg(debug_assertions)]
@@ -135,16 +149,21 @@ impl DispatchWidth {
         }
     }
 
+    pub(crate) fn back_off(&mut self) {
+        let half = self.width().div_ceil(2);
+        while self.width() > half {
+            self.current -= 1;
+        }
+        self.previous = None;
+        self.samples = 0;
+        self.totals = [0.0; 4];
+        self.settle = 4;
+        self.slow_windows = 0;
+    }
+
     pub(crate) fn observe(&mut self, sample: DispatchSample) {
         if sample.pressure {
-            let half = self.width().div_ceil(2);
-            while self.width() > half {
-                self.current -= 1;
-            }
-            self.previous = None;
-            self.samples = 0;
-            self.totals = [0.0; 4];
-            self.settle = 4;
+            self.back_off();
             return;
         }
         if sample.width != self.width() || self.allowed.len() == 1 {
@@ -166,12 +185,24 @@ impl DispatchWidth {
             failures / rows.max(1.0),
         );
         if let Some((throughput, latency, failures)) = self.previous {
-            let slower = measured.0 < throughput * 1.05;
             let latency_rising = self.check_latency && measured.1 > latency * 1.5;
-            if slower || latency_rising || measured.2 > failures + 0.02 {
+            let error_rate_rising = measured.2 > failures + 0.02;
+            let noticeably_slower = measured.0 < throughput * 0.95;
+            self.slow_windows = if noticeably_slower {
+                self.slow_windows + 1
+            } else {
+                0
+            };
+            if latency_rising || error_rate_rising || self.slow_windows >= 2 {
                 self.current = self.current.saturating_sub(1);
                 self.previous = None;
                 self.settle = 2;
+                self.slow_windows = 0;
+                return;
+            }
+            // Hold near a plateau and require a second measurement for a
+            // throughput-only retreat. Recovery can make one window expensive.
+            if measured.0 < throughput * 1.05 {
                 return;
             }
         }
@@ -197,6 +228,7 @@ mod tests {
             total_ram_bytes: Some(91 * GIB),
             available_ram_bytes: Some(9 * GIB),
             latency_rising: false,
+            vram_reserve_bytes: SHARED_VRAM_RESERVE,
         };
         let model = ModelSlots {
             kv_bytes_per_slot: 192 << 20,
@@ -215,6 +247,7 @@ mod tests {
             total_ram_bytes: Some(16 * GIB),
             available_ram_bytes: Some(6 * GIB),
             latency_rising: false,
+            vram_reserve_bytes: SHARED_VRAM_RESERVE,
         };
         let mut model = ModelSlots {
             kv_bytes_per_slot: 192 << 20,
@@ -238,6 +271,42 @@ mod tests {
         assert_eq!(parallel_slots(&hardware, &model), 1);
     }
 
+    /// An 8 GB laptop GPU with the 9B model loaded on one slot has about
+    /// 2.5 GB free. With the game on the iGPU the extra slots fit; with the
+    /// game on the same GPU the game's reserve keeps one slot.
+    #[test]
+    fn a_game_on_another_gpu_leaves_the_translation_gpu_to_the_slots() {
+        let mut hardware = SlotHardware {
+            self_host: true,
+            on_gpu: true,
+            available_vram_bytes: Some(2559 << 20),
+            total_ram_bytes: Some(23 * GIB),
+            available_ram_bytes: Some(16 * GIB),
+            latency_rising: false,
+            vram_reserve_bytes: SEPARATE_VRAM_RESERVE,
+        };
+        let model = ModelSlots {
+            kv_bytes_per_slot: 192 << 20,
+            host_ram_bytes_per_slot: Some(109 << 20),
+            proven_counts: &[1, 4],
+        };
+        assert_eq!(parallel_slots(&hardware, &model), 4);
+        // Four slots leave about 2 GB free: no pressure release follows.
+        hardware.available_vram_bytes = Some((2559 - 3 * 192) << 20);
+        assert!(!hardware.below_vram_reserve());
+        hardware.available_vram_bytes = Some(2559 << 20);
+        hardware.vram_reserve_bytes = SHARED_VRAM_RESERVE;
+        assert_eq!(parallel_slots(&hardware, &model), 1);
+    }
+
+    #[test]
+    fn a_short_run_starts_at_the_widest_width() {
+        let mut dispatch = DispatchWidth::new(vec![1, 4], false);
+        assert_eq!(dispatch.width(), 1);
+        dispatch.start_wide();
+        assert_eq!(dispatch.width(), 4);
+    }
+
     #[test]
     fn follows_live_resource_margins_and_model_evidence() {
         let mut hardware = SlotHardware {
@@ -247,6 +316,7 @@ mod tests {
             available_ram_bytes: Some(8 * GIB),
             total_ram_bytes: Some(32 * GIB),
             latency_rising: false,
+            vram_reserve_bytes: SHARED_VRAM_RESERVE,
         };
         let model = ModelSlots {
             kv_bytes_per_slot: GIB,
@@ -283,6 +353,30 @@ mod tests {
         assert_eq!(pressure.observe(low, reserve), None);
         assert_eq!(pressure.observe(low, reserve), low);
         assert_eq!(pressure.observe(low, model.ram_reserve(2)), None);
+    }
+
+    #[test]
+    fn one_slower_window_keeps_width_but_a_sustained_drop_backs_off() {
+        let mut dispatch = DispatchWidth::new(vec![1, 2, 4, 5], true);
+        dispatch.current = 2;
+        let window = |dispatch: &mut DispatchWidth, width, lines_per_minute| {
+            for _ in 0..3 {
+                dispatch.observe(DispatchSample {
+                    width,
+                    rows: 30,
+                    failures: 0,
+                    elapsed: 1800.0 / lines_per_minute,
+                    request_seconds: 15.0,
+                    pressure: false,
+                });
+            }
+        };
+        window(&mut dispatch, 4, 346.0);
+        assert_eq!(dispatch.width(), 5);
+        window(&mut dispatch, 5, 323.0);
+        assert_eq!(dispatch.width(), 5);
+        window(&mut dispatch, 5, 323.0);
+        assert_eq!(dispatch.width(), 4);
     }
 
     #[test]

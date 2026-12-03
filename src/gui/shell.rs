@@ -144,6 +144,9 @@ impl eframe::App for App {
 
 impl App {
     pub(super) fn draw(&mut self, ctx: &egui::Context) {
+        if self.model_list_pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if self.editor.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             self.tab = Tab::Library;
         }
@@ -245,6 +248,7 @@ impl App {
         self.draw_activity(ctx, body);
         self.setup_overlay(ctx);
         self.system_overlays(ctx);
+        self.licence_overlay(ctx);
         if self.tab != drawn_tab {
             next_tab = self.tab;
             ctx.request_repaint();
@@ -254,6 +258,9 @@ impl App {
         }
         if next_tab != self.tab {
             self.tab = next_tab;
+            if next_tab == Tab::Translator {
+                self.refresh_models();
+            }
             ctx.request_repaint();
         }
     }
@@ -274,7 +281,12 @@ impl App {
         self.scan = None;
         let pair = self.pairs.get(&entry.path).cloned().unwrap_or_else(|| {
             (
-                config::get_str(&self.cfg, "source_language", "auto").to_owned(),
+                self.cfg
+                    .translation
+                    .source_language
+                    .as_deref()
+                    .unwrap_or("auto")
+                    .to_owned(),
                 flow::target_language(&self.cfg),
             )
         });
@@ -294,11 +306,11 @@ impl App {
             return crate::runtime::catalogue_model(id)
                 .map_or_else(|_| id.to_owned(), |model| model.display_name.clone());
         }
-        let endpoint = config::get_str(&self.cfg, "api_url", "");
+        let endpoint = self.cfg.connection.api_url.as_deref().unwrap_or("");
         if endpoint.is_empty() {
             "Not configured".into()
         } else {
-            let model = config::get_str(&self.cfg, "model", "");
+            let model = self.cfg.connection.model.as_deref().unwrap_or("");
             if model.is_empty() {
                 endpoint.to_owned()
             } else {

@@ -136,7 +136,7 @@ impl GameProcess {
     }
 }
 
-pub(crate) use os::{exit_signal, game_stderr, is_game_close_signal};
+pub(crate) use os::{exit_signal, game_stderr, install_font_config, is_game_close_signal};
 
 pub(crate) struct LaunchCommand {
     pub cmd: Command,
@@ -147,6 +147,9 @@ pub(crate) struct LaunchCommand {
     pub proton: Option<String>,
     pub nw_storage: bool,
     pub wineserver: Option<PathBuf>,
+    /// The command points at the copy's plain font configuration, which the
+    /// launcher writes once the copy has been checked.
+    pub fontconfig: bool,
 }
 
 /// The explorer requires an isolated Linux network namespace even when
@@ -208,6 +211,25 @@ pub fn show_error_box(text: &str) {
     os::desktop::show_error("RPGMrt", text);
     #[cfg(not(target_os = "windows"))]
     let _ = text;
+}
+
+/// The sentence a "no executable" error ends with when the folder is a
+/// macOS release: its `.app` bundle can be translated but not started here.
+pub(crate) fn macos_release_note(dir: &Path) -> &'static str {
+    let bundle = std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.path().is_dir()
+                && entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })
+    });
+    if bundle {
+        " This is a macOS release (a .app bundle): play the Windows or Linux release of the game instead."
+    } else {
+        ""
+    }
 }
 
 /// A path as the user should read it. Canonical paths on Windows carry the
@@ -457,11 +479,11 @@ fn skip_diagnostic_entry(root: &Path, path: &Path) -> bool {
             name,
             Some(
                 ".proton"
-                    | ".rpgmrt-play.lock"
-                    | ".rpgmrt-observe-active"
+                    | crate::game_store::PLAY_LOCK
+                    | crate::game_store::CAPTURE_FILE
                     | crate::runner::GAME_ERRORS
                     | crate::observe::FEED_FILE
-                    | "translator_launch.log"
+                    | crate::game_store::LAUNCH_LOG
             )
         );
     }
@@ -470,7 +492,7 @@ fn skip_diagnostic_entry(root: &Path, path: &Path) -> bool {
     matches!(
         name,
         Some("SingletonLock" | "SingletonCookie" | "SingletonSocket")
-    ) && parent.is_some_and(|parent| parent == root.join(browser::PROFILE))
+    ) && parent.is_some_and(|parent| parent == crate::game_store::copy_path(root, browser::PROFILE))
 }
 
 fn count_diagnostic_entries(
@@ -683,6 +705,17 @@ pub(crate) fn available_nvidia_vram(library: &libloading::Library, uuid: &str) -
 pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn a_folder_with_an_app_bundle_is_named_a_macos_release() {
+        let dir = std::env::temp_dir().join(format!("rpgmrt-macos-release-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Notes")).unwrap();
+        assert_eq!(macos_release_note(&dir), "");
+        std::fs::create_dir_all(dir.join("Game.app/Contents/Resources/app.nw")).unwrap();
+        assert!(macos_release_note(&dir).contains("macOS release"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn shown_paths_drop_the_verbatim_prefix() {

@@ -7,6 +7,7 @@ pub(crate) use answer_structure::{has_structural_garbage, AnswerStructure};
 
 use crate::engine::text_codes;
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EscapeBoundaries {
@@ -396,6 +397,36 @@ pub fn display_text(s: &str) -> String {
     visible
 }
 
+/// A lookup escape surrounded only by formatting or whitespace.
+pub(crate) fn text_key_only(text: &str) -> bool {
+    if !text.contains('{') || !text.contains(['\\', '\u{1b}']) {
+        return false;
+    }
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"</?[A-Za-z][A-Za-z0-9:_-]*(?:\s+[^<>\r\n]*)?/?>")
+            .expect("markup tag pattern")
+    });
+    let text = if text.contains('\u{1b}') {
+        Cow::Owned(text.replace('\u{1b}', "\\"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    let mut key = false;
+    let mut end = 0;
+    let no_prose = |gap: &str| TAG.replace_all(gap, "").trim().is_empty();
+    for token in matches(&text) {
+        if !no_prose(&text[end..token.start()]) {
+            return false;
+        }
+        key |= token
+            .as_str()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\tr{"));
+        end = token.end();
+    }
+    key && no_prose(&text[end..])
+}
+
 fn ordered_state<'a, T, I: IntoIterator<Item = (T, &'a str)>>(
     codes: I,
 ) -> impl Iterator<Item = T> + use<'a, T, I> {
@@ -513,6 +544,13 @@ pub(crate) fn unmask_with(
         && ordered_state(original).eq(ordered_state(order))
         && choice_prefixes_at_start(&out))
     .then_some(Restored { text: out, spaces })
+}
+
+/// Whether `text` carries a numbered marker such as `§1§`.
+pub(crate) fn has_numbered_marker(text: &str) -> bool {
+    static MARKER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"§[0-9]+§").expect("marker regex"));
+    MARKER.is_match(text)
 }
 
 /// Recovery only: repair one malformed numbered marker, such as `§1!` or
@@ -798,6 +836,9 @@ pub struct BatchLiterals<'a> {
     sources: &'a [String],
     fragments: Vec<(usize, &'a str)>,
     answers: Vec<Option<&'a str>>,
+    /// The first row of a suspected shift: from here on, answers may belong
+    /// to a neighbouring row.
+    shift_start: Option<usize>,
 }
 
 impl<'a> BatchLiterals<'a> {
@@ -846,6 +887,7 @@ impl<'a> BatchLiterals<'a> {
             sources,
             fragments: literals,
             answers: Vec::new(),
+            shift_start: None,
         }
     }
 
@@ -855,7 +897,33 @@ impl<'a> BatchLiterals<'a> {
                 .into_iter()
                 .map(|answer| answer.filter(|answer| !is_request_wrapper(answer))),
         );
+        self.shift_start = shift_start(self.sources, &self.answers);
         self
+    }
+
+    /// Check the batch's final answers, `(text, accepted from the batch)`
+    /// per row, after rows that failed were re-asked alone. A near-duplicate
+    /// pair with at least one batch answer marks a shift. Returns whether an
+    /// earlier row than before is now marked.
+    pub fn mark_shift(&mut self, finals: &[(Option<String>, bool)]) -> bool {
+        let answers: Vec<_> = finals.iter().map(|(text, _)| text.as_deref()).collect();
+        let start = shift_pairs(self.sources, &answers)
+            .into_iter()
+            .find(|&(first, second)| finals[first].1 || finals[second].1)
+            .map(|(first, _)| first);
+        let marked = start.is_some_and(|start| self.shift_start.is_none_or(|old| start < old));
+        if marked {
+            self.shift_start = start;
+        }
+        marked
+    }
+
+    /// Whether this row's answer may belong to a neighbouring row. A batch
+    /// answer array can drift by a row and still have the right length (a
+    /// model can pad or merge answers to fit), so every row from the first
+    /// suspicious pair to the end of the batch is re-asked alone.
+    pub fn shifted(&self, index: usize) -> bool {
+        self.shift_start.is_some_and(|start| index >= start)
     }
 
     pub fn leaks(&self, index: usize, source: &str, answer: &str) -> bool {
@@ -863,6 +931,48 @@ impl<'a> BatchLiterals<'a> {
             || self.answers.iter().enumerate().any(|(owner, other)| {
                 self.is_other(index, owner)
                     && other.is_some_and(|other| copied_value(source, answer, other))
+            })
+    }
+
+    /// A model can translate the last line of a multiline source in the next
+    /// array slot, leaving no similar answers for the shift check to compare.
+    /// A visible number unique to that last line can identify the spill.
+    pub fn spilled_into(&self, index: usize, answer: &str) -> bool {
+        let Some(previous) = index.checked_sub(1) else {
+            return false;
+        };
+        let (Some(previous_source), Some(previous_answer)) = (
+            self.sources.get(previous),
+            self.answers.get(previous).and_then(|answer| *answer),
+        ) else {
+            return false;
+        };
+        let answer = normalized_visible(answer);
+        let mut answer_numbers = visible_digit_runs(&answer);
+        let Some(number) = answer_numbers.next() else {
+            return false;
+        };
+        if number.len() < 2
+            || answer_numbers.next().is_some()
+            || !answer.chars().any(char::is_alphabetic)
+        {
+            return false;
+        }
+
+        let previous_source = normalized_visible(previous_source);
+        let Some((earlier, last)) = previous_source.trim_end().rsplit_once('\n') else {
+            return false;
+        };
+        let previous_answer = normalized_visible(previous_answer);
+        earlier.chars().any(char::is_alphabetic)
+            && last.chars().any(char::is_alphabetic)
+            && previous_answer.chars().any(char::is_alphabetic)
+            && visible_digit_runs(last).any(|run| run == number)
+            && !visible_digit_runs(earlier).any(|run| run == number)
+            && !visible_digit_runs(&previous_answer).any(|run| run == number)
+            && self.sources.iter().enumerate().all(|(owner, source)| {
+                owner == previous
+                    || !visible_digit_runs(&normalized_visible(source)).any(|run| run == number)
             })
     }
 
@@ -877,6 +987,64 @@ impl<'a> BatchLiterals<'a> {
     fn is_other(&self, index: usize, owner: usize) -> bool {
         owner != index && self.sources.get(index) != self.sources.get(owner)
     }
+}
+
+fn normalized_visible(text: &str) -> String {
+    display_text(text).nfkc().collect()
+}
+
+fn visible_digit_runs(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+}
+
+/// Two answers at least this similar (chrF2, both ways) ...
+const SHIFT_ANSWER_SIMILARITY: f64 = 60.0;
+/// ... for sources less similar than this suggest a row moved.
+const SHIFT_SOURCE_SIMILARITY: f64 = 40.0;
+/// Shorter answers (names, interjections) repeat legitimately.
+const SHIFT_MIN_CHARS: usize = 8;
+/// Shifts are local: compare each row with the next two.
+const SHIFT_REACH: usize = 2;
+
+/// The first row of a pair of nearby rows whose answers are near-duplicates
+/// although their sources differ: the sign of a model that translated one
+/// row twice and moved the following answers up or down a row.
+fn shift_start(sources: &[String], answers: &[Option<&str>]) -> Option<usize> {
+    shift_pairs(sources, answers)
+        .first()
+        .map(|&(first, _)| first)
+}
+
+/// Pairs of nearby rows, in order, whose answers nearly repeat each other
+/// although their sources differ.
+fn shift_pairs(sources: &[String], answers: &[Option<&str>]) -> Vec<(usize, usize)> {
+    static MARKER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"§[0-9]+§").expect("marker regex"));
+    let text = |value: &str| {
+        let plain = display_text(&MARKER.replace_all(value, " "));
+        (plain.chars().filter(|c| !c.is_whitespace()).count() >= SHIFT_MIN_CHARS).then_some(plain)
+    };
+    let similar =
+        |a: &str, b: &str| crate::runtime::pair_chrf(a, b).min(crate::runtime::pair_chrf(b, a));
+    let texts: Vec<_> = answers.iter().map(|answer| answer.and_then(text)).collect();
+    let mut pairs = Vec::new();
+    for first in 0..texts.len() {
+        for second in first + 1..texts.len().min(first + 1 + SHIFT_REACH) {
+            let (Some(a), Some(b)) = (&texts[first], &texts[second]) else {
+                continue;
+            };
+            let (Some(left), Some(right)) = (sources.get(first), sources.get(second)) else {
+                continue;
+            };
+            if similar(a, b) >= SHIFT_ANSWER_SIMILARITY
+                && similar(&display_text(left), &display_text(right)) < SHIFT_SOURCE_SIMILARITY
+            {
+                pairs.push((first, second));
+            }
+        }
+    }
+    pairs
 }
 
 fn copied_value(source: &str, answer: &str, other: &str) -> bool {
@@ -1128,6 +1296,186 @@ mod tests {
         assert!(literals.leaks(1, &sources[1], "Wait at Troisième étage secret."));
         assert!(!literals.leaks(2, &sources[2], "Move to Troisième étage secret."));
         assert!(!literals.leaks(1, &sources[1], "Wait near the room."));
+    }
+
+    #[test]
+    fn a_repeated_answer_marks_the_rest_of_the_batch_as_shifted() {
+        let sources = [
+            "門を開けてくれ。".to_owned(),
+            "鍵はどこにある？".to_owned(),
+            "北の塔で待っている。".to_owned(),
+            "夜明けまでに戻れ。".to_owned(),
+        ];
+        // The second row repeats the first row's translation: from there on,
+        // each answer is the next row's.
+        let answers = [
+            "Open the gate for me.",
+            "Please open the gate for me.",
+            "Where is the key?",
+            "I'll wait in the north tower. Be back by dawn.",
+        ];
+        let literals = BatchLiterals::new(&sources).with_answers(answers.map(Some));
+        assert_eq!(
+            (0..4).map(|row| literals.shifted(row)).collect::<Vec<_>>(),
+            [true, true, true, true]
+        );
+
+        let fine = [
+            "Open the gate for me.",
+            "Where is the key?",
+            "I'll wait in the north tower.",
+            "Be back by dawn.",
+        ];
+        let literals = BatchLiterals::new(&sources).with_answers(fine.map(Some));
+        assert!((0..4).all(|row| !literals.shifted(row)));
+    }
+
+    #[test]
+    fn a_number_from_the_previous_rows_last_line_reveals_a_spill() {
+        let mut sources = [
+            "書類を確認する。",
+            "これは自動乾燥機です。\r\n４８分で乾きます。",
+            "延期する",
+            "資料を送る。",
+            "日程を決める。",
+            "会議室を予約する。",
+            "メールを受け取る。",
+            "領収書を保存する。",
+        ]
+        .map(str::to_owned);
+        let mut answers = [
+            "Review the paperwork.",
+            "This is an automatic dryer.",
+            "It will be dry after 48 minutes.",
+            "Postpone",
+            "Send the documents.",
+            "Choose a date.",
+            "Reserve a meeting room.",
+            "Receive the email.",
+        ];
+        let batch = BatchLiterals::new(&sources).with_answers(answers.map(Some));
+        assert!(!batch.shifted(2));
+        assert_eq!(
+            (0..answers.len())
+                .filter(|&index| batch.spilled_into(index, answers[index]))
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        assert!(!batch.spilled_into(2, "Postpone"));
+        assert!(!batch.spilled_into(2, "It will be dry after 148 minutes."));
+        assert!(!batch.spilled_into(2, "It will be dry after §48§ minutes."));
+
+        answers[1] = "The automatic dryer finishes in 48 minutes.";
+        let batch = BatchLiterals::new(&sources).with_answers(answers.map(Some));
+        assert!(!batch.spilled_into(2, answers[2]));
+
+        answers[1] = "This is an automatic dryer.";
+        sources[2] = "４８分延期する".to_owned();
+        let batch = BatchLiterals::new(&sources).with_answers(answers.map(Some));
+        assert!(!batch.spilled_into(2, "Postpone by 48 minutes."));
+    }
+
+    #[test]
+    fn a_row_asked_again_alone_reveals_a_shifted_neighbour() {
+        let sources = [
+            "門を開けてくれ。".to_owned(),
+            "鍵はどこにある？".to_owned(),
+            "北の塔で待っている。".to_owned(),
+            "夜明けまでに戻れ。".to_owned(),
+        ];
+        // The model left the second slot blank and moved each answer down a
+        // row; the blank row was then asked again alone.
+        let first = [
+            Some("Open the gate for me."),
+            Some(""),
+            Some("Where's the key?"),
+            Some("I'll wait in the north tower."),
+        ];
+        let mut literals = BatchLiterals::new(&sources).with_answers(first);
+        assert!((0..4).all(|row| !literals.shifted(row)));
+        let finals = [
+            (Some("Open the gate for me.".to_owned()), true),
+            (Some("Where is the key?".to_owned()), false),
+            (Some("Where's the key?".to_owned()), true),
+            (Some("I'll wait in the north tower.".to_owned()), true),
+        ];
+        assert!(literals.mark_shift(&finals));
+        assert_eq!(
+            (0..4).map(|row| literals.shifted(row)).collect::<Vec<_>>(),
+            [false, true, true, true]
+        );
+        // Two rows that were both asked alone do not mark a shift.
+        let mut literals = BatchLiterals::new(&sources).with_answers(first);
+        let alone = [
+            (None, false),
+            (Some("Where is the key?".to_owned()), false),
+            (Some("Where's the key?".to_owned()), false),
+            (None, false),
+        ];
+        assert!(!literals.mark_shift(&alone));
+    }
+
+    #[test]
+    fn markers_and_control_codes_neither_hide_nor_fake_a_shift() {
+        let sources = [
+            r"\C[2]勇者\C[0]は門を開けた。".to_owned(),
+            r"\N[1]：鍵はどこだ？".to_owned(),
+            r"\C[2]魔王\C[0]が北の塔で待つ。".to_owned(),
+        ];
+        // Same marker skeleton, different words: no shift.
+        let distinct = [
+            Some("§1§The hero§2§ opened the gate."),
+            Some("§1§: Where is the key?"),
+            Some("§1§The demon lord§2§ waits in the north tower."),
+        ];
+        assert!(shift_pairs(&sources, &distinct).is_empty());
+        // The same words behind different markers: a shift.
+        let repeated = [
+            Some("§1§The hero§2§ opened the gate."),
+            Some("§1§: The hero opened the gate."),
+            Some("§1§The demon lord§2§ waits."),
+        ];
+        assert_eq!(shift_pairs(&sources, &repeated), [(0, 1)]);
+        // Engine codes left in a restored answer count for nothing either.
+        let restored = [
+            Some(r"\C[2]The hero\C[0] opened the gate."),
+            Some(r"\N[1]: Where is the key?"),
+            Some(r"\C[2]The demon lord\C[0] waits."),
+        ];
+        assert!(shift_pairs(&sources, &restored).is_empty());
+    }
+
+    #[test]
+    fn similar_sources_and_short_answers_may_repeat() {
+        // The same request worded twice may get the same answer.
+        let sources = [
+            "最初から始めます。".to_owned(),
+            "最初から始めますか？".to_owned(),
+            "はい".to_owned(),
+            "うん".to_owned(),
+            "了解".to_owned(),
+        ];
+        let answers = [
+            "Starting from the beginning.",
+            "Start from the beginning?",
+            "Yes.",
+            "Yes.",
+            "Got it.",
+        ];
+        let literals = BatchLiterals::new(&sources).with_answers(answers.map(Some));
+        assert!((0..5).all(|row| !literals.shifted(row)));
+        // A later row is checked only against the next two rows.
+        let sources: Vec<String> = ["一つ目の話だ。", "二", "三", "全く別の話だ。"]
+            .map(str::to_owned)
+            .to_vec();
+        let answers = [
+            "This is the first story.",
+            "Two.",
+            "Three.",
+            "This is the first story.",
+        ];
+        let literals = BatchLiterals::new(&sources).with_answers(answers.map(Some));
+        assert!((0..4).all(|row| !literals.shifted(row)));
     }
 
     #[test]

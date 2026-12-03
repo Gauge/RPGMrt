@@ -23,12 +23,14 @@ const MAX_CORRECTION: f64 = 2.0;
 pub const LOW_VRAM_WARNING: &str =
     "Low free GPU memory. Close GPU-heavy apps. The model may run slowly or fail to start.";
 
-/// RTX 5080 baseline at the shipped profile's measured slot count. The one-slot
+/// GPU baseline at the shipped profile's measured slot count. The one-slot
 /// footprint includes weights, KV cache, and runtime overhead.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
     pub gpu_lines_per_minute: f64,
+    #[serde(default)]
+    pub gpu_bandwidth_gb_per_second: Option<f64>,
     pub gpu_slots: usize,
     pub vram_mib_per_slot: u64,
     pub model_bytes: u64,
@@ -57,6 +59,7 @@ impl Reference {
         let valid_rate = |rate: f64| rate.is_finite() && rate > 0.0;
         ensure!(
             valid_rate(self.gpu_lines_per_minute)
+                && self.gpu_bandwidth_gb_per_second.is_none_or(valid_rate)
                 && self.model_bytes == pinned_bytes
                 && (1..=16 * 1024).contains(&self.one_slot_vram_mib)
                 && self.vram_mib_per_slot <= self.one_slot_vram_mib
@@ -443,6 +446,16 @@ pub struct ModelRow {
     pub fit: HardwareMatch,
     pub evidence: Option<&'static PairEvidence>,
     pub speed: Option<Speed>,
+    /// Why a pair-specific model cannot translate the selected pair
+    /// ("Translates only Japanese → English"). Such a row is listed, last,
+    /// with Download and Use disabled.
+    pub unsupported: Option<String>,
+}
+
+impl ModelRow {
+    pub fn quality_score(&self) -> Option<f64> {
+        self.evidence.and_then(|evidence| evidence.quality_score)
+    }
 }
 
 pub fn ranked_models(
@@ -456,6 +469,11 @@ pub fn ranked_models(
     let now = chrono::Utc::now().timestamp();
     let mut rows = Vec::new();
     for &entry in &entries {
+        // A pair-specific model stays listed for other pairs, disabled.
+        let profile = prompt_profile(&entry.prompt_profile)?;
+        let unsupported = pair
+            .filter(|pair| !pair.supported_by(profile))
+            .and_then(|_| profile.only_label());
         let (fit, device, reason) = entry.placement(hardware, cpu_only);
         let evidence = pair.and_then(|pair| entry.evidence_for(pair));
         let speed = if fit == Fit::WontFit {
@@ -486,12 +504,22 @@ pub fn ranked_models(
             fit: HardwareMatch { fit, reason },
             evidence,
             speed,
+            unsupported,
         });
     }
     rows.sort_by(|left, right| {
-        (left.fit.fit == Fit::WontFit)
-            .cmp(&(right.fit.fit == Fit::WontFit))
-            .then_with(|| super::catalogue::compare_quality(right.evidence, left.evidence))
+        left.unsupported
+            .is_some()
+            .cmp(&right.unsupported.is_some())
+            .then_with(|| (left.fit.fit == Fit::WontFit).cmp(&(right.fit.fit == Fit::WontFit)))
+            // Scores are in 0..=100. Use -1 for sorting so even a zero ranks
+            // ahead of a model without a composite score.
+            .then_with(|| {
+                right
+                    .quality_score()
+                    .unwrap_or(-1.0)
+                    .total_cmp(&left.quality_score().unwrap_or(-1.0))
+            })
             .then_with(|| {
                 let rate = |row: &ModelRow| row.speed.map_or(0.0, |speed| speed.lines_per_minute);
                 rate(right).total_cmp(&rate(left))
@@ -502,8 +530,12 @@ pub fn ranked_models(
 }
 
 pub fn best_for_pair(rows: &[ModelRow]) -> Option<&ModelRow> {
-    rows.first()
-        .filter(|row| row.fit.fit != Fit::WontFit && row.evidence.is_some())
+    rows.iter().find(|row| {
+        row.fit.fit != Fit::WontFit
+            && row.evidence.is_some()
+            && row.unsupported.is_none()
+            && !row.entry.cpu_only_option()
+    })
 }
 
 fn estimate(
@@ -513,6 +545,14 @@ fn estimate(
     device: &Device,
     resources: &Resources,
 ) -> Option<Speed> {
+    if entry.cpu_only_option() {
+        return entry.benchmarks.first().map(|row| Speed {
+            lines_per_minute: 60.0 / row.seconds_per_string,
+            measured: false,
+            low_vram: false,
+            description: "Provisional speed from the four-thread CPU benchmark.",
+        });
+    }
     let reference = entry.speed.as_ref();
     let profile = prompt_profile(&entry.prompt_profile).ok()?;
     let gpu_rate = reference
@@ -578,6 +618,7 @@ fn estimate(
                 available_ram_bytes: resources.free_ram_bytes,
                 total_ram_bytes: hardware.ram_bytes,
                 latency_rising: false,
+                vram_reserve_bytes: crate::harness::SHARED_VRAM_RESERVE,
             },
             &ModelSlots {
                 kv_bytes_per_slot: concurrency.kv_mib_per_slot * MIB,
@@ -623,8 +664,11 @@ fn estimate(
     } else {
         1.0
     };
+    let reference_bandwidth = reference
+        .and_then(|r| r.gpu_bandwidth_gb_per_second)
+        .unwrap_or(RTX_5080_GB_PER_SECOND);
     Some(Speed {
-        lines_per_minute: slot_rate * gpu_bandwidth(gpu) / RTX_5080_GB_PER_SECOND * memory_factor,
+        lines_per_minute: slot_rate * gpu_bandwidth(gpu) / reference_bandwidth * memory_factor,
         measured: false,
         low_vram,
         description: if low_vram {
@@ -686,11 +730,125 @@ fn cpu_channels(hardware: &Hardware) -> usize {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quickmt_has_quality_evidence_and_stays_an_optional_pick() {
+        let entry = crate::runtime::catalogue_model("quickmt-ja-en-v2").unwrap();
+        let pair = crate::runtime::LanguagePair::new("japanese", "english").unwrap();
+        let evidence = entry.evidence_for(&pair).unwrap();
+        assert_eq!(evidence.quality_score, Some(83.5));
+        let rows = [ModelRow {
+            entry,
+            fit: HardwareMatch {
+                fit: Fit::Recommended,
+                reason: String::new(),
+            },
+            evidence: Some(evidence),
+            speed: None,
+            unsupported: None,
+        }];
+        assert!(best_for_pair(&rows).is_none());
+    }
+
+    #[test]
+    fn ranked_models_use_the_reported_quality_for_each_pair() {
+        let hardware = Hardware::preview("midrange");
+        let rows_for = |pair: &str| {
+            ranked_models(
+                Some(&LanguagePair::parse(pair).unwrap()),
+                &hardware,
+                false,
+                &preview_resources(5),
+                &History::default(),
+            )
+            .unwrap()
+        };
+        let japanese_english = rows_for("ja:en");
+        let shown: Vec<_> = japanese_english
+            .iter()
+            .filter_map(|row| {
+                let score = row.quality_score()?;
+                Some((row.entry.id.as_str(), format!("{score:.1}")))
+            })
+            .collect();
+        let mut expected = vec![
+            ("gemma-4-12b", "87.4".into()),
+            ("plamo-3-translate-2b", "86.0".into()),
+            ("plamo-3-translate-0-8b", "85.9".into()),
+            ("index-translate-9b", "85.7".into()),
+            ("hunyuan-hy-mt3-1-8b", "83.6".into()),
+            ("index-translate-2b", "83.6".into()),
+            ("hunyuan-hy-mt2-1-8b", "81.7".into()),
+        ];
+        let quickmt = japanese_english
+            .iter()
+            .find(|row| row.entry.cpu_only_option())
+            .unwrap();
+        let index = if quickmt.fit.fit == Fit::WontFit {
+            expected.len()
+        } else {
+            6
+        };
+        expected.insert(index, ("quickmt-ja-en-v2", "83.5".into()));
+        assert_eq!(shown, expected);
+        let japanese_french = rows_for("ja:fr");
+        assert_eq!(japanese_french[0].entry.id, "hunyuan-hy-mt3-1-8b");
+        for id in ["gemma-4-12b", "qwen3-8-27b"] {
+            let row = japanese_french
+                .iter()
+                .find(|row| row.entry.id == id)
+                .unwrap();
+            assert!(row.evidence.is_some(), "{id} has older evidence");
+            assert_eq!(row.quality_score(), None, "{id}");
+        }
+        let available: Vec<_> = japanese_french
+            .iter()
+            .filter(|row| row.unsupported.is_none() && row.fit.fit != Fit::WontFit)
+            .collect();
+        let (scored, unscored) = available.split_at(
+            available
+                .iter()
+                .take_while(|row| row.quality_score().is_some())
+                .count(),
+        );
+        assert!(!scored.is_empty() && !unscored.is_empty());
+        assert!(unscored.iter().all(|row| row.quality_score().is_none()));
+        assert!(unscored.windows(2).all(|pair| {
+            let rate = |row: &ModelRow| row.speed.map_or(0.0, |speed| speed.lines_per_minute);
+            rate(pair[0]) >= rate(pair[1])
+        }));
+    }
+
     fn preview_resources(free_vram_gib: u64) -> Resources {
         Resources {
             free_vram_bytes: Some(free_vram_gib * GIB),
             free_ram_bytes: Some(16 * GIB),
             cpu_cores: 8,
+        }
+    }
+
+    #[test]
+    fn plamo_estimates_use_the_measured_laptop_at_eight_slots() {
+        let hardware = Hardware::preview("laptop");
+        let rows = ranked_models(
+            Some(&LanguagePair::parse("ja:en").unwrap()),
+            &hardware,
+            false,
+            &preview_resources(7),
+            &History::default(),
+        )
+        .unwrap();
+        for (id, expected) in [
+            ("plamo-3-translate-0-8b", "~1206/min"),
+            ("plamo-3-translate-2b", "~441/min"),
+        ] {
+            let speed = rows
+                .iter()
+                .find(|row| row.entry.id == id)
+                .unwrap()
+                .speed
+                .unwrap();
+            assert_eq!(speed.absolute(), expected);
+            assert!(!speed.low_vram);
         }
     }
 
@@ -785,6 +943,7 @@ mod tests {
         entry.download.bytes = 1400 * MIB;
         entry.speed = Some(Reference {
             gpu_lines_per_minute: 312.0,
+            gpu_bandwidth_gb_per_second: None,
             gpu_slots: 1,
             vram_mib_per_slot: 100,
             model_bytes: entry.download.bytes,

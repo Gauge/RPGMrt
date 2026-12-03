@@ -1,0 +1,1163 @@
+//! Locations and persistence for state owned by a game and language pair.
+use crate::autofix::seen::{SeenEntry, SeenRecord, Stretch};
+use crate::{config, detect::Game};
+use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+pub const SOURCE_MARKER: &str = ".rpgmrt-source";
+pub(crate) const BACKUP_DIR: &str = ".rpgmrt-backup";
+pub(crate) const MANIFEST: &str = ".rpgmrt-copy.json";
+pub(crate) const WRITTEN: &str = ".rpgmrt-written.json";
+pub(crate) const LIVE_TABLE: &str = "rpgmrt-live.jsonl";
+pub const FEED_FILE: &str = "rpgmrt-observe.jsonl";
+pub const DIAG_FILE: &str = "rpgmrt-observe-diag.txt";
+pub(crate) const CAPTURE_FILE: &str = ".rpgmrt-observe-active";
+pub(crate) const LOG_FILE: &str = "rpgmrt-loadtime.jsonl";
+pub(crate) const EVENTS_FILE: &str = "rpgmrt-events.jsonl";
+pub(crate) const REPORTED: &str = "rpgmrt-loadtime.reported";
+pub const GAME_ERRORS: &str = "rpgmrt-game-errors.jsonl";
+pub(crate) const DIAGNOSTIC_FILE: &str = "rpgmrt-diagnostic-text.json";
+pub(crate) const PROFILE: &str = ".rpgmrt/nw-profile";
+/// The plain font configuration of an old native Linux NW.js build.
+#[cfg(target_os = "linux")]
+pub(crate) const FONTCONFIG: &str = ".rpgmrt/fontconfig";
+pub const POLICY_FILE: &str = "rpgmrt-text-policy.json";
+pub(crate) const LAUNCH_LOG: &str = "translator_launch.log";
+const STRINGS_FILE: &str = "strings.jsonl";
+const LATEST_SNAPSHOT: &str = "latest.json";
+
+pub(crate) const QUEUE_FILE: &str = "queue.json";
+pub(crate) const SEEN_FILE: &str = "seen.json";
+pub(crate) const TRANSLATION_VERSION: u64 = 1;
+const SOURCE_MARKER_VERSION: u32 = 1;
+
+pub(crate) fn copy_path(root: &Path, name: &str) -> PathBuf {
+    root.join(name)
+}
+
+fn create_parent(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn pair_file(game: &Path, source: &str, target: &str, name: &str) -> Result<PathBuf> {
+    Ok(coverage_dir(game, source, target)?.join(name))
+}
+
+/// Where one game and pair keeps its translation file: beside the launch
+/// executable, or in the working copy's root when the game folder could not
+/// be written.
+#[derive(Clone, Debug)]
+pub(crate) struct GameStore {
+    pub game: PathBuf,
+    pub dir: PathBuf,
+    pub copy: PathBuf,
+    pub name: String,
+}
+
+static DIRS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
+
+impl GameStore {
+    pub(crate) fn new(game: &Game, source: &str, target: &str) -> Self {
+        let dir = translation_dir(game);
+        DIRS.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(game.path.clone(), dir.clone());
+        Self {
+            game: game.path.clone(),
+            dir,
+            copy: crate::workdir::copy_path_for(&game.path, target),
+            name: file_name(source, target),
+        }
+    }
+
+    /// From the game folder alone: the launch executable's folder is read
+    /// once per game and remembered.
+    pub(crate) fn for_path(game: &Path, source: &str, target: &str) -> Self {
+        let known = DIRS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(game)
+            .cloned();
+        if let Some(dir) = known {
+            return Self {
+                game: game.to_path_buf(),
+                dir,
+                copy: crate::workdir::copy_path_for(game, target),
+                name: file_name(source, target),
+            };
+        }
+        match game.to_str().map(Game::detect) {
+            Some(Ok(detected)) => Self::new(&detected, source, target),
+            _ => Self {
+                game: game.to_path_buf(),
+                dir: game.to_path_buf(),
+                copy: crate::workdir::copy_path_for(game, target),
+                name: file_name(source, target),
+            },
+        }
+    }
+
+    /// The file as it is now, beside the executable first.
+    pub(crate) fn existing(&self) -> Option<PathBuf> {
+        [self.dir.join(&self.name), self.copy.join(&self.name)]
+            .into_iter()
+            .find(|path| path.is_file())
+    }
+}
+
+/// Serialises every rewrite of one game's translation file, across threads
+/// and processes. The lock lives in RPGMrt's state folder: the game folder
+/// holds nothing but the file and its backup.
+pub(crate) fn lock_translation(game: &Path) -> Result<std::fs::File> {
+    let dir = crate::config::state_dir().join("locks");
+    std::fs::create_dir_all(&dir)?;
+    crate::config::lock_file(&dir.join(format!(
+        "translation-{}.lock",
+        crate::cache::game_key(game)?
+    )))
+}
+
+/// Read a translation file, refusing any version but 1.
+pub(crate) fn read_translation(path: &Path) -> Result<Value> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let json: Value = serde_json::from_slice(bytes)
+        .with_context(|| format!("{} is not a translation file", path.display()))?;
+    anyhow::ensure!(
+        json["v"] == TRANSLATION_VERSION && json["files"].is_object(),
+        "{} is not a version {} translation file",
+        path.display(),
+        TRANSLATION_VERSION
+    );
+    Ok(json)
+}
+
+pub(crate) fn file_name(source: &str, target: &str) -> String {
+    let slug = |language: &str| -> String {
+        crate::lang::canonical_lang_key(language)
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    format!("rpgmrt-translation.{}-{}.json", slug(source), slug(target))
+}
+
+/// The folder holding the game's launch executable, in the original game.
+pub(crate) fn translation_dir(game: &Game) -> PathBuf {
+    game.exe
+        .as_deref()
+        .and_then(|exe| game.path.join(exe).parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| game.path.clone())
+}
+
+/// Write `bytes` as `name` in `dir`, atomically, keeping the previous
+/// version as `<name>.bak`. Unchanged content is left alone.
+pub(crate) fn write_with_backup(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let path = dir.join(name);
+    match std::fs::read(&path) {
+        Ok(previous) if previous == bytes => {
+            record_written(&path, bytes);
+            return Ok(path);
+        }
+        Ok(previous) => {
+            crate::config::atomic_write(&dir.join(format!("{name}.bak")), &previous)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+    crate::config::atomic_write(&path, bytes)?;
+    record_written(&path, bytes);
+    Ok(path)
+}
+
+/// Where RPGMrt remembers what it last wrote to a translation file, so a file
+/// it didn't write (copied in from another player) can be taken in.
+fn written_record(path: &Path) -> PathBuf {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    crate::config::state_dir()
+        .join("translation-files")
+        .join(format!(
+            "{}.sha256",
+            crate::rpgmaker::text_key(&path.to_string_lossy())
+        ))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn record_written(path: &Path, bytes: &[u8]) {
+    let record = written_record(path);
+    let saved = (|| -> Result<()> {
+        create_parent(&record)?;
+        config::atomic_write(&record, digest(bytes).as_bytes())
+    })();
+    if let Err(error) = saved {
+        eprintln!(
+            "could not record the translation file {}: {error}",
+            path.display()
+        );
+    }
+}
+
+/// Whether RPGMrt wrote the translation file at `path` as it is now.
+pub(crate) fn translation_is_current(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    std::fs::read_to_string(written_record(path)).is_ok_and(|saved| saved.trim() == digest(&bytes))
+}
+
+#[derive(Serialize, Deserialize)]
+struct SourceMarker {
+    version: u32,
+    original: PathBuf,
+    target: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct CopySource {
+    pub original: PathBuf,
+    pub target: Option<String>,
+}
+
+pub(crate) fn read_source(copy: &Path) -> Result<Option<CopySource>> {
+    if !copy.is_dir() {
+        return Ok(None);
+    }
+    let marker = copy_path(copy, SOURCE_MARKER);
+    let Some(bytes) = config::read_regular(&marker)? else {
+        return Ok(None);
+    };
+    let raw = std::str::from_utf8(&bytes)
+        .with_context(|| format!("could not read {}", marker.display()))?;
+    let raw = raw.trim();
+    if raw.starts_with('{') {
+        let record: SourceMarker = config::parse_versioned(
+            raw.as_bytes(),
+            "working-copy marker",
+            SOURCE_MARKER_VERSION.into(),
+        )?;
+        if !record.original.is_absolute()
+            || record.target.is_empty()
+            || !record
+                .target
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(anyhow!(
+                "invalid original or target in {}",
+                marker.display()
+            ));
+        }
+        return Ok(Some(CopySource {
+            original: record.original,
+            target: Some(record.target),
+        }));
+    }
+    let original = PathBuf::from(raw);
+    if raw.lines().count() != 1 {
+        return Err(anyhow!(
+            "invalid legacy working-copy marker at {}",
+            marker.display()
+        ));
+    }
+    Ok(Some(CopySource {
+        original,
+        target: None,
+    }))
+}
+
+/// The copy's provenance, in either marker format.
+pub fn source_of(copy: &Path) -> Option<String> {
+    read_source(copy)
+        .ok()
+        .flatten()
+        .map(|s| s.original.to_string_lossy().into_owned())
+}
+
+pub(crate) fn record_source(copy: &Path, original: &Path, target: &str) -> Result<()> {
+    let marker = copy_path(copy, SOURCE_MARKER);
+    let record = SourceMarker {
+        version: SOURCE_MARKER_VERSION,
+        original: original.into(),
+        target: target.into(),
+    };
+    config::atomic_write(&marker, &serde_json::to_vec(&record)?).with_context(|| {
+        format!(
+            "could not record the copy's origin and target in {}",
+            marker.display()
+        )
+    })
+}
+
+fn coverage_game_dir(game: &Path) -> Result<PathBuf> {
+    Ok(config::app_dir()
+        .join("observe")
+        .join("coverage")
+        .join(crate::cache::game_key(game)?))
+}
+
+pub(crate) fn coverage_dir(game: &Path, src: &str, tgt: &str) -> Result<PathBuf> {
+    Ok(coverage_game_dir(game)?.join(crate::lang::cache_file_name(src, tgt)))
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct QueueFile {
+    /// A queue without `v` is version 1.
+    #[serde(default = "queue_v1")]
+    v: u64,
+    pending: BTreeSet<String>,
+}
+
+fn queue_v1() -> u64 {
+    1
+}
+
+pub(crate) fn read_queue(path: &Path) -> Result<BTreeSet<String>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error.into()),
+    };
+    crate::config::parse_json_record(&bytes, "coverage queue", 1)?;
+    Ok(serde_json::from_slice::<QueueFile>(&bytes)?.pending)
+}
+
+pub(crate) fn update_queue(path: &Path, update: impl FnOnce(&mut BTreeSet<String>)) -> Result<()> {
+    create_parent(path)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))?;
+    lock.lock()?;
+    let before = read_queue(path)?;
+    let mut pending = before.clone();
+    update(&mut pending);
+    if pending != before {
+        crate::config::atomic_write(path, &serde_json::to_vec(&QueueFile { v: 1, pending })?)?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SeenFile {
+    #[serde(default = "queue_v1")]
+    v: u64,
+    lines: Vec<FileLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stretch: Option<Stretch>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FileLine {
+    #[serde(flatten)]
+    entry: SeenEntry,
+    /// Written for readers of the file; the fields above decide it.
+    #[serde(default)]
+    mapping: String,
+}
+
+pub(crate) fn read_seen(path: &Path) -> Result<SeenRecord> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SeenRecord::default())
+        }
+        Err(error) => return Err(error.into()),
+    };
+    crate::config::parse_json_record(&bytes, "Auto fix seen list", 1)?;
+    let file: SeenFile = serde_json::from_slice(&bytes)?;
+    Ok(SeenRecord {
+        entries: file.lines.into_iter().map(|line| line.entry).collect(),
+        stretch: file.stretch,
+    })
+}
+
+pub(crate) fn write_seen(path: &Path, record: &SeenRecord) -> Result<()> {
+    let entries = &record.entries;
+    if entries.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = SeenFile {
+        v: 1,
+        lines: entries
+            .iter()
+            .map(|entry| FileLine {
+                mapping: entry.mapping().into(),
+                entry: entry.clone(),
+            })
+            .collect(),
+        stretch: record.stretch,
+    };
+    crate::config::atomic_write(path, &serde_json::to_vec(&file)?)
+}
+pub fn feed_dir_for(title: &str) -> PathBuf {
+    let slug: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('_').to_string();
+    crate::config::app_dir()
+        .join("observe")
+        .join(if slug.is_empty() { "game".into() } else { slug })
+}
+
+pub(crate) const PRIVATE_DIR: &str = ".rpgmrt";
+pub(crate) const PLAY_LOCK: &str = ".rpgmrt-play.lock";
+pub(crate) const PREPARE_LOCK: &str = ".rpgmrt-prepare.lock";
+pub(crate) const REBUILD_PREFIX: &str = ".rpgmrt-rebuild-";
+pub(crate) const DIAGNOSTICS_PREFIX: &str = ".rpgmrt-diagnostics-";
+pub(crate) const REBUILD_JOURNAL: &str = "rebuild.json";
+
+pub(crate) fn is_translation_name(name: &str) -> bool {
+    name.starts_with("rpgmrt-translation.") && name.ends_with(".json")
+}
+
+pub(crate) fn is_translation_artifact(name: &str) -> bool {
+    is_translation_name(name.strip_suffix(".bak").unwrap_or(name))
+}
+
+/// Files that change as RPGMrt writes them and are irrelevant to extraction.
+pub(crate) fn written_by_rpgmrt(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let temp = name.rsplit_once(".tmp-").filter(|(_, id)| !id.is_empty());
+    let temp_stem = temp.and_then(|(base, _)| {
+        let (stem, extension) = base.rsplit_once('.')?;
+        (!stem.is_empty() && matches!(extension, "json" | "jsonl")).then_some(stem)
+    });
+    is_translation_artifact(&name)
+        || temp.is_some_and(|(base, _)| is_translation_name(base))
+        || [
+            SOURCE_MARKER,
+            BACKUP_DIR,
+            MANIFEST,
+            WRITTEN,
+            LIVE_TABLE,
+            FEED_FILE,
+            DIAG_FILE,
+            CAPTURE_FILE,
+            LOG_FILE,
+            EVENTS_FILE,
+            REPORTED,
+            GAME_ERRORS,
+            DIAGNOSTIC_FILE,
+            LAUNCH_LOG,
+            PRIVATE_DIR,
+            PLAY_LOCK,
+            PREPARE_LOCK,
+            "rpgmrt-play-state.json",
+        ]
+        .iter()
+        .any(|file| {
+            *file == name
+                || temp_stem.is_some_and(|stem| Path::new(file).file_stem() == Some(stem.as_ref()))
+        })
+        || matches!(
+            name.as_str(),
+            "rpgmrt-fonts"
+                | "rpgmrtloadtime.js"
+                | "rpgmrtloadtimeearly.js"
+                | "rpgmrtobserve.js"
+                | "rpgmrtbootguard.js"
+                | "rpgmrtexplorer.js"
+                | "rpgmrtplayer.js"
+                | "translatortextfit.js"
+                | "rpgmrt-observe-boot.txt"
+                | "rpgmrt-observe-error.txt"
+                | ".proton"
+        )
+        || [
+            REBUILD_PREFIX,
+            DIAGNOSTICS_PREFIX,
+            ".rpgmrt-create-",
+            ".rpgmrt-stderr-",
+            ".rpgmrt-place-",
+            ".rpgmrt-unlink-",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+pub(crate) fn proton_logs(copy: &Path, run: &str) -> PathBuf {
+    copy.join(PRIVATE_DIR).join("proton-logs").join(run)
+}
+
+pub(crate) fn stderr_path(copy: &Path, run: &str) -> PathBuf {
+    copy.join(format!(".rpgmrt-stderr-{run}"))
+}
+
+pub(crate) fn diagnostics_dir(home: &Path) -> PathBuf {
+    home.join("diagnostics")
+}
+
+pub(crate) fn play_issues(game: &Path) -> Result<PathBuf> {
+    Ok(diagnostics_dir(&config::app_dir())
+        .join("play")
+        .join(crate::cache::game_key(game)?)
+        .join("issues.jsonl"))
+}
+
+pub(crate) fn diagnostic_scratch(games: &Path, id: &str) -> PathBuf {
+    games.join(format!("{DIAGNOSTICS_PREFIX}{id}"))
+}
+
+pub(crate) fn monitor_strings(dir: &Path) -> PathBuf {
+    dir.join(STRINGS_FILE)
+}
+
+pub(crate) fn latest_snapshot(dir: &Path) -> PathBuf {
+    dir.join(LATEST_SNAPSHOT)
+}
+
+pub(crate) fn daily_feed(dir: &Path, day: &str) -> PathBuf {
+    dir.join(format!("feed-{day}.jsonl"))
+}
+
+pub(crate) fn append_jsonl(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut stream = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    stream.write_all(bytes)?;
+    Ok(())
+}
+
+/// Cursor for the plugin's rolling window of complete monitor snapshots.
+#[derive(Default)]
+pub(crate) struct MonitorRead {
+    offset: u64,
+    last_row: Vec<u8>,
+}
+
+impl MonitorRead {
+    pub(crate) fn read(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        let mut file = fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        let anchor_size = self.last_row.len() as u64;
+        if anchor_size != 0 {
+            file.seek(SeekFrom::Start(self.offset - anchor_size))?;
+            Read::by_ref(&mut file)
+                .take(anchor_size)
+                .read_to_end(&mut bytes)?;
+        }
+        let replaced = bytes != self.last_row;
+        bytes.clear();
+        let start = if replaced { 0 } else { self.offset };
+        file.seek(SeekFrom::Start(start))?;
+        file.read_to_end(&mut bytes)?;
+        let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n').map(|i| i + 1) else {
+            if replaced {
+                *self = Self::default();
+            }
+            return Ok(Vec::new());
+        };
+        bytes.truncate(end);
+        let last_start = bytes[..end - 1]
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |i| i + 1);
+        // The replacement keeps recent rows. Skip our overlap when the last
+        // delivered row is still present, and resume at the next whole row.
+        let skip = if replaced {
+            let mut through = 0;
+            let mut overlap = 0;
+            for row in bytes.split_inclusive(|&byte| byte == b'\n') {
+                through += row.len();
+                if row == self.last_row {
+                    overlap = through;
+                }
+            }
+            overlap
+        } else {
+            0
+        };
+        self.last_row = bytes[last_start..].to_vec();
+        self.offset = start + end as u64;
+        if skip != 0 {
+            bytes.drain(..skip);
+        }
+        Ok(bytes)
+    }
+}
+
+// Keep the effective map of answers intact when compacting the live table.
+// Pattern priority follows the first occurrence of its source pattern.
+const LIVE_LIMIT: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug)]
+struct LiveLimitReached;
+
+impl std::fmt::Display for LiveLimitReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the live table has reached its size limit")
+    }
+}
+
+impl std::error::Error for LiveLimitReached {}
+
+pub(crate) fn check_live_section(live: &Value) -> Result<()> {
+    anyhow::ensure!(
+        serde_json::to_vec(live)?.len() as u64 <= LIVE_LIMIT,
+        LiveLimitReached
+    );
+    Ok(())
+}
+
+// Shared by Translate, Auto fix and Improve on the same playing copy.
+static PAUSED_LIVE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn resume_live(copy: &Path) {
+    let copy = copy.canonicalize().unwrap_or_else(|_| copy.to_path_buf());
+    PAUSED_LIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&copy);
+}
+
+/// Capacity exhaustion is advisory. Other storage failures still reach the
+/// caller, and no old answers are removed to make a new batch fit.
+pub(crate) fn publish_live(
+    copy: &Path,
+    log: &mut dyn FnMut(&str),
+    publish: impl FnOnce(&mut dyn FnMut(&str)) -> Result<()>,
+) -> Result<bool> {
+    let copy = copy.canonicalize().unwrap_or_else(|_| copy.to_path_buf());
+    if PAUSED_LIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&copy)
+    {
+        return Ok(false);
+    }
+    match publish(log) {
+        Ok(()) => Ok(true),
+        Err(error) if error.is::<LiveLimitReached>() => {
+            if PAUSED_LIVE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(copy)
+            {
+                log("Live updates paused until the next launch or inject.");
+            }
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn live_key(row: &Value) -> Option<(&'static str, String)> {
+    if row["v"] != 1 || row.as_object()?.len() != 2 {
+        return None;
+    }
+    ["exact", "rich", "pattern", "numeric"]
+        .into_iter()
+        .find_map(|kind| {
+            row.get(kind)?
+                .get(0)
+                .map(|source| (kind, source.to_string()))
+        })
+}
+
+fn compact_live(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut indices = HashMap::new();
+    let mut rows = Vec::new();
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        anyhow::ensure!(line.ends_with(b"\n"), "incomplete live table row");
+        let row = serde_json::from_slice::<Value>(line)?;
+        let key = live_key(&row).context("unsupported live table row")?;
+        let index = *indices.entry(key).or_insert(rows.len());
+        if index == rows.len() {
+            rows.push(line);
+        } else {
+            rows[index] = line;
+        }
+    }
+    Ok(rows.concat())
+}
+
+pub(crate) fn append_live(game: &Game, copy: &Path, rows: &[Value]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    crate::workdir::guard_copy(copy, &game.path)?;
+    crate::platform::verify_write(copy, Path::new(LIVE_TABLE))?;
+    let _lock = lock_translation(&game.path)?;
+    let path = copy_path(copy, LIVE_TABLE);
+    let mut bytes = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut bytes, row)?;
+        bytes.push(b'\n');
+    }
+    write_live(&path, &bytes, LIVE_LIMIT)
+        .with_context(|| format!("could not append live translations to {}", path.display()))
+}
+
+fn write_live(path: &Path, bytes: &[u8], limit: u64) -> Result<()> {
+    let length = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(_) => anyhow::bail!("the live table is not a regular file"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error.into()),
+    };
+    if length.saturating_add(bytes.len() as u64) <= limit {
+        if length == 0 {
+            return config::atomic_write(path, bytes);
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        if let Err(error) = file.write_all(bytes) {
+            file.set_len(length)
+                .context("could not recover the previous live table")?;
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+    let mut combined = config::read_regular(path)?.unwrap_or_default();
+    combined.extend_from_slice(bytes);
+    let compact = compact_live(&combined)?;
+    anyhow::ensure!(compact.len() as u64 <= limit, LiveLimitReached);
+    config::atomic_write(path, &compact)
+}
+
+/// Read only the rows published during a batch, or the current effective
+/// table if it was compacted while the batch was running.
+pub(crate) struct LiveCursor {
+    path: PathBuf,
+    offset: u64,
+    anchor: Vec<u8>,
+}
+
+impl LiveCursor {
+    pub(crate) fn at_end(copy: &Path) -> Self {
+        let path = copy_path(copy, LIVE_TABLE);
+        let (offset, anchor) = (|| -> io::Result<_> {
+            let mut file = fs::File::open(&path)?;
+            let end = file.metadata()?.len();
+            let size = end.min(128);
+            file.seek(SeekFrom::Start(end - size))?;
+            let mut anchor = Vec::new();
+            Read::by_ref(&mut file)
+                .take(size)
+                .read_to_end(&mut anchor)?;
+            Ok((end, anchor))
+        })()
+        .unwrap_or_default();
+        Self {
+            path,
+            offset,
+            anchor,
+        }
+    }
+
+    pub(crate) fn rows(self) -> HashSet<String> {
+        let Ok(mut file) = fs::File::open(self.path) else {
+            return HashSet::new();
+        };
+        let size = self.anchor.len() as u64;
+        let mut bytes = Vec::new();
+        let matches = file.seek(SeekFrom::Start(self.offset - size)).is_ok()
+            && Read::by_ref(&mut file)
+                .take(size)
+                .read_to_end(&mut bytes)
+                .is_ok()
+            && bytes == self.anchor;
+        bytes.clear();
+        if !matches && file.rewind().is_err() || file.read_to_end(&mut bytes).is_err() {
+            return HashSet::new();
+        }
+        bytes
+            .split(|&byte| byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .map(|row| row.to_string())
+            .collect()
+    }
+}
+
+/// A hard link as it was when the copy was built.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LinkedFile {
+    pub size: u64,
+    /// Nanoseconds since the Unix epoch.
+    pub modified: u128,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    pub version: u32,
+    pub layout: crate::workdir::Layout,
+    #[serde(default)]
+    pub load_time: bool,
+    pub built: crate::platform::PlacedCounts,
+    /// Hard-linked files by path relative to the copy, with forward slashes.
+    #[serde(default)]
+    pub linked: std::collections::BTreeMap<String, LinkedFile>,
+}
+
+pub(crate) const MANIFEST_VERSION: u32 = 2;
+
+pub(crate) fn read_manifest(copy: &Path) -> Result<Option<Manifest>> {
+    let path = copy_path(copy, MANIFEST);
+    config::read_regular(&path)?
+        .map(|bytes| {
+            config::parse_versioned(&bytes, "working-copy manifest", MANIFEST_VERSION.into())
+        })
+        .transpose()
+}
+
+pub(crate) fn write_manifest(copy: &Path, manifest: &Manifest) -> Result<()> {
+    config::atomic_write(&copy_path(copy, MANIFEST), &serde_json::to_vec(manifest)?)
+        .with_context(|| format!("could not record how {} was built", copy.display()))
+}
+
+/// Where the files a session was seen writing are kept, per original game.
+/// Outside the copy, so a rebuild or a deleted copy keeps them.
+pub(crate) fn written_list(original: &Path) -> Option<PathBuf> {
+    let key = crate::cache::game_key(original).ok()?;
+    Some(
+        crate::config::state_dir()
+            .join("copy-written")
+            .join(format!("{key}.json")),
+    )
+}
+
+pub(crate) fn source_state_path(game: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let game = game.canonicalize()?;
+    let key = Sha256::digest(game.as_os_str().as_encoded_bytes());
+    Ok(config::state_dir().join(format!("source-{key:x}.json")))
+}
+
+pub(crate) fn editor_outcomes_path(game: &Path, source: &str, target: &str) -> Result<PathBuf> {
+    Ok(config::state_dir().join(format!(
+        "editor-outcomes-{}-{}",
+        crate::cache::game_key(game)?,
+        crate::lang::cache_file_name(source, target)
+    )))
+}
+
+pub(crate) fn resource_path(game: &Game, source: &str, target: &str) -> Result<PathBuf> {
+    let pair = crate::lang::cache_file_name(source, target);
+    Ok(config::state_dir().join(format!(
+        "pack-{}-{pair}",
+        crate::cache::game_key(&game.path)?
+    )))
+}
+
+pub(crate) fn scan_summary_dir() -> PathBuf {
+    crate::config::app_dir().join("scan-summaries")
+}
+
+pub(crate) fn recent_path(root: &Path, key: &str) -> PathBuf {
+    root.join("recent").join(format!("{key}.json"))
+}
+
+pub(crate) fn started_path(root: &Path, key: &str) -> PathBuf {
+    root.join("started").join(format!("{key}.json"))
+}
+
+pub(crate) fn scan_summary_path(root: &Path, key: &str) -> PathBuf {
+    root.join(format!("{key}.json"))
+}
+
+/// Write `bytes` where the file is, or beside the executable with the
+/// working copy as the fallback. Returns the path and the game-page notice.
+pub(crate) fn write_at(
+    place: &GameStore,
+    at: Option<&Path>,
+    bytes: &[u8],
+) -> Result<(PathBuf, Option<String>)> {
+    let in_copy = |dir: &Path| dir == place.copy;
+    let first = at
+        .and_then(Path::parent)
+        .map_or_else(|| place.dir.clone(), Path::to_path_buf);
+    if in_copy(&first) {
+        crate::workdir::guard_copy(&place.copy, &place.game)?;
+        crate::platform::verify_write(&place.copy, Path::new(&place.name))?;
+        return Ok((write_with_backup(&place.copy, &place.name, bytes)?, None));
+    }
+    match write_with_backup(&first, &place.name, bytes) {
+        Ok(path) => Ok((path, None)),
+        Err(error) => {
+            crate::workdir::guard_copy(&place.copy, &place.game)?;
+            crate::platform::verify_write(&place.copy, Path::new(&place.name))?;
+            let path = write_with_backup(&place.copy, &place.name, bytes)?;
+            Ok((
+                path,
+                Some(format!(
+                    "The game folder can't be written ({}), so the translation file is kept in the working copy",
+                    error.root_cause()
+                )),
+            ))
+        }
+    }
+}
+
+/// Change the translation file under the lock. `change` returns whether it
+/// changed anything; only then is the file rewritten (atomically, with the
+/// previous version kept as the backup). `fresh` starts a missing file.
+pub(crate) fn update(
+    place: &GameStore,
+    fresh: impl FnOnce() -> Value,
+    change: impl FnOnce(&mut Value) -> Result<bool>,
+) -> Result<Option<PathBuf>> {
+    let _lock = lock_translation(&place.game)?;
+    let existing = place.existing();
+    let mut json = match &existing {
+        Some(path) => read_translation(path)?,
+        None => fresh(),
+    };
+    if !change(&mut json)? {
+        return Ok(existing);
+    }
+    let bytes = serde_json::to_vec(&json)?;
+    Ok(Some(write_at(place, existing.as_deref(), &bytes)?.0))
+}
+
+pub(crate) fn cache_sidecar_dir(pair: &Path, kind: &str) -> PathBuf {
+    pair.with_file_name(kind)
+        .join(pair.file_stem().expect("pair has a filename"))
+}
+
+pub(crate) fn cache_sidecar(dir: &Path, game: &Path) -> Result<PathBuf> {
+    Ok(dir.join(format!("{}.json", crate::cache::game_key(game)?)))
+}
+
+pub(crate) fn learned_policy_path(game: &Path) -> Result<PathBuf> {
+    Ok(coverage_game_dir(game)?.join(POLICY_FILE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::tests::TestDir;
+    use serde_json::json;
+
+    #[test]
+    fn atomic_snapshots_can_replace_a_file_held_open_for_reading() {
+        let dir = TestDir::new();
+        let path = copy_path(&dir.0, WRITTEN);
+        let before = vec![b'a'; 32 * 1024];
+        let after = vec![b'b'; 32 * 1024];
+        config::atomic_write(&path, &before).unwrap();
+        let mut open = fs::File::open(&path).unwrap();
+        config::atomic_write(&path, &after).unwrap();
+        let mut old_snapshot = Vec::new();
+        open.read_to_end(&mut old_snapshot).unwrap();
+        assert_eq!(old_snapshot, before);
+        assert_eq!(fs::read(&path).unwrap(), after);
+    }
+
+    #[test]
+    fn atomic_write_cleans_up_after_a_failed_rename() {
+        let dir = TestDir::new();
+        let blocked = dir.0.join("blocked.json");
+        fs::create_dir(&blocked).unwrap();
+        assert!(config::atomic_write(&blocked, b"replacement").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn owned_files_are_distinguished_from_game_and_user_inputs() {
+        for name in [
+            LIVE_TABLE,
+            FEED_FILE,
+            DIAG_FILE,
+            CAPTURE_FILE,
+            LOG_FILE,
+            EVENTS_FILE,
+            REPORTED,
+            GAME_ERRORS,
+            SOURCE_MARKER,
+            MANIFEST,
+            WRITTEN,
+            PRIVATE_DIR,
+            "RPGMrtLoadTimeEarly.js",
+            "rpgmrt-translation.fr-en.json",
+            "rpgmrt-translation.fr-en.json.bak",
+            "rpgmrt-translation.fr-en.json.json.tmp-10-4",
+            "rpgmrt-live.json.tmp-10-4",
+            "rpgmrt-live.jsonl.tmp-10-4",
+            "rpgmrt-observe.jsonl.tmp-10-4",
+            ".rpgmrt-source.json.tmp-10-4",
+            ".rpgmrt-observe-active.json.tmp-10-4",
+            "rpgmrt-play-state.json.tmp-10-4",
+        ] {
+            assert!(written_by_rpgmrt(name), "{name}");
+        }
+        for name in [
+            POLICY_FILE,
+            "RPGMrtFanPatch.js",
+            "data.bak",
+            "Map001.json",
+            "System.json",
+            ".json.tmp-10-4",
+            ".jsonl.tmp-10-4",
+            "rpgmrt-observe.jsonl.tmp-",
+            "rpgmrt-fan-mod.jsonl.tmp-10-4",
+        ] {
+            assert!(!written_by_rpgmrt(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn legacy_records_read_and_future_versions_are_refused() {
+        let dir = TestDir::new();
+        let queue = dir.0.join(QUEUE_FILE);
+        fs::write(&queue, br#"{"pending":["first"]}"#).unwrap();
+        assert_eq!(
+            read_queue(&queue).unwrap(),
+            BTreeSet::from(["first".into()])
+        );
+        fs::write(&queue, br#"{"v":999,"pending":[]}"#).unwrap();
+        assert!(read_queue(&queue).is_err());
+
+        let seen = dir.0.join(SEEN_FILE);
+        fs::write(&seen, br#"{"lines":[{"text":"first"}]}"#).unwrap();
+        assert_eq!(read_seen(&seen).unwrap().entries[0].text, "first");
+        fs::write(&seen, br#"{"v":999,"lines":[]}"#).unwrap();
+        assert!(read_seen(&seen).is_err());
+
+        let manifest = copy_path(&dir.0, MANIFEST);
+        let mut body = json!({"layout":"full", "built":crate::platform::PlacedCounts::default()});
+        fs::write(&manifest, body.to_string()).unwrap();
+        assert_eq!(read_manifest(&dir.0).unwrap().unwrap().version, 1);
+        body["version"] = json!(999);
+        fs::write(&manifest, body.to_string()).unwrap();
+        assert!(read_manifest(&dir.0).is_err());
+    }
+
+    #[test]
+    fn monitor_cursor_reads_each_complete_snapshot_through_rotation() {
+        let dir = TestDir::new();
+        let feed = copy_path(&dir.0, FEED_FILE);
+        fs::write(&feed, b"one\ntwo\nth").unwrap();
+        let mut cursor = MonitorRead::default();
+        assert_eq!(cursor.read(&feed).unwrap(), b"one\ntwo\n");
+        append_jsonl(&feed, b"ree\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"three\n");
+        config::atomic_write(&feed, b"two\nthree\nfour\nfive\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"four\nfive\n");
+        assert!(cursor.read(&feed).unwrap().is_empty());
+        config::atomic_write(&feed, b"six\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"six\n");
+    }
+
+    #[test]
+    fn monitor_cursor_recovers_from_any_replacement_size() {
+        let dir = TestDir::new();
+        let feed = copy_path(&dir.0, FEED_FILE);
+        let mut cursor = MonitorRead::default();
+        fs::write(&feed, b"old\none\ntwo\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"old\none\ntwo\n");
+        config::atomic_write(&feed, b"two\nnew\nrow\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"new\nrow\n");
+        config::atomic_write(&feed, b"row\nrepeated\nrow\nlonger\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"longer\n");
+        config::atomic_write(&feed, b"").unwrap();
+        assert!(cursor.read(&feed).unwrap().is_empty());
+        config::atomic_write(&feed, b"longer\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"longer\n");
+        config::atomic_write(&feed, b"a partial row").unwrap();
+        assert!(cursor.read(&feed).unwrap().is_empty());
+        append_jsonl(&feed, b" completed\n").unwrap();
+        assert_eq!(cursor.read(&feed).unwrap(), b"a partial row completed\n");
+    }
+
+    #[test]
+    fn live_limit_pauses_only_publication_and_reports_once_until_resume() {
+        let dir = TestDir::new();
+        let live = copy_path(&dir.0, LIVE_TABLE);
+        let old = b"{\"v\":1,\"exact\":[\"one\",\"first\"]}\n";
+        let new = b"{\"v\":1,\"exact\":[\"two\",\"second\"]}\n";
+        fs::write(&live, old).unwrap();
+        let mut messages = Vec::new();
+        let mut log = |text: &str| messages.push(text.to_owned());
+        assert!(!publish_live(&dir.0, &mut log, |_| {
+            write_live(&live, new, old.len() as u64).context("appending a live answer")
+        })
+        .unwrap());
+        assert!(!publish_live(&dir.0, &mut log, |_| panic!("already paused")).unwrap());
+        assert_eq!(fs::read(&live).unwrap(), old);
+        resume_live(&dir.0);
+        assert!(publish_live(&dir.0, &mut log, |_| {
+            write_live(&live, new, (old.len() + new.len()) as u64)
+        })
+        .unwrap());
+        let error = publish_live(&dir.0, &mut log, |_| {
+            anyhow::bail!("unrelated writer error")
+        });
+        assert_eq!(error.unwrap_err().to_string(), "unrelated writer error");
+        assert_eq!(
+            messages,
+            ["Live updates paused until the next launch or inject."]
+        );
+        assert_eq!(
+            fs::read(&live).unwrap(),
+            [old.as_slice(), new.as_slice()].concat()
+        );
+    }
+
+    #[test]
+    fn live_compaction_keeps_latest_answers_and_first_pattern_order() {
+        let dir = TestDir::new();
+        let path = copy_path(&dir.0, LIVE_TABLE);
+        let old = concat!(
+            "{\"v\":1,\"exact\":[\"word\",\"old\"]}\n",
+            "{\"v\":1,\"pattern\":[[\"a\",0,\"\"],[\"old\",0,\"\"]]}\n",
+            "{\"v\":1,\"pattern\":[[\"ab\",0,\"\"],[\"other\",0,\"\"]]}\n",
+        );
+        let current = concat!(
+            "{\"v\":1,\"exact\":[\"word\",\"new\"]}\n",
+            "{\"v\":1,\"pattern\":[[\"a\",0,\"\"],[\"new\",0,\"\"]]}\n",
+        );
+        let expected = [
+            current.lines().next().unwrap(),
+            current.lines().nth(1).unwrap(),
+            old.lines().nth(2).unwrap(),
+            "",
+        ]
+        .join("\n");
+        fs::write(&path, old).unwrap();
+        let cursor = LiveCursor::at_end(&dir.0);
+        let limit = expected.len() as u64;
+        write_live(&path, current.as_bytes(), limit).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(cursor.rows().len(), 3);
+        assert!(write_live(&path, b"{\"v\":1,\"exact\":[\"other\",\"new\"]}\n", limit).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    }
+}

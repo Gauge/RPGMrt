@@ -3,6 +3,7 @@ use super::*;
 use crate::config::{Translator, TRANSLATOR_KEY};
 pub(super) use crate::connections::Service as LocalService;
 use crate::connections::{self, Connection, Privacy, PORTS};
+use crate::provider::ThinkingSupport;
 use crate::runtime::speed::{self, History, Resources};
 use crate::runtime::{
     self, CatalogueEntry, DownloadStore, Fit, Hardware, LanguagePair, ManagedSession, ModelState,
@@ -19,6 +20,12 @@ pub(super) enum SourceTab {
     SelfHost,
     Local,
     External,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DownloadRequest {
+    pub model: &'static CatalogueEntry,
+    pub finish_setup: bool,
 }
 
 type TestKey = (String, String, LanguagePair);
@@ -57,11 +64,13 @@ pub(super) struct TranslatorPage {
     pub connecting: bool,
     pub draft_name: String,
     pub draft_price: String,
+    draft_connection: Option<Connection>,
     pub scan: Option<Ctl>,
     pub scan_results: Option<Vec<LocalService>>,
     pub scan_error: Option<String>,
     pub online_connections: std::collections::HashSet<String>,
-    #[cfg(all(debug_assertions, not(test)))]
+    /// A model drawn as downloaded, for screenshots and GUI tests.
+    #[cfg(debug_assertions)]
     pub preview_downloaded: Option<&'static str>,
 }
 
@@ -93,7 +102,7 @@ impl App {
     }
 
     pub(super) fn model_state(&self, model: &CatalogueEntry) -> anyhow::Result<ModelState> {
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(debug_assertions)]
         if self.translator.preview_downloaded == Some(&model.id) {
             return Ok(ModelState::Downloaded);
         }
@@ -111,6 +120,32 @@ impl App {
         let entry = self.managed_entry().ok().flatten()?;
         let hardware = self.translator.hardware.as_ref()?;
         self.model_fit_reason(entry, hardware)
+    }
+
+    /// Why the selected Self Host model cannot translate `source` into
+    /// `target`, naming the pairs it does. `None` for an unknown source.
+    pub(super) fn managed_pair_issue(&self, source: &str, target: &str) -> Option<String> {
+        if source.trim().is_empty() {
+            return None;
+        }
+        let entry = self.managed_entry().ok().flatten()?;
+        runtime::prompt_profile(&entry.prompt_profile)
+            .ok()?
+            .pair_refusal(source, target)
+    }
+
+    /// The pair the Translator page's picker shows.
+    pub(super) fn picker_pair(&self) -> (String, String) {
+        (
+            self.translator
+                .pair_source
+                .clone()
+                .unwrap_or_else(|| default_pair_source(&self.entries, &self.source)),
+            self.translator
+                .pair_target
+                .clone()
+                .unwrap_or_else(|| self.target.clone()),
+        )
     }
 
     pub(super) fn model_fit_reason(
@@ -221,7 +256,11 @@ impl App {
 
     pub(super) fn select_managed(&mut self, model: &'static CatalogueEntry) -> bool {
         let selection = Translator::Managed(&model.id).setting();
-        let changed = self.cfg.get(TRANSLATOR_KEY) != Some(&selection);
+        let changed = config::translator(&self.cfg)
+            .map(Translator::setting)
+            .ok()
+            .as_ref()
+            != Some(&selection);
         if self.set_setting(TRANSLATOR_KEY, selection) {
             if changed {
                 self.reset_managed_session();
@@ -243,10 +282,11 @@ impl App {
             .flatten()
             .is_some_and(|profile| self.translator.online_connections.contains(&profile.id));
         self.load_model_choices();
+        self.refresh_models();
     }
 
     pub(super) fn text_leaves_machine(&self) -> Option<Privacy> {
-        let address = config::get_str(&self.cfg, "api_url", "");
+        let address = self.cfg.connection.api_url.as_deref().unwrap_or("");
         if address.is_empty() || !matches!(config::translator(&self.cfg), Ok(Translator::Endpoint))
         {
             return None;
@@ -256,11 +296,28 @@ impl App {
     }
 
     pub(super) fn download_model(&mut self, model: &'static CatalogueEntry) {
+        self.request_model_download(DownloadRequest {
+            model,
+            finish_setup: false,
+        });
+    }
+
+    pub(super) fn request_model_download(&mut self, request: DownloadRequest) {
+        let model = request.model;
         let Some(hardware) = self.translator.hardware.clone() else {
             return;
         };
         let cpu_only = self.cpu_only();
-        if !can_download(model, &hardware, cpu_only) || self.busy() {
+        if !can_download(model, &hardware, cpu_only) {
+            return;
+        }
+        // Licence conditions are accepted before selecting a setup model or
+        // fetching its file.
+        if !config::licence_accepted(&self.cfg, &model.licence) {
+            self.licence_prompt = Some(request);
+            return;
+        }
+        if self.busy() || (request.finish_setup && !self.select_managed(model)) {
             return;
         }
         self.translator.download = Some(model);
@@ -274,6 +331,10 @@ impl App {
                 .map_err(|error| format!("{error:#}"))?;
             Ok(format!("Verified {}", model.display_name))
         });
+        if request.finish_setup {
+            self.tab = Tab::Translator;
+            self.advance(first_run::Step::Translator);
+        }
     }
 
     pub(super) fn translator_location(&self) -> (SourceTab, String) {
@@ -287,7 +348,7 @@ impl App {
             );
             return (SourceTab::SelfHost, location);
         }
-        let url = config::get_str(&self.cfg, "api_url", "");
+        let url = self.cfg.connection.api_url.as_deref().unwrap_or("");
         if url.is_empty() {
             (SourceTab::External, String::new())
         } else if Privacy::for_address(url) != Privacy::ThisMachine {
@@ -356,7 +417,7 @@ impl App {
                 )
                 .map_err(|error| format!("{error:#}"))?;
             active
-                .endpoint(Duration::from_secs(2))
+                .health(Duration::from_secs(2))
                 .map_err(|error| format!("{error:#}"))?;
             let _ = tx.send(Msg::EndpointReady);
             Ok(format!("{} is ready", model.display_name))
@@ -386,7 +447,9 @@ impl App {
             for tab in [SourceTab::SelfHost, SourceTab::Local, SourceTab::External] {
                 let label = match tab {
                     SourceTab::SelfHost => {
-                        let catalogue = runtime::catalogue_models().map_or(0, Iterator::count);
+                        let store = DownloadStore::new(config::app_dir());
+                        let catalogue = runtime::catalogue_models()
+                            .map_or(0, |models| models.filter(|m| store.offered(m)).count());
                         match self.translator.own.models().as_ref().map_or(0, Vec::len) {
                             0 => format!("Self Host   {catalogue}"),
                             own => format!("Self Host   {catalogue} + {own}"),
@@ -417,41 +480,47 @@ impl App {
         if let Some(error) = &self.settings_error {
             ui.colored_label(ERROR, error);
         }
-        if let Some((error, JobKind::Probe | JobKind::Models | JobKind::Download)) = &self.error {
+        if let Some((error, JobKind::Probe | JobKind::Download)) = &self.error {
             ui.colored_label(ERROR, error);
+        }
+        if self.translator.tab != SourceTab::SelfHost {
+            let address = if self.translator.connecting {
+                &self.api_url
+            } else {
+                self.cfg.connection.api_url.as_deref().unwrap_or("")
+            };
+            if let Some((base, error)) = &self.model_list_error {
+                if *base == provider::normalize_base(address) {
+                    ui.colored_label(ERROR, error);
+                }
+            }
         }
     }
 
     fn in_use_strip(&mut self, ui: &mut egui::Ui) {
         let (source, place) = self.translator_location();
+        let support = if source != SourceTab::SelfHost && !place.is_empty() {
+            let model = self.cfg.connection.model.as_deref().unwrap_or_default();
+            provider::cached_thinking_support(&place, model).unwrap_or(ThinkingSupport::None)
+        } else {
+            ThinkingSupport::None
+        };
         theme::card().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_width(ui.available_width());
-                ui.colored_label(ACCENT, "IN USE");
-                ui.label(
-                    RichText::new(self.translator_name())
-                        .strong()
-                        .color(theme::INK),
-                );
-                if !place.is_empty() {
-                    pill(ui, source.label(), theme::MUTED);
-                    ui.label(dim(&place));
-                }
-                if let Some(speed) = self.translator.last_speed {
-                    ui.label(dim(&format!("{} lines/min last run", format_count(speed))));
-                }
-                let status = if place.is_empty() {
-                    "Set up a translator"
-                } else if self.managed_fit_issue().is_some() {
-                    "Can't run on this PC"
-                } else if self.model_pending().is_ok_and(|model| model.is_some()) {
-                    "Download needed"
-                } else if self.translator.tested || self.translator.last_speed.is_some() {
-                    "Ready"
-                } else {
-                    "Selected"
-                };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), theme::TOUCH),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let status = if place.is_empty() {
+                        "Set up a translator"
+                    } else if self.managed_fit_issue().is_some() {
+                        "Can't run on this PC"
+                    } else if self.model_pending().is_ok_and(|model| model.is_some()) {
+                        "Download needed"
+                    } else if self.translator.tested || self.translator.last_speed.is_some() {
+                        "Ready"
+                    } else {
+                        "Selected"
+                    };
                     let setup = self.translation_setup_reason();
                     if available(
                         ui,
@@ -465,13 +534,78 @@ impl App {
                     {
                         self.test_active();
                     }
-                    pill(ui, status, self.status_color());
-                });
-            });
+                    compact_pill(ui, status, self.status_color());
+                    if let Some(choice) = thinking_menu(ui, &self.cfg, support, self.busy_reason())
+                    {
+                        self.save_thinking_choice(choice);
+                    }
+                    // Draw the actions first so long model names and addresses
+                    // can only use the space left over on the strip.
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.colored_label(ACCENT, "IN USE");
+                        let max_text = ui.available_width() / 3.0;
+                        let name = self.translator_name();
+                        ui.scope(|ui| {
+                            ui.set_max_width(max_text);
+                            ui.add(
+                                egui::Label::new(RichText::new(&name).strong().color(theme::INK))
+                                    .truncate(),
+                            )
+                            .on_hover_text(name);
+                        });
+                        if !place.is_empty() {
+                            pill(ui, source.label(), theme::MUTED);
+                            ui.scope(|ui| {
+                                ui.set_max_width(max_text);
+                                ui.add(egui::Label::new(dim(&place)).truncate())
+                                    .on_hover_text(&place);
+                            });
+                        }
+                        if let Some(speed) = self.translator.last_speed {
+                            ui.add(
+                                egui::Label::new(dim(&format!(
+                                    "{} lines/min last run",
+                                    format_count(speed)
+                                )))
+                                .truncate(),
+                            );
+                        }
+                    });
+                },
+            );
             // Inside the same card: the page must still fit the smallest window.
             ui.spacing_mut().item_spacing.y = 4.0;
+            let (source, target) = self.picker_pair();
+            if let Some(issue) = self.managed_pair_issue(&source, &target) {
+                ui.colored_label(WARN, issue);
+            }
             ui.label(dim(ONE_MODEL)).on_hover_text(ONE_MODEL_DETAIL);
         });
+    }
+
+    fn save_thinking_choice(&mut self, choice: &str) {
+        let mut changes = Map::from_iter([("no_thinking".into(), (choice == "off").into())]);
+        match choice {
+            "off" => (),
+            "on" => {
+                if config::thinking_level(&self.cfg) == "off" {
+                    changes.insert(
+                        "thinking_effort".into(),
+                        config::DEFAULT_THINKING_EFFORT.into(),
+                    );
+                }
+            }
+            level => {
+                changes.insert("thinking_effort".into(), level.into());
+            }
+        }
+        match config::save_config(&changes) {
+            Ok(()) => {
+                self.cfg.extend(changes);
+                self.settings_error = None;
+            }
+            Err(error) => self.settings_error = Some(format!("Could not save Thinking. {error:#}")),
+        }
     }
 
     fn pair_picker(&mut self, ui: &mut egui::Ui) -> Result<LanguagePair, String> {
@@ -563,7 +697,7 @@ impl App {
                 &empty
             }
         };
-        let rows =
+        let mut rows =
             match speed::ranked_models(pair.as_ref().ok(), &hardware, cpu_only, resources, history)
             {
                 Ok(rows) => rows,
@@ -572,7 +706,20 @@ impl App {
                     return;
                 }
             };
-        let recommended = speed::best_for_pair(&rows).map(|row| row.entry);
+        let store = DownloadStore::new(config::app_dir());
+        rows.retain(|row| store.offered(row.entry));
+        let recommended = match pair
+            .as_ref()
+            .ok()
+            .map(|pair| runtime::recommendation_for_pair(pair, &hardware, cpu_only))
+            .transpose()
+        {
+            Ok(recommended) => recommended.flatten(),
+            Err(error) => {
+                ui.colored_label(ERROR, format!("{error:#}"));
+                return;
+            }
+        };
         let active = self.managed_entry().ok().flatten();
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
@@ -586,7 +733,7 @@ impl App {
             for row in rows {
                 ui.separator();
                 let model = row.entry;
-                let fit = row.fit;
+                let fit = &row.fit;
                 let selected = active.is_some_and(|active| active.id == model.id);
                 let state = self.model_state(model);
                 let download_now = self
@@ -595,29 +742,44 @@ impl App {
                     .is_some_and(|active| active.id == model.id);
                 let evidence = row.evidence;
                 let speed = row.speed;
+                let unsupported = row.unsupported.as_deref();
                 table_row(ui, width, COLUMNS, 48.0, |column, ui| match column {
                     0 => {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&model.display_name)
-                                    .strong()
-                                    .color(theme::INK),
+                        let name = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&model.display_name).strong().color(
+                                        if unsupported.is_some() {
+                                            theme::MUTED
+                                        } else {
+                                            theme::INK
+                                        },
+                                    ),
+                                )
+                                .truncate(),
                             )
-                            .truncate(),
-                        )
-                        .on_hover_text(&model.display_name);
+                            .on_hover_text(&model.display_name);
+                        if let Some(reason) = unsupported {
+                            name.on_hover_text(reason);
+                        }
                         if fit.fit != Fit::Recommended {
                             let color = if fit.fit == Fit::WontFit { ERROR } else { WARN };
                             compact_pill(ui, "!", color).on_hover_text(&fit.reason);
                         } else if speed.is_some_and(|speed| speed.low_vram) {
                             compact_pill(ui, "!", WARN).on_hover_text(speed::LOW_VRAM_WARNING);
                         }
+                        if model.cpu_only_option() && unsupported.is_none() {
+                            compact_pill(ui, "fastest on CPU", ACCENT);
+                        }
                         if recommended.is_some_and(|entry| entry.id == model.id) {
-                            compact_pill(ui, "best for this pair", ACCENT);
+                            compact_pill(ui, "best for this pair", ACCENT)
+                                .on_hover_text(model.licence.notice());
                         }
                     }
                     1 => {
-                        if let Some(row) = evidence {
+                        if let Some(reason) = unsupported {
+                            ui.label(dim("Other pair")).on_hover_text(reason);
+                        } else if let Some(row) = evidence {
                             let mut details =
                                 format!("Synthetic {}", row.synthetic.rating_detail());
                             if let Some(human) = row.human {
@@ -635,7 +797,7 @@ impl App {
                         }
                     }
                     2 => {
-                        ui.label(dim(&file_size(model.download.bytes)));
+                        ui.label(dim(&file_size(model.download_bytes())));
                     }
                     3 => {
                         if let Some(speed) = speed {
@@ -655,17 +817,12 @@ impl App {
                         }
                     }
                     4 => {
-                        if let Some(row) = evidence {
-                            let quality = row.quality();
+                        if let Some(quality) = row.quality_score() {
                             metric_meter(
                                 ui,
                                 (quality / 20.0).round() as usize,
                                 &format!("{quality:.1}"),
-                                if row.human.is_some() {
-                                    "chrF2 against human references"
-                                } else {
-                                    "chrF2 against aligned synthetic references"
-                                },
+                                "Composite quality score from the held-out benchmark",
                             );
                         } else {
                             ui.label(dim("—"));
@@ -676,13 +833,28 @@ impl App {
                             if download_now {
                                 pill(ui, "downloading", ACCENT);
                             } else {
-                                self.model_actions(ui, model, selected, &state, &hardware);
+                                self.model_actions(
+                                    ui,
+                                    model,
+                                    selected,
+                                    &state,
+                                    &hardware,
+                                    unsupported,
+                                );
                             }
                         });
                     }
                 });
             }
         });
+        // The pair captures show the end of the table, where pair-specific
+        // models are listed.
+        #[cfg(all(debug_assertions, not(test)))]
+        if self.screenshot_scene("translator-pair-ja-en")
+            || self.screenshot_scene("translator-pair-ja-fr")
+        {
+            ui.scroll_to_cursor(Some(Align::BOTTOM));
+        }
         if let Some(model) = self.translator.download {
             let snapshot = self.snapshot();
             let fraction = snapshot.done as f32 / snapshot.total.max(1) as f32;
@@ -692,7 +864,7 @@ impl App {
                     ui.label(dim(&format!(
                         "{} of {}",
                         file_size(snapshot.done as u64),
-                        file_size(model.download.bytes)
+                        file_size(model.download_bytes())
                     )));
                     if ui.button("Cancel").clicked() {
                         if let Some(cancel) = &self.cancel {
@@ -702,6 +874,7 @@ impl App {
                 });
                 ui.add(egui::ProgressBar::new(fraction).show_percentage());
                 ui.label(dim("Resumes if interrupted · checked before first use"));
+                licence_notice(ui, &model.licence);
             });
         }
         self.your_models(ui, &hardware, pair.as_ref().ok());
@@ -714,6 +887,7 @@ impl App {
         selected: bool,
         state: &anyhow::Result<ModelState>,
         hardware: &Hardware,
+        unsupported: Option<&str>,
     ) {
         let state = match state {
             Ok(state) => *state,
@@ -729,8 +903,8 @@ impl App {
                         if selected {
                             self.reset_managed_session();
                         }
-                        if let Err(error) = DownloadStore::new(config::app_dir())
-                            .remove_model(&model.download.file_name)
+                        if let Err(error) =
+                            DownloadStore::new(config::app_dir()).remove_catalogue_model(model)
                         {
                             self.settings_error =
                                 Some(format!("Could not remove model: {error:#}"));
@@ -745,7 +919,9 @@ impl App {
                 pill(ui, "✓ in use", theme::OK);
             } else if available(
                 ui,
-                self.model_fit_reason(model, hardware)
+                unsupported
+                    .map(str::to_owned)
+                    .or_else(|| self.model_fit_reason(model, hardware))
                     .as_deref()
                     .or_else(|| self.switch_reason()),
                 egui::Button::new("Use"),
@@ -762,9 +938,14 @@ impl App {
             };
             if available(
                 ui,
-                self.model_action_reason(model, hardware).as_deref(),
+                unsupported
+                    .map(str::to_owned)
+                    .or_else(|| self.model_action_reason(model, hardware))
+                    .as_deref(),
                 egui::Button::new(label),
             )
+            .on_hover_text(model.licence.notice())
+            .on_disabled_hover_text(model.licence.notice())
             .clicked()
             {
                 self.download_model(model);
@@ -794,6 +975,7 @@ impl App {
                     {
                         self.translator.local = None;
                         self.check_local();
+                        self.refresh_models();
                     }
                 });
                 pair
@@ -1012,7 +1194,7 @@ impl App {
                                     if available(
                                         ui,
                                         self.busy_reason(),
-                                        egui::Button::new("Set price or API key"),
+                                        egui::Button::new("Edit connection"),
                                     )
                                     .clicked()
                                     {
@@ -1021,6 +1203,8 @@ impl App {
                                             &profile.address,
                                             &profile.model,
                                         );
+                                        self.translator.draft_connection = Some(profile.clone());
+                                        self.refresh_models();
                                         self.translator.draft_price = profile
                                             .price_per_million
                                             .map_or_else(String::new, |price| price.to_string());
@@ -1257,6 +1441,7 @@ impl App {
                                 &service.address,
                                 service.models.first().map_or("", String::as_str),
                             );
+                            self.refresh_models();
                         }
                     });
                 }
@@ -1268,17 +1453,53 @@ impl App {
         self.translator.connecting = true;
         self.translator.draft_name = name.into();
         self.translator.draft_price.clear();
+        self.translator.draft_connection = None;
+        self.model_list_error = None;
+        self.model_list_request += 1;
+        self.model_list_pending = false;
         self.api_url = address.into();
         self.api_key.clear();
         self.model = model.into();
         self.model_filter.clear();
     }
 
+    pub(super) fn draft_endpoint_settings(&self) -> Result<config::Settings, String> {
+        let address = settings::validated_endpoint(self.api_url.trim())?;
+        let base = provider::normalize_base(&address);
+        let mut cfg = self.cfg.clone();
+        let active = config::active_connection(&cfg).map_err(|error| error.to_string())?;
+        let draft = self
+            .translator
+            .draft_connection
+            .as_ref()
+            .filter(|profile| provider::normalize_base(&profile.address) == base);
+        let use_config_key =
+            provider::normalize_base(cfg.connection.api_url.as_deref().unwrap_or("")) == base
+                && active.as_ref().map(|profile| &profile.id) == draft.map(|profile| &profile.id);
+        if !use_config_key {
+            cfg.connection.api_key = None;
+        }
+        if !self.api_key.trim().is_empty() {
+            cfg.connection.api_key = Some(self.api_key.trim().to_owned());
+        }
+        cfg.connection.active_connection = draft.map(|profile| profile.id.clone());
+        cfg.connection.api_url = Some(base);
+        cfg.connection.model = Some(self.model.trim().to_owned());
+        Ok(cfg)
+    }
+
     pub(super) fn external_form(&mut self, ui: &mut egui::Ui) {
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Add connection").strong());
+                ui.label(
+                    RichText::new(if self.translator.draft_connection.is_some() {
+                        "Edit connection"
+                    } else {
+                        "Add connection"
+                    })
+                    .strong(),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(dim("Any OpenAI-compatible server"));
                 });
@@ -1301,6 +1522,8 @@ impl App {
                         .changed()
                         {
                             self.api_key.clear();
+                            self.model_list_request += 1;
+                            self.model_list_pending = false;
                         }
                         ui.end_row();
                         ui.label(dim("API key"));
@@ -1325,8 +1548,17 @@ impl App {
                                 model_combo(ui, &mut self.model, &mut self.model_filter, &rows);
                                 available(
                                     ui,
-                                    base.is_empty().then_some("Enter a server address first."),
-                                    egui::Button::new("List models"),
+                                    if base.is_empty() {
+                                        Some("Enter a server address first.")
+                                    } else {
+                                        self.model_list_pending
+                                            .then_some("Wait for the current model listing.")
+                                    },
+                                    egui::Button::new(if self.model_list_pending {
+                                        "Listing models…"
+                                    } else {
+                                        "List models"
+                                    }),
                                 )
                                 .clicked()
                             })
@@ -1334,7 +1566,7 @@ impl App {
                         ui.end_row();
                         if !self.model.trim().is_empty()
                             && !served.is_empty()
-                            && !served.iter().any(|model| model == self.model.trim())
+                            && !served.iter().any(|model| model.id == self.model.trim())
                         {
                             ui.label("");
                             ui.colored_label(WARN, unlisted_model_note(self.model.trim(), &base));
@@ -1370,6 +1602,9 @@ impl App {
                     if ui.button("Cancel").clicked() {
                         self.translator.connecting = false;
                         self.api_key.clear();
+                        self.model_list_error = None;
+                        self.model_list_request += 1;
+                        self.model_list_pending = false;
                     }
                     if !self.api_url.trim().is_empty()
                         && Privacy::for_address(&self.api_url) == Privacy::Internet
@@ -1408,14 +1643,17 @@ impl App {
     }
 
     fn test_and_save(&mut self) {
-        let base = match settings::validated_endpoint(self.api_url.trim()) {
-            Ok(base) if !base.is_empty() => provider::normalize_base(&base),
-            Ok(_) => return,
+        let cfg = match self.draft_endpoint_settings() {
+            Ok(cfg) => cfg,
             Err(error) => {
                 self.settings_error = Some(error);
                 return;
             }
         };
+        let base = cfg.connection.api_url.clone().unwrap_or_default();
+        if base.is_empty() {
+            return;
+        }
         let price = self.translator.draft_price.trim();
         let price_per_million = if price.is_empty() {
             None
@@ -1431,46 +1669,31 @@ impl App {
             return;
         };
         let name = self.translator.draft_name.trim().to_owned();
-        let key = std::mem::take(&mut self.api_key);
+        let explicit_key = !self.api_key.trim().is_empty();
+        self.api_key.clear();
         let model = self.model.trim().to_owned();
-        let existing = self.external_connections().ok().and_then(|profiles| {
-            profiles.into_iter().find(|profile| {
-                profile.has_key
-                    && profile.name == name
-                    && profile.address == base
-                    && (model.is_empty() || profile.model == model)
-            })
-        });
+        let saved_id = cfg.connection.active_connection.clone();
         self.settings_error = None;
+        self.model_list_error = None;
         self.spawn(JobKind::Probe, move |tx, _, _| {
-            let mut model = model;
-            let mut saved_key = None;
-            let mut saved_id = None;
-            if key.is_empty() {
-                if let Some(profile) = existing {
-                    saved_key = config::saved_connection_key(&profile.id)
-                        .map_err(|_| "The API key could not be read from the OS keychain. Re-enter it to test this connection.".to_owned())?;
-                    model = profile.model;
-                    saved_id = Some(profile.id);
-                }
-            }
-            let model = provider::test_connection(&base, &model, saved_key.as_deref().unwrap_or(&key))
+            let key = config::endpoint_key(&cfg).map_err(|error| error.to_string())?;
+            let model = provider::test_connection(&base, &model, &key)
                 .map_err(|error| format!("{error:#}"))?;
-            let id = config::connection_id(&name, &base, &model);
-            let key_to_store = if saved_id.as_deref() == Some(&id) {
+            let key_to_store = if saved_id.is_some() && !explicit_key {
                 ""
             } else {
-                saved_key.as_deref().unwrap_or(&key)
+                &key
             };
             let profile = Connection {
-                id,
+                id: saved_id.unwrap_or_else(|| config::connection_id(&name, &base, &model)),
                 name,
                 address: base,
                 model: model.clone(),
                 price_per_million,
-                has_key: !key.is_empty() || saved_key.is_some(),
+                has_key: !key.is_empty(),
             };
-            let changes = config::save_connection(profile, key_to_store).map_err(|error| format!("{error:#}"))?;
+            let changes = config::save_connection(profile, key_to_store)
+                .map_err(|error| format!("{error:#}"))?;
             let _ = tx.send(Msg::ConnectionSaved(changes));
             Ok(format!("{model} answered the connection test"))
         });
@@ -1522,6 +1745,64 @@ fn tab_button(ui: &mut egui::Ui, tab: SourceTab, label: String, selected: &mut S
             (2.0, ACCENT),
         );
     }
+}
+
+fn thinking_menu(
+    ui: &mut egui::Ui,
+    cfg: &Settings,
+    support: ThinkingSupport,
+    busy: Option<&str>,
+) -> Option<&'static str> {
+    const LEVELS: &[(&str, &str)] = &[
+        ("off", "Off"),
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "Extra high"),
+    ];
+    const SWITCH: &[(&str, &str)] = &[("off", "Off"), ("on", "On")];
+    let level = if cfg.translation.no_thinking == Some(true) {
+        "off"
+    } else {
+        config::thinking_level(cfg)
+    };
+    let (current, options) = match support {
+        ThinkingSupport::None => return None,
+        ThinkingSupport::OnOff => (if level == "off" { "off" } else { "on" }, SWITCH),
+        ThinkingSupport::Levels => (level, LEVELS),
+    };
+    let label = match current {
+        "minimal" => "Minimal",
+        "max" => "Max",
+        _ => options.iter().find(|(value, _)| *value == current)?.1,
+    };
+    available_ui(ui, busy, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(190.0, theme::TOUCH),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let label_id = ui.label(dim("Thinking")).id;
+                let combo = egui::ComboBox::from_id_salt("translator_thinking")
+                    .width(116.0)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        let mut choice = None;
+                        for &(value, label) in options {
+                            if ui.selectable_label(current == value, label).clicked()
+                                && current != value
+                            {
+                                choice = Some(value);
+                            }
+                        }
+                        choice
+                    });
+                combo.response.labelled_by(label_id);
+                combo.inner.flatten()
+            },
+        )
+        .inner
+    })
+    .inner
 }
 
 fn pill(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
@@ -1636,6 +1917,74 @@ fn default_pair_source(entries: &[Entry], configured: &str) -> String {
         .to_owned()
 }
 
+impl App {
+    /// The licence confirmation a download waits for, in the style of the
+    /// other confirmations: the licence, its conditions and link, then
+    /// Cancel or accept and download.
+    pub(super) fn licence_overlay(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.licence_prompt else {
+            return;
+        };
+        let model = request.model;
+        egui::Modal::new(egui::Id::new("licence_confirm")).show(ctx, |ui| {
+            ui.heading(format!("Accept the licence for {}?", model.display_name));
+            ui.set_max_width(510.0);
+            licence_notice(ui, &model.licence);
+            ui.add(egui::Label::new(dim(&model.licence.reason)).wrap());
+            ui.add(
+                egui::Label::new(dim(
+                    "RPGMrt remembers your answer and asks again only if these conditions change.",
+                ))
+                .wrap(),
+            );
+            if let Some(error) = &self.settings_error {
+                ui.colored_label(ERROR, error);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    self.licence_prompt = None;
+                }
+                if available(
+                    ui,
+                    self.busy_reason(),
+                    egui::Button::new("Accept and download"),
+                )
+                .clicked()
+                {
+                    self.accept_licence();
+                }
+            });
+        });
+    }
+
+    /// Record the waiting download's licence as accepted, then download.
+    pub(super) fn accept_licence(&mut self) {
+        let Some(request) = self.licence_prompt else {
+            return;
+        };
+        let accepted = config::with_accepted_licence(&self.cfg, &request.model.licence);
+        if self.set_setting(config::ACCEPTED_LICENCES_KEY, accepted) {
+            self.licence_prompt = None;
+            self.request_model_download(request);
+        }
+    }
+}
+
+/// The model's licence with the download, with a link when it has one.
+fn licence_notice(ui: &mut egui::Ui, licence: &runtime::Licence) {
+    ui.horizontal_wrapped(|ui| {
+        let mut text = format!("Licence: {}", licence.id);
+        if let Some(terms) = &licence.terms {
+            text.push_str(" · ");
+            text.push_str(terms);
+        }
+        ui.label(dim(&text));
+        if let Some(url) = &licence.url {
+            ui.hyperlink_to("Licence terms", url);
+        }
+    });
+}
+
 fn can_download(entry: &CatalogueEntry, hardware: &Hardware, cpu_only: bool) -> bool {
     entry.match_hardware(hardware, cpu_only).fit != Fit::WontFit
 }
@@ -1664,13 +2013,223 @@ go to the new model. Lines already translated are not asked again.";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn thinking_test_home(test: &str) -> bool {
+        const CHILD: &str = "RPGMRT_GUI_THINKING_SUBPROCESS";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let home = crate::runtime::tests::TestHome::new();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::{test}")])
+            .env(CHILD, "1")
+            .env("RPGMRT_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        false
+    }
+
+    fn thinking_test_app(model: &str) -> App {
+        let mut app = App::default();
+        app.cfg
+            .insert(TRANSLATOR_KEY.into(), Translator::Endpoint.setting());
+        app.cfg
+            .insert("api_url".into(), "http://fixture.invalid".into());
+        app.cfg.insert("model".into(), model.into());
+        app.translator.tested = true;
+        app
+    }
+
+    fn save_thinking_fixture(app: &App, knob: Option<Value>) {
+        let mut profile = provider::Profile {
+            base: app.cfg.connection.api_url.clone().unwrap(),
+            model: app.cfg.connection.model.clone().unwrap(),
+            think_knob: knob,
+            ..Default::default()
+        };
+        let version = profile.to_value()["verdict_version"].clone();
+        profile.verified.insert("reason_probe".into(), version);
+        provider::store_profile(&profile);
+    }
+
+    fn draw_thinking_strip(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                super::super::window_state::MIN_SIZE,
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.in_use_strip(ui));
+        })
+        .shapes
+        .into_iter()
+        .filter_map(|shape| match shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn thinking_text(painted: &[(String, egui::Rect)], label: &str) -> egui::Rect {
+        painted
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("missing {label} in {painted:?}"))
+            .1
+    }
+
+    fn click_thinking_text(ctx: &egui::Context, app: &mut App, position: egui::Pos2) {
+        for pressed in [true, false] {
+            draw_thinking_strip(
+                ctx,
+                app,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn thinking_menu_draws_levels_a_switch_or_nothing() {
+        if !thinking_test_home("thinking_menu_draws_levels_a_switch_or_nothing") {
+            return;
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let model = "Example model ".repeat(20);
+        let mut app = thinking_test_app(model.trim_end());
+        let has_menu = |app: &mut App| {
+            draw_thinking_strip(&ctx, app, vec![])
+                .iter()
+                .any(|(text, _)| text == "Thinking")
+        };
+        assert!(!has_menu(&mut app));
+        save_thinking_fixture(&app, None);
+        assert!(!has_menu(&mut app));
+
+        save_thinking_fixture(&app, Some(json!({"reasoning_effort": "none"})));
+        for (effort, label) in [("minimal", "Minimal"), ("max", "Max")] {
+            app.cfg.translation.thinking_effort = Some(effort.into());
+            let strip = draw_thinking_strip(&ctx, &mut app, vec![]);
+            let menu = thinking_text(&strip, "Thinking");
+            let selected = thinking_text(&strip, label);
+            let status = thinking_text(&strip, "Ready");
+            let test = thinking_text(&strip, "Test");
+            assert!(
+                menu.right() < selected.left() && selected.right() < status.left(),
+                "{strip:?}"
+            );
+            assert!(
+                status.right() < test.left()
+                    && test.right() < super::super::window_state::MIN_SIZE.x
+            );
+            assert!((test.center().y - menu.center().y).abs() < 5.0);
+            assert!(test.bottom() < 60.0);
+            assert_eq!(app.cfg.translation.thinking_effort.as_deref(), Some(effort));
+        }
+        let strip = draw_thinking_strip(&ctx, &mut app, vec![]);
+        click_thinking_text(&ctx, &mut app, thinking_text(&strip, "Max").center());
+        let popup = draw_thinking_strip(&ctx, &mut app, vec![]);
+        for level in ["Off", "Low", "Medium", "High", "Extra high"] {
+            thinking_text(&popup, level);
+        }
+
+        let switch_ctx = egui::Context::default();
+        theme::install(&switch_ctx);
+        save_thinking_fixture(&app, Some(json!({"think": false})));
+        let strip = draw_thinking_strip(&switch_ctx, &mut app, vec![]);
+        click_thinking_text(&switch_ctx, &mut app, thinking_text(&strip, "On").center());
+        let popup = draw_thinking_strip(&switch_ctx, &mut app, vec![]);
+        thinking_text(&popup, "Off");
+        assert!(!popup.iter().any(|(text, _)| text == "Low"));
+
+        app.job = Some(JobKind::Probe);
+        let busy_ctx = egui::Context::default();
+        theme::install(&busy_ctx);
+        let strip = draw_thinking_strip(&busy_ctx, &mut app, vec![]);
+        click_thinking_text(&busy_ctx, &mut app, thinking_text(&strip, "On").center());
+        let strip = draw_thinking_strip(&busy_ctx, &mut app, vec![]);
+        assert!(!strip.iter().any(|(text, _)| text == "Off"));
+        app.job = None;
+
+        app.cfg.insert("model".into(), "index-translate-9b".into());
+        save_thinking_fixture(&app, Some(json!({"reasoning_effort": "none"})));
+        assert!(!has_menu(&mut app));
+        app.cfg.insert(
+            TRANSLATOR_KEY.into(),
+            Translator::Managed("index-translate-9b").setting(),
+        );
+        assert!(!has_menu(&mut app));
+    }
+
+    #[test]
+    fn thinking_menu_saves_the_choice_and_keeps_a_switch_level() {
+        if !thinking_test_home("thinking_menu_saves_the_choice_and_keeps_a_switch_level") {
+            return;
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = thinking_test_app("fixture-model");
+        app.cfg.translation.no_thinking = Some(true);
+        app.cfg.translation.thinking_effort = Some("max".into());
+        save_thinking_fixture(&app, Some(json!({"reasoning_effort": "none"})));
+        let strip = draw_thinking_strip(&ctx, &mut app, vec![]);
+        click_thinking_text(&ctx, &mut app, thinking_text(&strip, "Off").center());
+        let popup = draw_thinking_strip(&ctx, &mut app, vec![]);
+        click_thinking_text(&ctx, &mut app, thinking_text(&popup, "High").center());
+        let saved = config::try_load_config().unwrap();
+        assert_eq!(saved.translation.no_thinking, Some(false));
+        assert_eq!(saved.translation.thinking_effort.as_deref(), Some("high"));
+
+        app.save_thinking_choice("off");
+        assert_eq!(
+            config::try_load_config().unwrap().translation.no_thinking,
+            Some(true)
+        );
+        app.save_thinking_choice("on");
+        let saved = config::try_load_config().unwrap();
+        assert_eq!(saved.translation.no_thinking, Some(false));
+        assert_eq!(saved.translation.thinking_effort.as_deref(), Some("high"));
+
+        app.cfg.translation.thinking_effort = Some("off".into());
+        app.save_thinking_choice("on");
+        let saved = config::try_load_config().unwrap();
+        assert_eq!(
+            saved.translation.thinking_effort.as_deref(),
+            Some(config::DEFAULT_THINKING_EFFORT)
+        );
+    }
 
     #[test]
     fn default_pair_uses_the_most_common_known_source_and_counts_aliases_together() {
         let entry = |source: Option<&str>, supported| Entry {
             path: PathBuf::from("synthetic"),
             name: String::new(),
-            engine: String::new(),
+            engine: crate::engine::EngineKind::Unknown,
             title: String::new(),
             progress: None,
             source: source.map(str::to_owned),
@@ -1699,6 +2258,40 @@ mod tests {
         assert_eq!(default_pair_source(&[], "auto"), "");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_active_accepts_a_ready_pipe_sidecar() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = crate::runtime::tests::TestHome::new();
+        let script = home.path().join("sidecar");
+        std::fs::write(&script, "#!/bin/bash\nprintf RCT1\nIFS= read -r command\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let id = "quickmt-ja-en-v2";
+        let mut app = App::default();
+        let hardware = Arc::new(Hardware::default());
+        app.cfg.insert(
+            config::TRANSLATOR_KEY.into(),
+            Translator::Managed(id).setting(),
+        );
+        app.translator.hardware = Some(hardware.clone());
+        let session = runtime::ManagedSession::with_fake_server(script);
+        session
+            .ensure(home.path(), id, &hardware, app.cpu_only(), |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        app.translator.session = Arc::new(session);
+        app.test_active();
+        let ctx = egui::Context::default();
+        let started = Instant::now();
+        while app.job.is_some() && started.elapsed() < Duration::from_secs(5) {
+            app.pump(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.translator.tested, "{:?}", app.settings_error);
+    }
+
     #[test]
     fn a_model_that_cannot_fit_disables_download() {
         let model = runtime::catalogue_model("gemma-4-12b").unwrap();
@@ -1716,8 +2309,11 @@ mod tests {
     fn self_host_draws_the_selected_pairs_in_quality_order_and_puts_unrunnable_models_last() {
         let ctx = egui::Context::default();
         let mut app = App::default();
+        // A replaced model is listed only where its download is complete.
+        let store = DownloadStore::new(config::app_dir());
         let entries: Vec<_> = runtime::catalogue_models()
             .unwrap()
+            .filter(|entry| store.offered(entry))
             .map(|entry| entry.display_name.as_str())
             .collect();
         let mut draw = |source: &str, target: &str, hardware: Hardware| {
@@ -1755,15 +2351,31 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        // A pair-specific model stays listed for other pairs, last.
         let japanese = draw("Japanese", "English", Hardware::preview("desktop"));
         let french = draw("English", "French", Hardware::preview("desktop"));
         assert_eq!(japanese.len(), entries.len(), "{japanese:?}");
         assert_eq!(french.len(), entries.len(), "{french:?}");
+        let restricted: Vec<_> = runtime::catalogue_models()
+            .unwrap()
+            .filter(|entry| {
+                !runtime::prompt_profile(&entry.prompt_profile)
+                    .unwrap()
+                    .directions
+                    .is_empty()
+            })
+            .map(|entry| entry.display_name.clone())
+            .collect();
+        assert!(!restricted.is_empty());
+        assert!(french[french.len() - restricted.len()..]
+            .iter()
+            .all(|name| restricted.contains(name)));
         assert_ne!(japanese, french);
         let index =
             |rows: &[String], name: &str| rows.iter().position(|entry| entry == name).unwrap();
         assert!(index(&japanese, "Index-Translate 9B") < index(&japanese, "Index-Translate 2B"));
-        assert!(index(&french, "Index-Translate 2B") < index(&french, "Index-Translate 9B"));
+        assert!(index(&japanese, "Index-Translate 9B") < index(&japanese, "Hunyuan Hy-MT3 1.8B"));
+        assert!(index(&french, "Hunyuan Hy-MT3 1.8B") < index(&french, "Index-Translate 2B"));
 
         let mut low = Hardware::preview("cpu");
         low.ram_bytes = Some(6 << 30);
@@ -1771,6 +2383,130 @@ mod tests {
         assert!(
             index(&constrained, "Index-Translate 2B") < index(&constrained, "Index-Translate 9B")
         );
+    }
+
+    #[test]
+    fn a_pair_specific_model_is_listed_disabled_for_another_pair_and_warned_in_use() {
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        app.translator.hardware = Some(Arc::new(Hardware::preview("desktop")));
+        app.translator.speed_data = Some((
+            Instant::now(),
+            Resources {
+                free_vram_bytes: Some(15 << 30),
+                free_ram_bytes: Some(64 << 30),
+                cpu_cores: 16,
+            },
+            Ok(History::default()),
+        ));
+        let plamo = runtime::catalogue_model("plamo-3-translate-0-8b").unwrap();
+        let hy = runtime::catalogue_model("hunyuan-hy-mt3-1-8b").unwrap();
+        app.cfg.insert(
+            TRANSLATOR_KEY.into(),
+            Translator::Managed(&plamo.id).setting(),
+        );
+        // Downloaded, so the rows offer Use; Hy-MT3 too, for an enabled Use.
+        app.translator.preview_downloaded = Some(&plamo.id);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 2000.0),
+            )),
+            ..Default::default()
+        };
+        // (text, row y, colours) of every painted text. A disabled widget
+        // is painted faded, so its colours differ from an enabled button's.
+        type Painted = (String, f32, String);
+        let draw = |app: &mut App, target: &str| -> Vec<Painted> {
+            app.translator.pair_source = Some("Japanese".into());
+            app.translator.pair_target = Some(target.into());
+            let out = ctx.run(input(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.in_use_strip(ui);
+                    app.self_host(ui);
+                });
+            });
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.pos.y,
+                        format!(
+                            "{:?} {:?} {:?} {}",
+                            text.fallback_color,
+                            text.override_text_color,
+                            text.galley
+                                .job
+                                .sections
+                                .iter()
+                                .map(|section| section.format.color)
+                                .collect::<Vec<_>>(),
+                            text.opacity_factor
+                        ),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        let row_of = |texts: &[Painted], name: &str| {
+            // The last match: the in-use strip above the table names it too.
+            let y = texts
+                .iter()
+                .rev()
+                .find(|(text, ..)| text == name)
+                .unwrap()
+                .1;
+            texts
+                .iter()
+                .filter(|(_, row, _)| (row - y).abs() < 20.0)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // The row's Download or Use button, whichever this PC's files offer.
+        let paint = |row: &[Painted], label: &str| {
+            row.iter()
+                .find(|(text, ..)| {
+                    text == label || (label == "action" && (text == "Download" || text == "Use"))
+                })
+                .map(|(.., colours)| colours.clone())
+                .unwrap_or_else(|| panic!("{label} missing from {row:?}"))
+        };
+
+        let french = draw(&mut app, "French");
+        let all: Vec<_> = french.iter().map(|(text, ..)| text.as_str()).collect();
+        assert!(
+            all.iter().any(|text| text
+                .contains("This model translates only Japanese → English, not Japanese → French")),
+            "{all:?}"
+        );
+        // Hy-MT3 translates any pair: its button is the enabled reference.
+        let enabled = paint(&row_of(&french, &hy.display_name), "action");
+        let plamo_row = row_of(&french, &plamo.display_name);
+        assert!(
+            plamo_row.iter().any(|(text, ..)| text == "Other pair"),
+            "{plamo_row:?}"
+        );
+        // The 2B's Download (or Use) is disabled.
+        let other = runtime::catalogue_model("plamo-3-translate-2b").unwrap();
+        let other_row = row_of(&french, &other.display_name);
+        assert!(other_row.iter().any(|(text, ..)| text == "Other pair"));
+        assert_ne!(paint(&other_row, "action"), enabled, "{other_row:?}");
+
+        // Another model in use, the 0.8B downloaded: its Use is disabled.
+        app.cfg
+            .insert(TRANSLATOR_KEY.into(), Translator::Managed(&hy.id).setting());
+        let french = draw(&mut app, "French");
+        assert_ne!(paint(&row_of(&french, &plamo.display_name), "Use"), enabled);
+        assert!(!french
+            .iter()
+            .any(|(text, ..)| text.contains("translates only")));
+
+        // Its own pair: enabled, no warning.
+        let english = draw(&mut app, "English");
+        let plamo_row = row_of(&english, &plamo.display_name);
+        assert_eq!(paint(&plamo_row, "Use"), enabled, "{plamo_row:?}");
+        assert!(!plamo_row.iter().any(|(text, ..)| text == "Other pair"));
     }
 
     #[test]
@@ -1791,7 +2527,13 @@ mod tests {
             }],
         }))
         .unwrap();
-        let models = runtime::catalogue_models().unwrap().count();
+        let store = DownloadStore::new(config::app_dir());
+        let models = runtime::catalogue_models()
+            .unwrap()
+            .filter(|model| {
+                store.offered(model) && model.match_hardware(&hardware, false).fit != Fit::WontFit
+            })
+            .count();
         app.translator.hardware = Some(hardware.into());
         app.translator.pair_source = Some("Japanese".into());
         app.translator.pair_target = Some("English".into());

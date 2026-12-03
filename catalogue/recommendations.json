@@ -1,0 +1,16 @@
+{
+  "*": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "index-translate-2b",
+    "mid_gpu": "index-translate-2b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "japanese:english": {
+    "cpu": "plamo-3-translate-0-8b",
+    "small_gpu": "plamo-3-translate-0-8b",
+    "mid_gpu": "plamo-3-translate-2b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 8
+  }
+}

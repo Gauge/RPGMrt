@@ -207,7 +207,7 @@ function runtime(mz, monitor, params = {}, fitterFirst = true, diagnosticWithout
     const snapshots = [];
     let httpAttempts = 0;
     const context = vm.createContext({
-        mz, params, console: { log() {}, warn() {}, error() {} },
+        Buffer, mz, params, console: { log() {}, warn() {}, error() {} },
         observeParams: diagnosticWithoutFile ? { http: "true" } : {},
         process: { env: { RPGMRT_OBSERVE: monitor ? "fixture" : "",
             RPGMRT_DIAGNOSTIC: diagnosticWithoutFile ? "1" : "" }},

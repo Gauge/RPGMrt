@@ -204,6 +204,20 @@ fn boot_guard_reports_corrupted_encryption_and_both_entry_points_repair_the_copy
     ] {
         assert!(broken.contains(problem), "missing {problem:?} in {broken}");
     }
+    assert!(broken.contains(
+        r#""kind":"font","message":"Optional font failed to load","path":"Optional Title""#
+    ));
+    assert!(
+        broken.contains(r#""kind":"resource","message":"Font failed to load","path":"Synthetic""#)
+    );
+    assert!(broken.contains(
+        r#""kind":"resource-optional","message":"Optional script failed to load","path":"js/plugins/extra/optional.js""#
+    ));
+    assert!(broken.contains(
+        r#""kind":"resource","message":"Browser resource failed to load","path":"js/plugins/Required.js""#
+    ));
+    assert!(broken
+        .contains(r#""kind":"resource","message":"Font failed to load","path":"\"GameFont\"""#));
     assert!(!broken.contains("\"kind\":\"boot\""));
     assert!(!broken.contains("previous line"));
 
@@ -253,6 +267,41 @@ fn boot_guard_reports_corrupted_encryption_and_both_entry_points_repair_the_copy
     assert!(log.contains("Started Scene_Title"));
     assert!(log.contains("Started Scene_Inventory"));
     assert!(log.contains("Returned from main menu"));
+    // A game that turns its main menu off passes without the menu being
+    // opened, also when it does so during the map's first second.
+    for (mode, expect_pass) in [("1", true), ("late", true), ("early-error", false)] {
+        let env = match mode {
+            "early-error" => "SYNTHETIC_MENU_OFF=1 SYNTHETIC_EARLY_ERROR=1".to_string(),
+            other => format!("SYNTHETIC_MENU_OFF={other}"),
+        };
+        fixture.executable(
+            "proton/proton",
+            &format!("#!/bin/sh\n{env} node boot_guard.js || exit $?\nexec sleep 10\n"),
+        );
+        let menu_off = fixture.command(&[
+            "launch",
+            "--check",
+            "--seconds",
+            "0",
+            "--proton",
+            proton.to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ]);
+        let report = String::from_utf8_lossy(&menu_off.stdout);
+        let off_log = fs::read_to_string(&error_log).unwrap();
+        assert!(
+            off_log.contains(r#""kind":"menu-off""#),
+            "{mode}: {off_log}"
+        );
+        if expect_pass {
+            assert!(menu_off.status.success(), "{mode}: {report}");
+            assert!(report.contains("main menu turned off"), "{mode}: {report}");
+        } else {
+            // An error before the menu was found off still fails the check.
+            assert!(!menu_off.status.success(), "{mode}: {report}");
+            assert!(!report.contains("main menu turned off"), "{mode}: {report}");
+        }
+    }
     fixture.executable(
         "proton/proton",
         "#!/bin/sh\nSYNTHETIC_MV=1 SYNTHETIC_MENU_ERROR=1 node boot_guard.js || exit $?\nexec sleep 10\n",

@@ -21,6 +21,7 @@ fn cut(s: &str, n: usize) -> String {
     }
 }
 use clap::{Args, Parser, Subcommand};
+use rpgmrt::game_mode::GameMode;
 
 #[derive(Parser)]
 #[command(
@@ -312,7 +313,12 @@ enum Command {
 #[derive(Subcommand)]
 enum ModelsCommand {
     /// Download and verify a catalogue model
-    Download { id: String },
+    Download {
+        id: String,
+        /// Accept the model's licence conditions without asking
+        #[arg(long)]
+        accept_licence: bool,
+    },
     /// Select a downloaded catalogue model
     Use { id: String },
     /// Removed after 1.0.0: the selected model does everything. Kept so old
@@ -335,6 +341,20 @@ enum ModelsCommand {
         #[arg(long, value_name = "ID|AUTO|CPU")]
         gpu: Option<String>,
     },
+}
+
+/// Ask on the terminal whether to accept a model's licence; a closed or
+/// redirected input declines.
+fn ask_licence() -> bool {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    print!("Accept these licence conditions? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
 fn parse_pair(value: &str) -> Result<runtime::LanguagePair, String> {
@@ -365,22 +385,26 @@ fn models(
                     History::default()
                 }
             };
-            let rows = speed::ranked_models(
+            let mut rows = speed::ranked_models(
                 pair.as_ref(),
                 &hardware,
                 cpu_only,
                 &Resources::detect(&hardware),
                 &history,
             )?;
-            let (recommended, fast) = if pair.is_some() {
-                (speed::best_for_pair(&rows).map(|row| row.entry), None)
+            rows.retain(|row| store.offered(row.entry));
+            let (recommended, fast) = if let Some(pair) = &pair {
+                (
+                    runtime::recommendation_for_pair(pair, &hardware, cpu_only)?,
+                    None,
+                )
             } else {
                 runtime::recommendation(&hardware, cpu_only)?
             };
             let selected = config::translator(&cfg)?;
             for row in rows {
                 let entry = row.entry;
-                let fit = row.fit;
+                let fit = &row.fit;
                 let status = store.model_state(entry)?;
                 let active = selected == config::Translator::Managed(&entry.id);
                 let badge = match (
@@ -397,26 +421,30 @@ fn models(
                     "{} · {} · {:.2} GB · {} · {}{}{}",
                     entry.id,
                     entry.display_name,
-                    entry.download.bytes as f64 / 1_000_000_000.0,
+                    entry.download_bytes() as f64 / 1_000_000_000.0,
                     fit.fit,
                     status,
                     badge,
                     if active { " · in use" } else { "" },
                 );
-                if pair.is_some() {
+                if entry.cpu_only_option() && row.unsupported.is_none() {
+                    println!("  Fastest CPU choice");
+                }
+                if let Some(reason) = &row.unsupported {
+                    println!("  {reason}: not for this pair");
+                } else if pair.is_none() {
+                    if let Some(only) = runtime::prompt_profile(&entry.prompt_profile)?.only_label()
+                    {
+                        println!("  {only}");
+                    }
+                }
+                if pair.is_some() && row.unsupported.is_none() {
                     match row.evidence {
-                        Some(row) => {
-                            println!(
-                                "  {} · Synthetic {} ({})",
-                                row.rating(),
-                                row.synthetic.quality_summary(),
-                                row.host
-                            );
-                            if let Some(human) = row.human {
-                                println!("  Human reference {}", human.quality_summary());
-                            }
-                        }
+                        Some(evidence) => println!("  {}", evidence.rating()),
                         None => println!("  Unrated for this pair"),
+                    }
+                    if let Some(quality) = row.quality_score() {
+                        println!("  {quality:.1}");
                     }
                 }
                 if let Some(speed) = row.speed {
@@ -443,6 +471,9 @@ fn models(
                     if active { " · in use" } else { "" },
                 );
                 println!("  {}", model.path.display());
+                if let Some(only) = runtime::prompt_profile(&entry.prompt_profile)?.only_label() {
+                    println!("  {only}");
+                }
                 if fit.fit != runtime::Fit::Recommended {
                     println!("  {}", fit.reason);
                 }
@@ -510,6 +541,7 @@ fn models(
                     entry.display_name,
                     entry.device_label(&hardware, cpu_only)
                 );
+                runtime::ensure_supported(runtime::prompt_profile(&entry.prompt_profile)?, pair)?;
                 anyhow::ensure!(
                     store.model_state(entry)? == runtime::ModelState::Downloaded,
                     "Download {} first with `rpgmrt models download {id}`",
@@ -539,9 +571,10 @@ fn models(
                     );
                     Some(connection)
                 };
-                let address = connection
-                    .as_ref()
-                    .map_or_else(|| config::get_str(&cfg, "api_url", ""), |c| &c.address);
+                let address = connection.as_ref().map_or_else(
+                    || cfg.connection.api_url.as_deref().unwrap_or(""),
+                    |c| &c.address,
+                );
                 if !address.is_empty() {
                     eprintln!(
                         "Synthetic test text will be sent to the selected endpoint ({})",
@@ -556,11 +589,32 @@ fn models(
                 measurement.summary()
             );
         }
-        Some(ModelsCommand::Download { id }) => {
+        Some(ModelsCommand::Download { id, accept_licence }) => {
             let entry = runtime::catalogue_model(&id)?;
             let fit = entry.match_hardware(&hardware, cpu_only);
             if matches!(fit.fit, runtime::Fit::WillBeSlow | runtime::Fit::TightGpu) {
                 println!("{}", fit.reason);
+            }
+            // A model this PC cannot run is refused before its licence is asked.
+            anyhow::ensure!(
+                fit.fit != runtime::Fit::WontFit,
+                "Can't run {} on this PC. {}",
+                entry.display_name,
+                fit.reason
+            );
+            println!("{}", entry.licence.notice());
+            if !config::licence_accepted(&cfg, &entry.licence) {
+                anyhow::ensure!(
+                    accept_licence || ask_licence(),
+                    "Accept the licence to download {}: run again and answer yes, or pass \
+                     --accept-licence.",
+                    entry.display_name
+                );
+                config::save_config(&serde_json::Map::from_iter([(
+                    config::ACCEPTED_LICENCES_KEY.into(),
+                    config::with_accepted_licence(&cfg, &entry.licence),
+                )]))?;
+                println!("Licence accepted: {}", entry.licence.id);
             }
             let mut bucket = None;
             let model = store.download_model(entry, &hardware, cpu_only, |progress| {
@@ -1198,6 +1252,13 @@ fn main() -> anyhow::Result<()> {
             for (file, n) in &ex.stats {
                 println!("  {file:<30} {n}");
             }
+            if let Some((categories, scripts)) = rpgmrt::engine::scan_report(&g) {
+                println!("By category:");
+                for (label, n) in categories {
+                    println!("  {label:<34} {n}");
+                }
+                println!("Script sections (not translated): {scripts}");
+            }
             Ok(())
         }
         Command::Literals {
@@ -1285,9 +1346,9 @@ fn main() -> anyhow::Result<()> {
         } => {
             let g = detect::Game::detect(&path)?;
             let mut cfgmap = config::try_load_config()?;
-            if let Some(mode) = mode {
-                switch_mode(&cfgmap, &g, &mode, lang.as_deref(), true)?;
-                cfgmap.insert("translation_mode".into(), mode.into());
+            if let Some(mode) = mode.as_deref().map(GameMode::parse).transpose()? {
+                switch_mode(&cfgmap, &g, mode, lang.as_deref(), true)?;
+                cfgmap.playing.translation_mode = Some(mode);
             }
             if let Some(gpu) = gpu {
                 cfgmap.insert("translation_gpu".into(), gpu.into());
@@ -1371,12 +1432,12 @@ fn main() -> anyhow::Result<()> {
             let g = detect::Game::detect(&path)?;
             let mut cfgmap = config::try_load_config()?;
             let mut log = |m: &str| println!("{m}");
-            if let Some(mode) = mode {
+            if let Some(mode) = mode.as_deref().map(GameMode::parse).transpose()? {
                 let plain = !fresh && !replace_saves && target.is_none();
-                if switch_mode(&cfgmap, &g, &mode, lang.as_deref(), plain)? {
+                if switch_mode(&cfgmap, &g, mode, lang.as_deref(), plain)? {
                     return Ok(());
                 }
-                cfgmap.insert("translation_mode".into(), mode.into());
+                cfgmap.playing.translation_mode = Some(mode);
             }
             let src = flow::game_source_language(&cfgmap, lang.as_deref(), &g.path)?
                 .ok_or_else(|| anyhow::anyhow!(flow::SOURCE_NOT_DETECTED))?;
@@ -1433,10 +1494,10 @@ fn main() -> anyhow::Result<()> {
             let mut cfg = config::try_load_config()?;
             let configured = flow::target_language(&cfg);
             let mut log = |m: &str| println!("{m}");
-            if let Some(mode) = mode {
+            if let Some(mode) = mode.as_deref().map(GameMode::parse).transpose()? {
                 let g = detect::Game::detect(&path)?;
-                switch_mode(&cfg, &g, &mode, None, true)?;
-                cfg.insert("translation_mode".into(), mode.into());
+                switch_mode(&cfg, &g, mode, None, true)?;
+                cfg.playing.translation_mode = Some(mode);
                 // The plugin's mode parameter follows the choice.
                 let source = flow::game_source_language(&cfg, None, &g.path)?;
                 let mut g_cfg = cfg.clone();
@@ -1475,43 +1536,33 @@ fn main() -> anyhow::Result<()> {
 const ONE_MODEL: &str = "The selected model does everything: Translate, Auto fix and the \
                          editor's Improve and judge.";
 
-/// `--mode` is the game's choice from now on, as the game page's toggle is.
-fn remember_mode(
-    cfg: &serde_json::Map<String, serde_json::Value>,
-    game: &detect::Game,
-    mode: &str,
-) -> anyhow::Result<()> {
-    let changes = rpgmrt::game_mode::record_mode_named(cfg, &game.path, mode)?;
-    config::save_config(&changes)
-}
-
 /// `--mode` is the game's choice from now on, and a game whose working copy
 /// is in the other mode switches (when `switch` allows), as the game page's
 /// toggle does, keeping saves. Returns whether it switched. With
 /// `translation_mode` set in the config file, `--mode` only overrides it for
 /// this run, as before.
 fn switch_mode(
-    cfg: &serde_json::Map<String, serde_json::Value>,
+    cfg: &config::Settings,
     game: &detect::Game,
-    mode: &str,
+    mode: GameMode,
     lang: Option<&str>,
     switch: bool,
 ) -> anyhow::Result<bool> {
     if rpgmrt::game_mode::set_by_hand(cfg)? {
         return Ok(false);
     }
-    let to_copy = mode == "copy";
+    let to_copy = mode == GameMode::GameCopy;
     let target = flow::target_language(cfg);
     let copy = workdir::copy_path_for(&game.path, &target);
     let switching = rpgmrt::game_mode::wants_copy(cfg, game) != to_copy
         && workdir::has_target_copy(&copy, &game.path, &target);
-    remember_mode(cfg, game, mode)?;
+    rpgmrt::game_mode::save_mode(&game.path, mode)?;
     if !switch || !switching {
         return Ok(false);
     }
     let source = flow::game_source_language(cfg, lang, &game.path)?;
     let mut cfg = cfg.clone();
-    cfg.insert("translation_mode".into(), mode.into());
+    cfg.playing.translation_mode = Some(mode);
     let done = rpgmrt::game_mode::switch(
         game,
         &cfg,
@@ -1533,9 +1584,9 @@ fn switch_mode(
     println!(
         "Switched to {}. Working copy: {}",
         match mode {
-            "copy" => "a game copy",
-            "draw_time" => "on-screen translation",
-            _ => "load-time translation",
+            GameMode::GameCopy => "a game copy",
+            GameMode::ScreenOnly => "on-screen translation",
+            GameMode::LoadTime => "load-time translation",
         },
         done.copy.display()
     );

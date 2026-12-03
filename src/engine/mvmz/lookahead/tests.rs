@@ -43,7 +43,7 @@ fn fixture(name: &str, plugins: &[(&str, &str, bool, Value)], data: &[(&str, Val
         game: Game {
             path: root,
             title: name.into(),
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             js_base: "js".into(),
             data_base: "data".into(),
             exe: None,

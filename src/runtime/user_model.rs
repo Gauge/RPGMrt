@@ -289,6 +289,8 @@ impl UserModel {
         CatalogueEntry {
             id: self.id.clone(),
             display_name: self.display_name(),
+            endpoint_aliases: Vec::new(),
+            replaced_by: None,
             tier,
             fixture: false,
             download: super::catalogue::PinnedModel {
@@ -298,9 +300,12 @@ impl UserModel {
                 bytes: self.bytes,
                 sha256: self.sha256.clone(),
             },
+            additional_files: Vec::new(),
             licence: super::catalogue::Licence {
                 id: "user-supplied".into(),
                 reason: "Supplied by the user from their own files".into(),
+                terms: None,
+                url: None,
             },
             minimum_ram_bytes,
             minimum_vram_bytes,
@@ -677,13 +682,16 @@ mod tests {
     }
 
     #[test]
-    fn every_release_model_has_one_fingerprint() {
+    fn every_release_gguf_model_has_one_fingerprint() {
         let ids: Vec<_> = fingerprints()
             .unwrap()
             .iter()
             .map(|f| f.id.as_str())
             .collect();
-        for model in catalogue_models().unwrap() {
+        for model in catalogue_models()
+            .unwrap()
+            .filter(|model| !model.cpu_only_option())
+        {
             assert_eq!(
                 ids.iter().filter(|id| **id == model.id).count(),
                 1,
@@ -691,7 +699,13 @@ mod tests {
                 model.id
             );
         }
-        assert_eq!(ids.len(), catalogue_models().unwrap().count());
+        assert_eq!(
+            ids.len(),
+            catalogue_models()
+                .unwrap()
+                .filter(|model| !model.cpu_only_option())
+                .count()
+        );
     }
 
     #[test]
@@ -718,7 +732,11 @@ mod tests {
     #[test]
     fn recognises_another_file_of_a_catalogue_model_from_metadata() {
         let other_hash = "f".repeat(64);
-        for id in catalogue_models().unwrap().map(|model| model.id.as_str()) {
+        for id in catalogue_models()
+            .unwrap()
+            .filter(|model| !model.cpu_only_option())
+            .map(|model| model.id.as_str())
+        {
             let info = info_like(id);
             assert_eq!(
                 recognise(&other_hash, &info).unwrap(),
@@ -785,7 +803,8 @@ mod tests {
         ] {
             let profile =
                 prompt_profile(super::super::catalogue::generic_profile_id(switch)).unwrap();
-            super::super::catalogue::validate_profile(profile).unwrap();
+            super::super::catalogue::validate_profile(profile, crate::runtime::request_defaults())
+                .unwrap();
             // Lesson 2: JSON strings carry line breaks.
             assert_eq!(profile.output_constraint, OutputConstraint::ExactArray);
             assert!(profile.system_prompt.contains("JSON array"));

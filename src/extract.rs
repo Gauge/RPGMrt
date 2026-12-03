@@ -322,7 +322,7 @@ pub(crate) fn extract_with_step<'a>(
     assets: &'a dyn AssetIndex,
     mut progress: Option<impl FnMut(&ExtractStep) -> Result<()>>,
 ) -> Result<Extraction<'a>> {
-    let engine = g.engine();
+    let engine = crate::engine::data_for(g);
     engine.check_scan(g)?;
     let mut ex = Extraction::new(assets);
     let files = engine.data_files(g);

@@ -28,8 +28,6 @@ fn old_engine_refusals_are_named_in_scan_and_library() {
     let root = std::env::temp_dir().join(format!("rpgmrt-legacy-{}", std::process::id()));
     let library = root.join("library");
     for (folder, label, engine, marker) in [
-        ("Archive", "VXA", "VX Ace", "Inner/Title.rgss3a"),
-        ("AceData", "VXA", "VX Ace", "Data/System.rvdata2"),
         ("VxData", "VX", "VX", "Game.rvdata"),
         ("VxArchive", "VX", "VX", "Game.rgss2a"),
         ("VxRuntime", "VX", "VX", "RGSS200.ade"),
@@ -52,6 +50,60 @@ fn old_engine_refusals_are_named_in_scan_and_library() {
         assert!(row.contains(label) && row.contains(&listed), "{row}");
     }
 
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A minimal VX Ace System record: `RPG::System` with a game title.
+fn vx_ace_system(title: &str) -> Vec<u8> {
+    let mut bytes = vec![4, 8, b'o', b':', 5 + 11];
+    bytes.extend(b"RPG::System");
+    bytes.extend([5 + 1, b':', 5 + 11]);
+    bytes.extend(b"@game_title");
+    bytes.extend([b'I', b'"', 5 + title.len() as u8]);
+    bytes.extend(title.as_bytes());
+    bytes.extend([5 + 1, b':', 5 + 1, b'E', b'T']);
+    bytes
+}
+
+#[test]
+fn vx_ace_is_scanned_listed_and_unpacked_into_its_copy() {
+    let root = std::env::temp_dir().join(format!("rpgmrt-vxace-{}", std::process::id()));
+    let library = root.join("library");
+    let game = library.join("AceData");
+    fs::create_dir_all(game.join("Data")).unwrap();
+    fs::write(game.join("Data/System.rvdata2"), vx_ace_system("Sample")).unwrap();
+    write(
+        &game.join("Game.ini"),
+        "[Game]\nLibrary=System\\RGSS301.dll\nTitle=Sample\n",
+    );
+    let (out, text) = cli(&root, &["scan", game.to_str().unwrap()]);
+    assert!(
+        out.status.success() && text.contains("Engine:  VXAce"),
+        "{text}"
+    );
+    assert!(text.contains("By category:"), "{text}");
+    let (out, text) = cli(&root, &["library", "--path", library.to_str().unwrap()]);
+    assert!(out.status.success(), "{text}");
+    let row = text.lines().find(|l| l.starts_with("AceData")).unwrap();
+    assert!(
+        row.contains("VXAce") && !row.contains("not supported"),
+        "{row}"
+    );
+
+    let before = fs::read(game.join("Data/System.rvdata2")).unwrap();
+    let (out, text) = cli(
+        &root,
+        &[
+            "inject",
+            game.to_str().unwrap(),
+            "--lang",
+            "Japanese",
+            "--mode",
+            "copy",
+        ],
+    );
+    assert!(out.status.success(), "{text}");
+    assert_eq!(fs::read(game.join("Data/System.rvdata2")).unwrap(), before);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -89,6 +141,34 @@ fn nested_web_game_is_classified_and_scanned_from_its_own_folder() {
         !out.status.success() && text.contains("multiple RPG Maker games"),
         "{text}"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scan_names_the_engine_of_a_folder_it_cannot_translate() {
+    let root = std::env::temp_dir().join(format!("rpgmrt-named-engine-{}", std::process::id()));
+    for (folder, files, engine) in [
+        ("godot", &["Game.x86_64", "Game.pck"][..], "Godot"),
+        ("gamemaker", &["Game.exe", "data.win"][..], "GameMaker"),
+        (
+            "nwjs",
+            &["Launcher.exe", "Binaries/nw.dll", "Packages/Data.pak"][..],
+            "HTML5",
+        ),
+    ] {
+        let game = root.join(folder);
+        for file in files {
+            write(&game.join(file), "");
+        }
+        let (out, text) = cli(&root, &["scan", game.to_str().unwrap()]);
+        assert!(
+            !out.status.success()
+                && text.contains(&format!(
+                    "Unsupported engine: {engine} (RPG Maker MV, MZ and VX Ace"
+                )),
+            "{folder}: {text}"
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

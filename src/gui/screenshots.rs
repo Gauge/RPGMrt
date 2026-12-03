@@ -26,8 +26,13 @@ const SCENES: &[&str] = &[
     "settings-game-device",
     "translator",
     "translator-pair-french",
+    "translator-pair-ja-en",
+    "translator-pair-ja-fr",
+    "translator-pair-warning",
+    "translator-licence",
     "translator-local",
     "translator-external",
+    "translator-thinking",
     "translator-add-connection",
     "translator-network-scan",
     "connection-privacy",
@@ -97,7 +102,7 @@ pub(super) struct Capture {
     frame: u8,
     entries: Option<Vec<Entry>>,
     activity_seeded: bool,
-    original_translator: Option<Map<String, Value>>,
+    original_translator: Option<crate::config::Settings>,
     /// Senders that keep a staged job's channel open while its scene is on
     /// screen; dropping one would end the job the screenshot is meant to show.
     preview_jobs: Vec<Sender<Msg>>,
@@ -224,6 +229,7 @@ pub(super) fn before_draw(app: &mut App, ctx: &egui::Context) {
                 capture.original_translator = Some(app.cfg.clone());
             }
             app.system = Default::default();
+            app.licence_prompt = None;
             capture.preview_jobs.clear();
             stage(app, scene, &mut capture.preview_jobs);
             if scene.starts_with("system-") {
@@ -284,7 +290,7 @@ fn stage_system(app: &mut App, scene: &str) {
                 path,
                 name: "Forest Promise".into(),
                 title: "Forest Promise".into(),
-                engine: "MZ".into(),
+                engine: crate::engine::EngineKind::Mz,
                 source: Some("Japanese".into()),
                 target: app.target.clone(),
                 progress: Some(library::Progress {
@@ -335,8 +341,13 @@ fn is_translator_scene(scene: &str) -> bool {
         scene,
         "translator"
             | "translator-pair-french"
+            | "translator-pair-ja-en"
+            | "translator-pair-ja-fr"
+            | "translator-pair-warning"
+            | "translator-licence"
             | "translator-local"
             | "translator-external"
+            | "translator-thinking"
             | "translator-add-connection"
             | "translator-network-scan"
             | "translator-downloading"
@@ -407,6 +418,12 @@ fn preview_translator(app: &mut App, scene: &str) {
     } else {
         app.source = "Japanese".into();
     }
+    // Pair-specific models: listed but disabled for another pair.
+    match scene {
+        "translator-pair-ja-en" => app.target = "English".into(),
+        "translator-pair-ja-fr" | "translator-pair-warning" => app.target = "French".into(),
+        _ => {}
+    }
     let name = std::env::var("RPGMRT_DEV_GUI_HARDWARE").unwrap_or_default();
     let hardware = Hardware::preview(&name);
     let (recommended, fast) = recommendation(&hardware, false).expect("catalogue for preview");
@@ -422,11 +439,17 @@ fn preview_translator(app: &mut App, scene: &str) {
     }]);
     app.translator.tab = match scene {
         "translator-local" => SourceTab::Local,
-        "translator-external" | "translator-add-connection" | "translator-network-scan" => {
-            SourceTab::External
-        }
+        "translator-external"
+        | "translator-thinking"
+        | "translator-add-connection"
+        | "translator-network-scan" => SourceTab::External,
         _ => SourceTab::SelfHost,
     };
+    if scene == "translator-thinking" {
+        // Use the connection and measured provider profile in the capture home.
+        app.translator.tested = true;
+        return;
+    }
     if scene == "first-run-translator" {
         app.translator.preview_downloaded = None;
         app.translator.last_speed = None;
@@ -444,6 +467,22 @@ fn preview_translator(app: &mut App, scene: &str) {
     );
     app.translator.preview_downloaded = Some(&model.id);
     app.translator.tested = true;
+    if matches!(scene, "translator-pair-warning" | "translator-licence") {
+        let plamo = crate::runtime::catalogue_model("plamo-3-translate-0-8b")
+            .expect("pair-specific preview model");
+        if scene == "translator-licence" {
+            app.licence_prompt = Some(translator::DownloadRequest {
+                model: plamo,
+                finish_setup: false,
+            });
+        } else {
+            app.cfg.insert(
+                config::TRANSLATOR_KEY.into(),
+                config::Translator::Managed(&plamo.id).setting(),
+            );
+            app.translator.preview_downloaded = Some(&plamo.id);
+        }
+    }
     app.translator.last_speed = Some(match name.as_str() {
         "cpu" => 9,
         "laptop" => 30,
@@ -674,10 +713,13 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
             // Auto fix is on for these previews except the untranslated one.
             if let Ok(key) = crate::cache::game_key(&path) {
                 let on = scene != "autofix-fresh";
-                app.cfg.insert(
-                    crate::autofix::GAMES_KEY.into(),
-                    serde_json::json!({ key: on }),
-                );
+                app.cfg
+                    .playing
+                    .games
+                    .get_or_insert_default()
+                    .entry(key)
+                    .or_default()
+                    .auto_fix = Some(on);
             }
         }
         if scene.starts_with("mode-") {
@@ -687,8 +729,14 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                 "mode-menu-draw-time" | "mode-draw-time" => "draw_time",
                 _ => "load_time",
             };
-            if let Ok(changes) = crate::game_mode::record_mode_named(&app.cfg, &entry.path, mode) {
-                app.cfg.extend(changes);
+            if let Ok(key) = crate::cache::game_key(&entry.path) {
+                app.cfg
+                    .playing
+                    .games
+                    .get_or_insert_default()
+                    .entry(key)
+                    .or_default()
+                    .mode = crate::game_mode::GameMode::parse(mode).ok();
             }
             if scene == "mode-switch-confirm" {
                 app.confirm_switch = Some((
@@ -801,8 +849,13 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
         }
         "translator"
         | "translator-pair-french"
+        | "translator-pair-ja-en"
+        | "translator-pair-ja-fr"
+        | "translator-pair-warning"
+        | "translator-licence"
         | "translator-local"
         | "translator-external"
+        | "translator-thinking"
         | "translator-add-connection"
         | "translator-network-scan"
         | "translator-downloading" => app.tab = Tab::Translator,
@@ -825,7 +878,7 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                 path: PathBuf::from("synthetic/Cellar"),
                 name: "Cellar".into(),
                 title: "Cellar".into(),
-                engine: "MZ".into(),
+                engine: crate::engine::EngineKind::Mz,
                 source: Some("French".into()),
                 target: app.target.clone(),
                 progress: Some(library::Progress {
@@ -970,7 +1023,7 @@ fn stage_activity(app: &mut App, scene: &str, seeded: &mut bool) {
     let sample = |original: &str, title: Option<&str>, suffix: &str, done: usize| Entry {
         path: PathBuf::from("synthetic").join(suffix),
         name: suffix.into(),
-        engine: "MV".into(),
+        engine: crate::engine::EngineKind::Mv,
         title: original.into(),
         progress: Some(library::Progress {
             total: 3011,
@@ -1082,6 +1135,7 @@ fn stage_activity(app: &mut App, scene: &str, seeded: &mut bool) {
                 }),
                 prompt_profile: Some("compact-v1".into()),
                 exact_count: true,
+                free_length: false,
             })
         });
         activity::emit(Some(&a), || {
@@ -1203,7 +1257,7 @@ fn stage_library(app: &mut App, scene: &str) {
                 started: Option<u64>| Entry {
         path: PathBuf::from("synthetic").join(name),
         name: name.into(),
-        engine: "MZ".into(),
+        engine: crate::engine::EngineKind::Mz,
         title: original.into(),
         progress: Some(library::Progress {
             total,
@@ -1226,10 +1280,10 @@ fn stage_library(app: &mut App, scene: &str) {
         last_started: started.and_then(minutes),
         package_nw: false,
     };
-    let folder = |name: &str, engine: &str, note: &str| Entry {
+    let folder = |name: &str, engine, note: &str| Entry {
         path: PathBuf::from("synthetic").join(name),
         name: name.into(),
-        engine: engine.into(),
+        engine,
         title: String::new(),
         progress: None,
         source: None,
@@ -1293,10 +1347,26 @@ fn stage_library(app: &mut App, scene: &str) {
             "Russian",
             None,
         ),
-        folder("SampleUnityGame", "Unity", "Unity — not supported"),
-        folder("SampleVN", "Ren'Py", "Ren'Py — not supported"),
-        folder("SampleAce", "VXA", "RPG Maker VX Ace — not supported"),
-        folder("audacity-win-3.7.7", "unknown", "Not a game"),
+        folder(
+            "SampleUnityGame",
+            crate::engine::EngineKind::Unity,
+            "Unity — not supported",
+        ),
+        folder(
+            "SampleVN",
+            crate::engine::EngineKind::RenPy,
+            "Ren'Py — not supported",
+        ),
+        folder(
+            "SampleXp",
+            crate::engine::EngineKind::Xp,
+            "RPG Maker XP — not supported",
+        ),
+        folder(
+            "audacity-win-3.7.7",
+            crate::engine::EngineKind::Unknown,
+            "Not a game",
+        ),
     ];
     app.entries[5].package_nw = true;
     app.selected = Some(3);

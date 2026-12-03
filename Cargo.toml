@@ -1,6 +1,6 @@
 [package]
 name = "rpgmrt"
-version = "1.2.5"
+version = "2.0.0"
 edition = "2021"
 default-run = "rpgmrt"
 description = "Translate RPG Maker MV/MZ games with a language model into a playable translated copy, without modifying the original"
@@ -45,6 +45,8 @@ lingua = { version = "1.8", default-features = false, features = [
 ] }
 ferrous-opencc = "0.4"
 unicode-script = "0.5"
+# Glyph advances for wrapping VX Ace text at inject time (already in the tree via egui).
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 ureq = { version = "3.5.1", default-features = false, features = ["json", "rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -61,8 +63,61 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 
+[features]
+# Test tiers. Plain `cargo test` runs the fast tier: unit tests and the quick
+# integration suites. `--features full-tests` adds the long end-to-end suites
+# below (the full tier, which CI runs). See CONTRIBUTING.md, "The test gate".
+full-tests = []
+
 [dev-dependencies]
 sha2 = "0.10"
+
+# The full test tier: integration suites that take 2 s or more each.
+
+[[test]]
+# Opens 60 000 extracted lines against a time limit.
+name = "editor_e2e"
+required-features = ["full-tests"]
+
+[[test]]
+# Launches through the recording Proton harness.
+name = "launch_e2e"
+required-features = ["full-tests"]
+
+[[test]]
+# Translates synthetic games end to end against a fake model server.
+name = "translate_e2e"
+required-features = ["full-tests"]
+
+[[test]]
+# Scans and injects synthetic games in every script direction.
+name = "language_matrix"
+required-features = ["full-tests"]
+
+[[test]]
+# Injects into synthetic games end to end.
+name = "inject_e2e"
+required-features = ["full-tests"]
+
+[[test]]
+# Checks the boot and popup guards and the repair of corrupted copies.
+name = "boot_guard"
+required-features = ["full-tests"]
+
+[[test]]
+# Scans every engine layout, including the refused old engines.
+name = "engine_layouts"
+required-features = ["full-tests"]
+
+[[test]]
+# Packs translated games end to end.
+name = "pack_e2e"
+required-features = ["full-tests"]
+
+[[test]]
+# Drives the model commands of the binary.
+name = "models_cli"
+required-features = ["full-tests"]
 
 [profile.release]
 lto = true

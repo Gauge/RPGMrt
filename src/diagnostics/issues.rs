@@ -8,6 +8,8 @@
 //! counted in the batch table.
 
 use super::report::{self, Collected};
+#[cfg(test)]
+use crate::config::Settings;
 use crate::observe;
 use crate::runner::explore::Sighting;
 use serde::{Deserialize, Serialize};
@@ -1930,7 +1932,7 @@ mod tests {
         std::fs::write(&feed, format!("{snapshot}\n{snapshot}\n")).unwrap();
         let game = Game {
             path: original.clone(),
-            engine: "MV".into(),
+            engine: crate::engine::EngineKind::Mv,
             exe: None,
             title: "Fixture".into(),
             js_base: "js".into(),
@@ -1947,7 +1949,7 @@ mod tests {
             status: status.into(),
             detail: Vec::new(),
         };
-        let cfg = serde_json::Map::new();
+        let cfg = Settings::default();
         let mut collected = report::collect(&report::Inputs {
             game: &game,
             plugin_root: &copy,
@@ -2140,7 +2142,7 @@ mod tests {
         std::fs::write(&feed, format!("{snapshot}\n")).unwrap();
         let game = Game {
             path: original.clone(),
-            engine: "MV".into(),
+            engine: crate::engine::EngineKind::Mv,
             exe: None,
             title: "Fixture".into(),
             js_base: "js".into(),
@@ -2151,7 +2153,7 @@ mod tests {
             status: "completed".into(),
             detail: Vec::new(),
         };
-        let cfg = serde_json::Map::new();
+        let cfg = Settings::default();
         let collected = report::collect(&report::Inputs {
             game: &game,
             plugin_root: &copy,

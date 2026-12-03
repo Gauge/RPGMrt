@@ -10,12 +10,13 @@
 //! exception, because one `audacity-win-3.7.7-64bit` among 105 folders is
 //! normal and must not be alarming.
 
-mod engines;
+pub(crate) mod engines;
 pub(crate) mod scan_summary;
 
+use crate::config::Settings;
 use crate::detect::{Game, UnsupportedEngine};
+use crate::engine::EngineKind;
 use crate::workdir;
-use serde_json::Map;
 use std::path::{Path, PathBuf};
 
 /// Where to look for games when nothing else is configured: the Steam
@@ -25,15 +26,12 @@ pub fn default_library() -> Option<String> {
     crate::platform::default_library()
 }
 
-pub fn library_path(cfg: &Map<String, serde_json::Value>) -> PathBuf {
+pub fn library_path(cfg: &Settings) -> PathBuf {
     library_paths(cfg).into_iter().next().unwrap_or_default()
 }
 
-pub fn library_paths(cfg: &Map<String, serde_json::Value>) -> Vec<PathBuf> {
-    if let Some(paths) = cfg
-        .get("library_paths")
-        .and_then(serde_json::Value::as_array)
-    {
+pub fn library_paths(cfg: &Settings) -> Vec<PathBuf> {
+    if let Some(paths) = cfg.paths.library_paths.as_ref() {
         return paths
             .iter()
             .filter_map(serde_json::Value::as_str)
@@ -41,7 +39,7 @@ pub fn library_paths(cfg: &Map<String, serde_json::Value>) -> Vec<PathBuf> {
             .map(expand_tilde)
             .collect();
     }
-    match cfg.get("library_path").and_then(serde_json::Value::as_str) {
+    match cfg.paths.library_path.as_deref() {
         Some(path) => vec![expand_tilde(path)],
         None => default_library()
             .iter()
@@ -93,8 +91,7 @@ impl Status {
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
-    /// "MZ" | "MV" | "VX" | "VXA" | "XP" | "2K/2K3" | "unknown"
-    pub engine: String,
+    pub engine: EngineKind,
     pub title: String,
     pub progress: Option<Progress>,
     pub source: Option<String>,
@@ -159,11 +156,17 @@ impl Entry {
     }
 }
 
-fn unsupported(path: &Path, name: String, engine: &str, note: String, is_copy: bool) -> Entry {
+fn unsupported(
+    path: &Path,
+    name: String,
+    engine: EngineKind,
+    note: String,
+    is_copy: bool,
+) -> Entry {
     Entry {
         path: path.to_path_buf(),
         name,
-        engine: engine.into(),
+        engine,
         title: String::new(),
         progress: None,
         source: None,
@@ -205,7 +208,7 @@ fn classify(
             unsupported(
                 path,
                 name,
-                "unknown",
+                EngineKind::Unknown,
                 "an older working copy — the game it came from is translated on its own row".into(),
                 true,
             ),
@@ -214,7 +217,7 @@ fn classify(
     }
 
     match Game::detect(&path.display().to_string()) {
-        Ok(g) if matches!(g.engine.as_str(), "MZ" | "MV") => {
+        Ok(g) if crate::engine::data_for(&g).can_scan(&g) => {
             let copy = workdir::copy_path_for(&g.path, target);
             let has_copy = workdir::has_target_copy(&copy, &g.path, target);
             let started = translated.contains(&crate::pipeline::folder_name(&g));
@@ -237,7 +240,7 @@ fn classify(
                 Entry {
                     path: g.path.clone(),
                     name,
-                    engine: g.engine.clone(),
+                    engine: g.engine,
                     title: g.title.clone(),
                     progress: None,
                     source: None,
@@ -255,7 +258,7 @@ fn classify(
             )
         }
         // Say which engine a folder is when its names show it.
-        Ok(g) if g.engine == "unknown" => {
+        Ok(g) if matches!(g.engine, EngineKind::Unknown) => {
             let (engine, note) = engines::label(path);
             (unsupported(path, name, engine, note, false), None)
         }
@@ -263,8 +266,8 @@ fn classify(
             unsupported(
                 path,
                 name,
-                &g.engine,
-                format!("engine {} is not supported (MZ/MV only)", g.engine),
+                g.engine,
+                format!("engine {} is not supported (MZ, MV and VX Ace)", g.engine),
                 false,
             ),
             None,
@@ -274,25 +277,25 @@ fn classify(
                 unsupported(
                     path,
                     name,
-                    old.label,
+                    old.kind,
                     format!("RPG Maker {} — not supported", old.name),
                     false,
                 ),
                 None,
             ),
             None => (
-                unsupported(path, name, "unknown", e.to_string(), false),
+                unsupported(path, name, EngineKind::Unknown, e.to_string(), false),
                 None,
             ),
         },
     }
 }
 
-pub fn list(cfg: &Map<String, serde_json::Value>) -> Vec<Entry> {
+pub fn list(cfg: &Settings) -> Vec<Entry> {
     discover(cfg).into_iter().map(|(entry, _)| entry).collect()
 }
 
-pub fn discover(cfg: &Map<String, serde_json::Value>) -> Vec<DiscoveredEntry> {
+pub fn discover(cfg: &Settings) -> Vec<DiscoveredEntry> {
     let mut seen = std::collections::HashSet::new();
     let mut games: Vec<_> = library_paths(cfg)
         .iter()
@@ -314,18 +317,18 @@ pub fn discover(cfg: &Map<String, serde_json::Value>) -> Vec<DiscoveredEntry> {
     games
 }
 
-pub fn list_dir_with_config(root: &Path, cfg: &Map<String, serde_json::Value>) -> Vec<Entry> {
+pub fn list_dir_with_config(root: &Path, cfg: &Settings) -> Vec<Entry> {
     let entries = collect_with_config(root, cfg);
     emit_library_loaded(&entries);
     entries.into_iter().map(|(entry, _)| entry).collect()
 }
 
-fn collect_with_config(root: &Path, cfg: &Map<String, serde_json::Value>) -> Vec<DiscoveredEntry> {
-    let tgt = crate::flow::target_language(cfg);
+fn collect_with_config(root: &Path, cfg: &Settings) -> Vec<DiscoveredEntry> {
+    let tgt = crate::lang::selection::target_language(cfg);
     let mut entries = collect_dir(root, &std::collections::HashSet::new(), &tgt);
     let mut by_source = std::collections::HashMap::new();
     for (entry, _) in entries.iter_mut().filter(|(entry, _)| entry.is_game()) {
-        match crate::flow::game_source_language(cfg, None, &entry.path) {
+        match crate::lang::selection::game_source_language(cfg, None, &entry.path) {
             Ok(Some(src)) => {
                 entry.source = Some(src.clone());
                 let games = by_source
@@ -348,9 +351,10 @@ fn collect_with_config(root: &Path, cfg: &Map<String, serde_json::Value>) -> Vec
                         .push_str(&format!(" · could not read translated games: {e}")),
                 }
             }
-            Ok(None) => entry
-                .note
-                .push_str(&format!(" · {}", crate::flow::SOURCE_NOT_DETECTED)),
+            Ok(None) => entry.note.push_str(&format!(
+                " · {}",
+                crate::lang::selection::SOURCE_NOT_DETECTED
+            )),
             Err(e) => entry
                 .note
                 .push_str(&format!(" · could not read source language: {e}")),
@@ -442,7 +446,7 @@ pub enum CheckUpdate {
 /// Call from a background thread. The caller owns cancellation and priority.
 pub fn check_progress(
     entries: Vec<DiscoveredEntry>,
-    cfg: &Map<String, serde_json::Value>,
+    cfg: &Settings,
     ctl: &crate::pipeline::Ctl,
     mut emit: impl FnMut(CheckUpdate),
 ) {
@@ -564,13 +568,13 @@ pub fn check_progress(
 /// to the caller when the editor needs them.
 pub(crate) fn measure_and_retain(
     game: &Game,
-    cfg: &Map<String, serde_json::Value>,
+    cfg: &Settings,
     source: Option<&str>,
     target: &str,
     ctl: &crate::pipeline::Ctl,
     retain: impl FnOnce(crate::extract::Extraction<'_>),
 ) -> anyhow::Result<Progress> {
-    let scan = crate::flow::scan_cfg(cfg, game)?;
+    let scan = crate::engine::scan_cfg(cfg, game)?;
     let assets = game.assets();
     let extracted = crate::extract::extract_with_step(
         game,
@@ -641,11 +645,11 @@ mod tests {
     #[test]
     fn the_default_library_is_a_path_of_this_platform() {
         let defaults = crate::config::defaults();
-        let listed = defaults["library_paths"].as_array().unwrap();
+        let listed = defaults.paths.library_paths.unwrap();
         #[cfg(target_os = "linux")]
         assert_eq!(
             listed,
-            &vec![serde_json::json!(
+            vec![serde_json::json!(
                 "~/.steam/steam/steamapps/common/RPGM_games"
             )]
         );
@@ -654,7 +658,7 @@ mod tests {
         assert!(listed.is_empty(), "{listed:?}");
         // Without either key the same default applies.
         assert_eq!(
-            library_paths(&Map::new()),
+            library_paths(&Settings::default()),
             listed
                 .iter()
                 .map(|path| expand_tilde(path.as_str().unwrap()))
@@ -803,7 +807,7 @@ mod tests {
             "{}",
             entries[0].note
         );
-        assert_eq!(entries[0].engine, "MZ");
+        assert_eq!(entries[0].engine, EngineKind::Mz);
         assert_eq!(
             entries[0].path,
             game.canonicalize().unwrap(),

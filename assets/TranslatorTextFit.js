@@ -639,6 +639,7 @@
             // readSync fills the scratch bytes before any are inspected.
             var buffer = typeof Buffer.alloc === "function" ? Buffer.alloc(65536) : new Buffer(65536);
             var offset = 0, tail = buffer.slice(0, 0);
+            var device, inode;
             var patternIndices = Object.create(null);
             if (backstopTable) {
                 backstopTable.patterns.forEach(function (row, index) {
@@ -660,7 +661,14 @@
                     var info;
                     try { info = fs.lstatSync(file); }
                     catch (e) { if (e.code === "ENOENT" && offset === 0) { return; } throw e; }
-                    if (!info.isFile() || info.size < offset) { throw new Error("invalid live table"); }
+                    if (!info.isFile()) { throw new Error("invalid live table"); }
+                    if (info.dev !== device || info.ino !== inode || info.size < offset) {
+                        // The writer compacted the effective rows into a new file.
+                        offset = 0;
+                        tail = buffer.slice(0, 0);
+                        device = info.dev;
+                        inode = info.ino;
+                    }
                     if (info.size === offset) {
                         if (tail.length) { throw new Error("incomplete live table row"); }
                         return;
@@ -668,6 +676,8 @@
                     var fd = fs.openSync(file, "r");
                     var applied = 0;
                     try {
+                        var opened = fs.fstatSync(fd);
+                        if (opened.dev !== device || opened.ino !== inode) { return; }
                         // Read only appended bytes, with a bound on work per poll.
                         var limit = Math.min(info.size, offset + 1048576);
                         while (offset < limit) {
@@ -1337,16 +1347,25 @@
         if (replaced !== converted || !backstopTable) { return replaced; }
         // The observer may see individual lines while the message window
         // asks the engine to concatenate them. Keep the original delimiters.
-        var spans = converted.split(/([\n\f]|\x1b!|\x1b(?:[A-Z]+|[$.|^><{}\\])(?:\[[^\]\n\f]*\])?)/i).map(function(line) {
-            if (/[\n\f\x1b]/.test(line)) { return line; }
-            var replacement = substitute(line);
-            if (replacement === line) { return line; }
+        // A whole line's answer comes first: a coloured name inside a log
+        // line can have a row of its own, and swapping only that piece
+        // would leave the rest of the line in the source language.
+        return converted.split(/([\n\f])/).map(function(line) {
+            if (line === "\n" || line === "\f") { return line; }
+            var whole = substituteShownLine(line);
+            return whole !== line ? whole : substituteSpans(line);
+        }).join("");
+    }
+
+    function substituteSpans(line) {
+        return line.split(/(\x1b!|\x1b(?:[A-Z]+|[$.|^><{}\\])(?:\[[^\]\n\f]*\])?)/i).map(function(span) {
+            if (/[\n\f\x1b]/.test(span)) { return span; }
+            var replacement = substitute(span);
+            if (replacement === span) { return span; }
             // Space adjacent to a formatting escape is visible too. Keep
             // it even when the translation service trimmed the span's edges.
-            return /^\s*/.exec(line)[0] + replacement.trim() + /\s*$/.exec(line)[0];
+            return /^\s*/.exec(span)[0] + replacement.trim() + /\s*$/.exec(span)[0];
         }).join("");
-        if (spans !== converted) { return spans; }
-        return converted.split(/([\n\f])/).map(substituteShownLine).join("");
     }
 
     function parseRange(record) {

@@ -15,12 +15,16 @@
 //! working copy on the next inject.
 
 pub mod explain;
+pub(crate) mod growth;
 pub(crate) mod plan;
-pub(crate) mod resolve;
+mod publish;
+pub(crate) use crate::engine::mvmz::resolve;
 pub(crate) mod seen;
+use crate::engine::mvmz::shown;
 
 use crate::cache::TranslationCache;
-use crate::config::{self, Map, Value};
+use crate::config;
+use crate::config::Settings;
 use crate::detect::Game;
 use crate::engine::mvmz::{areas::Area, play_events};
 use crate::observe::{Collector, FixSighting};
@@ -31,14 +35,123 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A batch goes this long after its first line, or at [`BATCH_LINES`].
+/// A trickle (less than one request's worth) waits this long after its
+/// first line for more to join it.
 pub(crate) const BATCH_WAIT: Duration = Duration::from_secs(2);
-pub(crate) const BATCH_LINES: usize = 8;
+
+/// A drawn-only line that is still growing is held until it has not grown
+/// for this long. The monitor reports a growing line about every 250 ms
+/// (its poll) and the collector reads its feed every 300 ms, so steps of one
+/// line reach Auto fix up to about 550 ms apart.
+pub(crate) const SETTLE: Duration = Duration::from_millis(700);
+
+/// A line released after it settled is still taken back while it waits,
+/// when a longer step of it arrives within this time (a pause in the text).
+const TAKE_BACK: Duration = Duration::from_secs(5);
+
+/// The skip code for a number variant of a line already queued.
+pub(crate) const NUMBER_VARIANT: &str = "number_variant";
+
+/// How much one Auto fix batch carries: as many requests as the server has
+/// slots, each within the model's lines and characters per request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shape {
+    pub slots: usize,
+    /// Lines per request.
+    pub lines: usize,
+    /// Characters per request.
+    pub chars: usize,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            slots: 1,
+            lines: 8,
+            chars: 1600,
+        }
+    }
+}
+
+impl Shape {
+    /// The shape for the selected translator: a Self Host model's profile and
+    /// its server's slots (one until it is running), or a connection's batch
+    /// settings and parallel requests.
+    pub(crate) fn for_translator(
+        cfg: &Settings,
+        session: Option<&crate::runtime::ManagedSession>,
+    ) -> Self {
+        let count = |value: Option<i64>, default: i64| value.unwrap_or(default).max(1) as usize;
+        match config::translator(cfg) {
+            Ok(config::Translator::Managed(id)) => {
+                let Some(profile) = crate::runtime::catalogue_model(id)
+                    .ok()
+                    .and_then(|entry| crate::runtime::prompt_profile(&entry.prompt_profile).ok())
+                else {
+                    return Self::default();
+                };
+                Self {
+                    slots: session
+                        .and_then(|session| session.active_slots(id))
+                        .unwrap_or(1)
+                        .max(1),
+                    lines: profile.batch_strings.max(1),
+                    chars: profile.batch_chars.max(1),
+                }
+            }
+            _ => Self {
+                slots: count(
+                    cfg.translation.parallel_requests,
+                    crate::runtime::request_defaults().endpoint_parallel_requests,
+                ),
+                lines: count(
+                    cfg.translation.batch_strings,
+                    crate::runtime::request_defaults().endpoint_batch_strings,
+                ),
+                chars: count(
+                    cfg.translation.batch_chars,
+                    crate::runtime::request_defaults().endpoint_batch_chars,
+                ),
+            },
+        }
+    }
+
+    /// How many of `lines`, from the front, fill at most [`Shape::slots`]
+    /// requests. At least one line.
+    fn take(&self, lines: impl IntoIterator<Item = usize>) -> usize {
+        let (mut requests, mut in_request, mut chars, mut taken) = (1, 0, 0, 0);
+        for length in lines {
+            if in_request > 0 && (in_request >= self.lines || chars + length > self.chars) {
+                if requests == self.slots {
+                    break;
+                }
+                requests += 1;
+                in_request = 0;
+                chars = 0;
+            }
+            in_request += 1;
+            chars += length;
+            taken += 1;
+        }
+        taken
+    }
+
+    /// Whether `lines` fill one request: a backlog, sent without a wait.
+    fn one_request(&self, lines: impl IntoIterator<Item = usize>) -> bool {
+        let (mut count, mut chars) = (0, 0);
+        for length in lines {
+            count += 1;
+            chars += length;
+            if count >= self.lines || chars >= self.chars {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 /// The config key for "Auto fix by default" (Settings → Playing games).
 pub(crate) const DEFAULT_KEY: &str = "auto_fix_default";
-/// Per-game choices, by game key.
-pub(crate) const GAMES_KEY: &str = "auto_fix_games";
 
 /// One line Auto fix will ask for.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +163,8 @@ pub(crate) struct Item {
     pub runtime_only: bool,
     /// The line the player saw, rather than one from its area.
     pub seen: bool,
+    /// Where it was drawn, for the translator; on-screen lines only.
+    pub shown: Option<shown::Shown>,
 }
 
 /// The counts the game page shows: "Auto fix: N queued · N fixed · N couldn't".
@@ -82,6 +197,8 @@ pub(crate) struct Queue {
     done: usize,
     /// Lines offered since the last [`Queue::take_added`], for the seen list.
     added: Vec<Item>,
+    /// The size of the next batch.
+    shape: Shape,
 }
 
 impl Queue {
@@ -119,19 +236,31 @@ impl Queue {
         true
     }
 
-    /// One background job at a time; a batch is ready at [`BATCH_LINES`]
-    /// lines or [`BATCH_WAIT`] after its first.
+    /// Size the next batch for the translator's slots and request limits.
+    pub(crate) fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+
+    /// One background job at a time. A backlog of one request's worth or
+    /// more goes at once; a trickle waits [`BATCH_WAIT`] after its first
+    /// line for more to join it.
     pub(crate) fn ready(&self, now: Instant) -> bool {
         self.in_flight.is_empty()
             && !self.pending.is_empty()
-            && (self.pending.len() >= BATCH_LINES
+            && (self.shape.one_request(self.lengths())
                 || self
                     .since
                     .is_some_and(|since| now.duration_since(since) >= BATCH_WAIT))
     }
 
+    fn lengths(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pending.iter().map(|item| item.text.chars().count())
+    }
+
+    /// The next batch from the front of the queue (seen lines first): up to
+    /// one request per server slot.
     pub(crate) fn take_batch(&mut self) -> Vec<Item> {
-        let count = self.pending.len().min(BATCH_LINES);
+        let count = self.shape.take(self.lengths());
         self.in_flight = self.pending.drain(..count).collect();
         // The rest of a queued area goes in the next round without a wait.
         self.since = (!self.pending.is_empty()).then(|| Instant::now() - BATCH_WAIT);
@@ -184,6 +313,21 @@ impl Queue {
             self.done = self.done.saturating_sub(1);
         }
         self.offer(item, now)
+    }
+
+    /// Take a waiting line out of the queue: a longer step of it arrived.
+    /// It stays offered, so it is not queued again. False when it is not
+    /// waiting (a batch has it already).
+    pub(crate) fn withdraw(&mut self, text: &str) -> bool {
+        let Some(at) = self.pending.iter().position(|item| item.text == text) else {
+            return false;
+        };
+        self.pending.remove(at);
+        self.added.retain(|item| item.text != text);
+        if self.pending.is_empty() {
+            self.since = None;
+        }
+        true
     }
 
     fn is_waiting(&self, text: &str) -> bool {
@@ -243,10 +387,12 @@ impl Queue {
     }
 
     /// A batch whose job failed outright: its lines stay unanswered.
-    pub(crate) fn abandon(&mut self) {
+    /// Returns them.
+    pub(crate) fn abandon(&mut self) -> Vec<String> {
         let lines: Vec<_> = self.in_flight.drain(..).map(|item| item.text).collect();
         self.done += lines.len();
-        self.couldnt.extend(lines);
+        self.couldnt.extend(lines.iter().cloned());
+        lines
     }
 
     pub(crate) fn counts(&self) -> Counts {
@@ -313,6 +459,21 @@ pub(crate) struct Session {
     /// The issue-log read of the load-time log, run on a worker so the game
     /// page never waits on it: whether one runs, and its last error.
     mismatches: Arc<std::sync::Mutex<Mismatches>>,
+    /// Drawn-only lines held while they may still grow.
+    growing: Vec<Growing>,
+    /// Lines released from `growing` lately, by where they were drawn.
+    released: Vec<(String, String, Instant)>,
+    /// The number families of drawn-only lines queued.
+    families: HashSet<String>,
+}
+
+/// A drawn-only line held until it stops growing.
+struct Growing {
+    /// The window or draw target, scene and map it was drawn in.
+    target: String,
+    item: Item,
+    area: Option<Area>,
+    at: Instant,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -429,7 +590,7 @@ impl Session {
         load_time: bool,
         log: &mut dyn FnMut(&str),
     ) -> Self {
-        let seen = match seen::SeenList::for_game(&game.path, source, target, load_time) {
+        let mut seen = match seen::SeenList::for_game(&game.path, source, target, load_time) {
             Ok(seen) => seen,
             Err(error) => {
                 log(&format!(
@@ -438,9 +599,26 @@ impl Session {
                 seen::SeenList::default()
             }
         };
+        let tidied = seen.take_tidied();
         let mut session = Self::with_list(game.path.clone(), copy, source, target, seen);
         session.carried = session.seen.stretch().map_or(0, |stretch| stretch.done);
         session.queue_seen_list();
+        if let Some(tidied) = tidied {
+            log(&format!(
+                "Auto fix: the seen list went from {} to {} lines ({} steps of a longer line, {} number variants)",
+                tidied.before, tidied.after, tidied.steps, tidied.numbers
+            ));
+            crate::activity::emit(Some(&crate::activity::GameRef::from(game)), || {
+                crate::activity::ActivityKind::Gameplay(
+                    crate::activity::GameplayEvent::AutoFixSeenTidied {
+                        before: tidied.before,
+                        after: tidied.after,
+                        steps: tidied.steps,
+                        numbers: tidied.numbers,
+                    },
+                )
+            });
+        }
         session
     }
 
@@ -472,6 +650,9 @@ impl Session {
             frozen: None,
             mismatches_read: None,
             mismatches: Arc::default(),
+            growing: Vec::new(),
+            released: Vec::new(),
+            families: HashSet::new(),
         }
     }
 
@@ -494,6 +675,9 @@ impl Session {
             .map(seen::SeenEntry::item)
             .collect();
         for item in items {
+            if item.runtime_only {
+                self.families.extend(growth::number_family(&item.text));
+            }
             self.queue.offer(item, now);
         }
         self.queue.take_added();
@@ -530,6 +714,8 @@ impl Session {
     /// the lines left are finished with the game closed. Returns whether
     /// any are left.
     pub(crate) fn game_closed(&mut self, translating: bool) -> bool {
+        self.release_growing(None, None, &mut Absorbed::default());
+        self.record_added(&mut |_| {});
         if self.events.take().is_some() {
             play_events::release(&self.copy, translating);
         }
@@ -591,7 +777,18 @@ impl Session {
 
     /// Whether the session still has lines to do.
     pub(crate) fn has_lines(&self) -> bool {
-        self.queue.counts().queued > 0 || self.running
+        self.queue.counts().queued > 0 || self.running || !self.growing.is_empty()
+    }
+
+    /// A batch whose job failed outright: its lines count a try in the seen
+    /// list, so they are marked failed and get one more try. Returns the
+    /// lines dropped after their last try.
+    pub(crate) fn abandon_batch(&mut self) -> Result<Vec<String>> {
+        self.running = false;
+        let lines = self.queue.abandon();
+        let dropped = self.seen.settle(&[], &lines)?;
+        self.dropped.extend(dropped.iter().cloned());
+        Ok(dropped)
     }
 
     /// A batch may start now.
@@ -835,14 +1032,24 @@ impl Session {
                         _ => false,
                     };
                     let area = self.map.map(Area::Map);
-                    self.offer_seen(
-                        collector,
-                        text,
-                        None,
-                        runtime_only,
+                    let target = format!("message|{:?}", self.map);
+                    self.take_in(
+                        Some(collector),
+                        &target,
+                        Item {
+                            text,
+                            source: None,
+                            runtime_only,
+                            seen: true,
+                            shown: Some(shown::Shown {
+                                kind: Some("message".into()),
+                                ..shown::Shown::default()
+                            }),
+                        },
                         area,
                         now,
                         &mut absorbed,
+                        log,
                     );
                 }
                 play_events::Event::NotRedrawn { text, draw } => {
@@ -851,7 +1058,37 @@ impl Session {
                 }
             }
         }
-        for sighting in collector.take_fixes() {
+        let sightings = collector.take_fixes();
+        self.take_sightings(Some(collector), sightings, now, &mut absorbed, log);
+        absorbed
+    }
+
+    /// [`Session::absorb`], then the held lines as if they had settled:
+    /// tests that do not exercise growing lines.
+    #[cfg(test)]
+    pub(crate) fn absorb_settled(
+        &mut self,
+        collector: &Collector,
+        log: &mut dyn FnMut(&str),
+    ) -> Absorbed {
+        let now = Instant::now();
+        let mut absorbed = self.absorb(collector, now, log);
+        self.release_growing(Some(collector), None, &mut absorbed);
+        self.record_added(log);
+        absorbed
+    }
+
+    /// Queue the monitor's sightings. Drawn-only lines are held while they
+    /// grow ([`SETTLE`]); the ones that settled are queued here.
+    pub(crate) fn take_sightings(
+        &mut self,
+        collector: Option<&Collector>,
+        sightings: Vec<FixSighting>,
+        now: Instant,
+        absorbed: &mut Absorbed,
+        log: &mut dyn FnMut(&str),
+    ) {
+        for sighting in sightings {
             let area = match (sighting.scene.as_deref(), sighting.map) {
                 (Some("Scene_Map") | None, Some(map)) => Some(Area::Map(map)),
                 (Some(scene), _) if scene != "Scene_Map" => Some(Area::Scene(scene.to_owned())),
@@ -864,18 +1101,113 @@ impl Session {
                 Some(drawn) => (drawn, Some(sighting.text.clone())),
                 None => (sighting.text.clone(), None),
             };
-            self.offer_seen(
-                collector,
+            // Where it was drawn: the window or draw owner, without the
+            // position, which moves as centred text grows.
+            let owner = sighting.whence.split(" at ").next().unwrap_or_default();
+            let target = format!("{owner}|{:?}|{:?}", sighting.scene, sighting.map);
+            let item = Item {
                 text,
                 source,
-                sighting.runtime_only,
-                area,
-                now,
-                &mut absorbed,
-            );
+                runtime_only: sighting.runtime_only,
+                seen: true,
+                shown: shown::Shown::of(
+                    &sighting.whence,
+                    sighting.scene.as_deref(),
+                    sighting.speaker.as_deref(),
+                ),
+            };
+            self.take_in(collector, &target, item, area, now, absorbed, log);
         }
+        self.release_growing(collector, Some(now), absorbed);
         self.record_added(log);
-        absorbed
+    }
+
+    /// One seen line. A drawn-only line is held while it may grow; a line
+    /// that grows a held one replaces it, and one that grows a line released
+    /// lately takes that line back from the queue.
+    #[allow(clippy::too_many_arguments)]
+    fn take_in(
+        &mut self,
+        collector: Option<&Collector>,
+        target: &str,
+        item: Item,
+        area: Option<Area>,
+        now: Instant,
+        absorbed: &mut Absorbed,
+        log: &mut dyn FnMut(&str),
+    ) {
+        // The held steps this line completes are not lines of their own.
+        self.growing
+            .retain(|held| held.target != target || !growth::grown(&held.item.text, &item.text));
+        let earlier: Vec<String> = self
+            .released
+            .iter()
+            .filter(|(at, text, when)| {
+                at == target
+                    && now.saturating_duration_since(*when) <= TAKE_BACK
+                    && growth::grown(text, &item.text)
+            })
+            .map(|(_, text, _)| text.clone())
+            .collect();
+        if !earlier.is_empty() {
+            let withdrawn: Vec<String> = earlier
+                .into_iter()
+                .filter(|text| self.queue.withdraw(text))
+                .collect();
+            self.released
+                .retain(|(_, text, _)| !withdrawn.contains(text));
+            for text in &withdrawn {
+                if let Some(family) = growth::number_family(text) {
+                    self.families.remove(&family);
+                }
+            }
+            if let Err(error) = self.seen.remove(&withdrawn) {
+                log(&format!(
+                    "Auto fix: could not save the seen list: {error:#}"
+                ));
+            }
+        }
+        if !item.runtime_only || self.queue.offered.contains(&item.text) {
+            self.offer_seen(collector, item, area, now, absorbed);
+            return;
+        }
+        if self
+            .growing
+            .iter()
+            .any(|held| held.target == target && held.item.text == item.text)
+        {
+            return;
+        }
+        self.growing.push(Growing {
+            target: target.to_owned(),
+            item,
+            area,
+            at: now,
+        });
+    }
+
+    /// Queue the held lines that stopped growing by `now`, or all of them.
+    fn release_growing(
+        &mut self,
+        collector: Option<&Collector>,
+        now: Option<Instant>,
+        absorbed: &mut Absorbed,
+    ) {
+        let settled =
+            |held: &Growing| now.is_none_or(|now| now.saturating_duration_since(held.at) >= SETTLE);
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.growing)
+            .into_iter()
+            .partition(settled);
+        self.growing = waiting;
+        let stamp = now.unwrap_or_else(Instant::now);
+        self.released
+            .retain(|(_, _, when)| stamp.saturating_duration_since(*when) <= TAKE_BACK);
+        for held in ready {
+            let text = held.item.text.clone();
+            if self.offer_seen(collector, held.item, held.area, stamp, absorbed) {
+                self.released.push((held.target, text, stamp));
+            }
+        }
     }
 
     /// How a batch would take a reported line, once the session's scan is
@@ -887,34 +1219,42 @@ impl Session {
         Some(planner.kind(text))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Queue a seen line, then its area. A drawn-only line in the number
+    /// family of one already queued is not: that line's numeric row covers
+    /// it. Returns whether the line was queued.
     fn offer_seen(
         &mut self,
-        collector: &Collector,
-        text: String,
-        source: Option<String>,
-        runtime_only: bool,
+        collector: Option<&Collector>,
+        item: Item,
         area: Option<Area>,
         now: Instant,
         absorbed: &mut Absorbed,
-    ) {
-        let item = Item {
-            text,
-            source,
-            runtime_only,
-            seen: true,
-        };
-        if !self.queue.offer(item, now) {
-            return;
+    ) -> bool {
+        let runtime_only = item.runtime_only;
+        let family = runtime_only
+            .then(|| growth::number_family(&item.text))
+            .flatten();
+        if let Some(family) = &family {
+            if self.families.contains(family) && !self.queue.offered.contains(&item.text) {
+                self.queue.offered.insert(item.text);
+                self.queue.skip(NUMBER_VARIANT);
+                absorbed.skipped += 1;
+                return false;
+            }
         }
+        if !self.queue.offer(item, now) {
+            return false;
+        }
+        self.families.extend(family);
         absorbed.seen += 1;
         absorbed.runtime_only += usize::from(runtime_only);
         if let Some(area) = area {
             self.note_area(&area);
-            for text in collector.area_pending(&area) {
+            for text in collector.map(|c| c.area_pending(&area)).unwrap_or_default() {
                 absorbed.area += usize::from(self.queue.offer(area_item(text), now));
             }
         }
+        true
     }
 
     fn record_not_redrawn(&mut self, text: &str, draw: &str, log: &mut dyn FnMut(&str)) {
@@ -942,6 +1282,8 @@ impl Session {
     /// End the session; the events file goes unless a Translate still runs.
     /// What is still queued stays in the seen list for the next session.
     pub(crate) fn end(mut self, translating: bool, log: &mut dyn FnMut(&str)) -> Summary {
+        self.release_growing(None, None, &mut Absorbed::default());
+        self.record_added(log);
         let finished = !self.playing() && !self.stopped && !self.has_lines();
         let progress = self.progress(Instant::now());
         if !self.seen.is_empty() {
@@ -966,6 +1308,7 @@ fn area_item(text: String) -> Item {
         source: None,
         runtime_only: false,
         seen: false,
+        shown: None,
     }
 }
 
@@ -999,35 +1342,10 @@ pub(crate) struct BatchResult {
     pub seconds: f64,
     /// The part of `seconds` spent in the translation run (model included).
     pub translate_seconds: f64,
-}
-
-/// Why an answered line is not counted as fixed.
-const NO_LIVE_ROW: &str = "no_live_row";
-const NO_LIVE_TABLE: &str = "no_live_table";
-/// The answer keeps the original on purpose (a name the glossary keeps).
-const KEPT_ORIGINAL: &str = "kept_original";
-/// A line handed to the translation run that it did not send. Never
-/// expected: the planner and the pipeline select the same lines.
-const NOT_SENT: &str = "not_sent";
-
-/// The rows a live table holds, as their JSON text.
-fn live_table_rows(copy: &Path, from: u64) -> (u64, HashSet<String>) {
-    use std::io::{Read, Seek};
-    let path = copy.join(crate::engine::mvmz::textfit::LIVE_TABLE);
-    let Ok(mut file) = std::fs::File::open(&path) else {
-        return (0, HashSet::new());
-    };
-    let length = file.metadata().map_or(0, |meta| meta.len());
-    let mut bytes = Vec::new();
-    if from <= length && file.seek(std::io::SeekFrom::Start(from)).is_ok() {
-        let _ = file.read_to_end(&mut bytes);
-    }
-    let rows = String::from_utf8_lossy(&bytes)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .map(|row| row.to_string())
-        .collect();
-    (length, rows)
+    /// Requests sent to the model, re-asks included.
+    pub requests: usize,
+    /// The most requests in flight at once.
+    pub slots: usize,
 }
 
 /// Translate one batch through the normal pipeline and checks, then put
@@ -1036,7 +1354,7 @@ fn live_table_rows(copy: &Path, from: u64) -> (u64, HashSet<String>) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_batch(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     (source, target): (&str, &str),
     items: &[Item],
     ctl: &Ctl,
@@ -1060,49 +1378,46 @@ pub(crate) fn run_batch(
     let cache = TranslationCache::for_game(&game.path, source, target)?;
     let failures = pipeline::editor_outcomes::load(&game.path, source, target)?;
     let locations = plan::locations(game, &scan, &cache, pair);
-    let mut result = BatchResult::default();
-    let mut planned = Vec::new();
-    let mut ask = HashSet::new();
-    let mut retried = HashSet::new();
-    for item in items {
-        let kind = planner.kind_of(item);
-        if let plan::Kind::Skip(skip) = kind {
-            *result.skipped.entry(skip.code().into()).or_default() += 1;
-            result.not_needed.push(item.text.clone());
-            continue;
-        }
-        let line = kind
-            .source()
-            .expect("a planned line has a source")
-            .to_owned();
-        match planner.state(&kind, &cache, &locations, &failures) {
-            plan::State::Answered => {}
-            plan::State::Retry => {
-                retried.insert(line.clone());
-                ask.insert(line.clone());
-            }
-            plan::State::Fresh => {
-                ask.insert(line.clone());
-            }
-        }
-        planned.push((item, kind, line));
-    }
+    let plan::Selected {
+        planned,
+        ask,
+        retried,
+        skipped,
+        not_needed,
+    } = planner.select(items, &cache, &locations, &failures);
     drop(locations);
     drop(cache);
-    result.asked = ask.len();
-    result.retried = retried.len();
+    let mut result = BatchResult {
+        asked: ask.len(),
+        retried,
+        skipped,
+        not_needed,
+        ..BatchResult::default()
+    };
     let live_from = ctl
         .live_copy
         .as_ref()
-        .map_or(0, |copy| live_table_rows(copy, u64::MAX).0);
+        .map(|copy| crate::game_store::LiveCursor::at_end(copy));
     let mut sent = HashSet::new();
     if !ask.is_empty() {
+        // Where the player saw each line, for its prompt.
+        let mut shown = std::collections::HashMap::new();
+        for (item, _, line) in &planned {
+            if let Some(place) = &item.shown {
+                shown.entry(line.clone()).or_insert_with(|| place.clone());
+            }
+        }
+        ctl.set_shown(shown);
         let asking = Instant::now();
         // One model does everything: lines that failed before are asked
         // again with the selected model, alongside the new ones.
-        let stats = crate::flow::translate_set(game, &chosen, pair, &ask, log, &ctl, session)?;
+        let stats = crate::flow::translate_set(game, &chosen, pair, &ask, log, &ctl, session);
+        ctl.set_shown(std::collections::HashMap::new());
+        let stats = stats?;
         result.translate_seconds = asking.elapsed().as_secs_f64();
         if let Some(summary) = &stats.summary {
+            result.requests = summary.calls.saturating_sub(summary.preflight_calls);
+            result.slots = summary.parallelism;
             log(&format!(
                 "Auto fix: {} requests in {:.2} s ({:.2} s starting the model, {:.2} s checking it)",
                 summary.calls + summary.preflight_calls,
@@ -1117,58 +1432,22 @@ pub(crate) fn run_batch(
     }
     let cache = TranslationCache::for_game(&game.path, source, target)?;
     let locations = plan::locations(game, &scan, &cache, pair);
-    // Rows the translation run published already are not written twice.
-    let mut written = ctl
-        .live_copy
-        .as_ref()
-        .map(|copy| live_table_rows(copy, live_from).1)
-        .unwrap_or_default();
-    let mut rows = Vec::new();
-    for (item, kind, line) in &planned {
-        if planner.answered(kind, &cache, &locations) {
-            let answer = cache
-                .get_with_meta(line)
-                .map(|(answer, _)| answer.to_owned())
-                .unwrap_or_default();
-            let line_rows = plan::rows_for(kind, &answer);
-            let reason = if answer.trim() == line.trim() {
-                Some(KEPT_ORIGINAL)
-            } else if line_rows.is_empty() {
-                Some(NO_LIVE_ROW)
-            } else if ctl.live_copy.is_none() {
-                Some(NO_LIVE_TABLE)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                *result.skipped.entry(reason.into()).or_default() += 1;
-                if reason != NO_LIVE_TABLE {
-                    result.not_needed.push(item.text.clone());
-                }
-                continue;
-            }
-            for row in line_rows {
-                if written.insert(row.to_string()) {
-                    rows.push(row);
-                }
-            }
-            result.fixed.push(item.text.clone());
-        } else if sent.contains(line) {
-            result.failed.push(item.text.clone());
-        } else {
-            *result.skipped.entry(NOT_SENT.into()).or_default() += 1;
-        }
+    publish::Fixes {
+        game,
+        cfg: &chosen,
+        ctl: &ctl,
+        extraction: &scan.ex,
+        planner: &planner,
     }
-    if let Some(copy) = &ctl.live_copy {
-        let answered = planned
-            .iter()
-            .filter(|(item, _, _)| result.fixed.contains(&item.text))
-            .map(|(_, _, line)| line.as_str())
-            .collect();
-        crate::engine::mvmz::translation_file::publish_live(
-            game, &chosen, copy, &scan.ex, &cache, &answered, &rows, log,
-        )?;
-    }
+    .run(
+        &cache,
+        &locations,
+        &planned,
+        live_from,
+        &sent,
+        &mut result,
+        log,
+    )?;
     result.seconds = started.elapsed().as_secs_f64();
     Ok(result)
 }
@@ -1176,7 +1455,7 @@ pub(crate) fn run_batch(
 /// Why Auto fix starts off on this PC, or `None`. The low hardware tier (no
 /// dedicated GPU, or one with up to 4 GB) cannot run a game and a Self Host model together.
 pub(crate) fn hardware_reason(
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     hardware: Option<&crate::runtime::Hardware>,
 ) -> Option<&'static str> {
     if !matches!(config::translator(cfg), Ok(config::Translator::Managed(_))) {
@@ -1203,7 +1482,7 @@ pub(crate) fn hardware_reason(
 /// translator is Self Host and this PC can run the game and the model
 /// together ([`hardware_reason`]). Returns the model it warmed, if any.
 pub(crate) fn prewarm(
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     (session, hardware): crate::flow::TranslationSession<'_>,
     log: &mut dyn FnMut(&str),
     ctl: &Ctl,
@@ -1222,19 +1501,15 @@ pub(crate) fn prewarm(
 /// Whether Auto fix is on for a game: its own remembered choice, else on for
 /// a game with any translation unless the setting or the hardware says no.
 pub(crate) fn enabled_for(
-    cfg: &Map<String, Value>,
+    cfg: &Settings,
     game_key: &str,
     translated: bool,
     hardware_blocked: bool,
 ) -> bool {
-    if let Some(choice) = cfg
-        .get(GAMES_KEY)
-        .and_then(|games| games.get(game_key))
-        .and_then(Value::as_bool)
-    {
+    if let Some(choice) = cfg.game(game_key).and_then(|game| game.auto_fix) {
         return choice;
     }
-    config::get_bool(cfg, DEFAULT_KEY, true) && translated && !hardware_blocked
+    cfg.playing.auto_fix_default.unwrap_or(true) && translated && !hardware_blocked
 }
 
 #[cfg(test)]

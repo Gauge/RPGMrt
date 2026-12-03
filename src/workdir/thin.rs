@@ -31,8 +31,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Written at the root of every copy: how it was built.
-pub(crate) const MANIFEST: &str = ".rpgmrt-copy.json";
-const MANIFEST_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,25 +49,7 @@ impl Layout {
     }
 }
 
-/// A hard link as it was when the copy was built.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct LinkedFile {
-    size: u64,
-    /// Nanoseconds since the Unix epoch.
-    modified: u128,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Manifest {
-    version: u32,
-    layout: Layout,
-    #[serde(default)]
-    load_time: bool,
-    built: PlacedCounts,
-    /// Hard-linked files by path relative to the copy, with forward slashes.
-    #[serde(default)]
-    linked: BTreeMap<String, LinkedFile>,
-}
+use crate::game_store::{read_manifest, write_manifest, LinkedFile, Manifest, MANIFEST_VERSION};
 
 /// How a copy is built: the layout, the translation mode and the game folders.
 pub(crate) struct Plan {
@@ -79,6 +59,8 @@ pub(crate) struct Plan {
     pub data_base: PathBuf,
     /// Files a session was seen writing, relative to the game root.
     pub written: BTreeSet<String>,
+    /// The game's engine: its save files and the data files it rewrites.
+    pub engine: &'static dyn crate::engine::DataAdapter,
 }
 
 impl Plan {
@@ -88,10 +70,7 @@ impl Plan {
         Plan::for_settings(&crate::config::load_config(), g)
     }
 
-    pub fn for_settings(
-        cfg: &serde_json::Map<String, serde_json::Value>,
-        g: &crate::detect::Game,
-    ) -> Plan {
+    pub fn for_settings(cfg: &crate::config::Settings, g: &crate::detect::Game) -> Plan {
         Plan::for_mode(
             g,
             crate::game_mode::layout(cfg, g),
@@ -106,6 +85,7 @@ impl Plan {
             js_base: PathBuf::from(&g.js_base),
             data_base: PathBuf::from(&g.data_base),
             written: written_files(&g.path),
+            engine: crate::engine::data_for(g),
         }
     }
 
@@ -117,6 +97,7 @@ impl Plan {
             &self.data_base,
             self.load_time,
             &self.written,
+            self.engine,
         )
     }
 }
@@ -129,9 +110,6 @@ fn slashed(relative: &Path) -> String {
         .join("/")
 }
 
-/// Files the injector rewrites in copy mode, by extension, under the data folder.
-const INJECTED_DATA_TYPES: &[&str] = &["json", "js", "csv", "txt"];
-
 /// Whether `relative` must be a file of its own in the copy.
 pub(crate) fn real_file(
     relative: &Path,
@@ -139,7 +117,12 @@ pub(crate) fn real_file(
     data_base: &Path,
     load_time: bool,
     written: &BTreeSet<String>,
+    engine: &dyn crate::engine::DataAdapter,
 ) -> bool {
+    // A save the game writes in place must never share the original's inode.
+    if engine.is_save_path(relative) {
+        return true;
+    }
     let mut parts = Vec::new();
     for component in relative.components() {
         let Component::Normal(name) = component else {
@@ -157,7 +140,8 @@ pub(crate) fn real_file(
     let Some(name) = parts.last().map(|n| n.to_ascii_lowercase()) else {
         return true;
     };
-    if name.starts_with("rpgmrt-")
+    if crate::game_store::written_by_rpgmrt(&name)
+        || name == crate::game_store::POLICY_FILE
         || name == "translator_launch.log"
         || name == "package.json"
         || name == "index.html"
@@ -183,7 +167,7 @@ pub(crate) fn real_file(
         let extension = relative
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase());
-        if extension.is_some_and(|e| INJECTED_DATA_TYPES.contains(&e.as_str())) {
+        if extension.is_some_and(|e| engine.injected_data_types().contains(&e.as_str())) {
             return true;
         }
     }
@@ -218,6 +202,18 @@ fn modified_nanos(meta: &fs::Metadata) -> u128 {
 }
 
 /// Build `to` from `original` with `plan`, then record how.
+/// Drop `relative` from a copy's list of hard links, after the copy removed
+/// its own link to that file. A copy without a manifest has nothing to drop.
+pub(crate) fn forget_linked(copy: &Path, relative: &Path) -> Result<()> {
+    let Some(mut manifest) = read_manifest(copy)? else {
+        return Ok(());
+    };
+    if manifest.linked.remove(&slashed(relative)).is_some() {
+        write_manifest(copy, &manifest)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn build(original: &Path, to: &Path, plan: &Plan) -> Result<PlacedCounts> {
     let tree = match plan.layout {
         Layout::Full => platform::thin_copy_tree(original, to, &|_| false)?,
@@ -247,25 +243,7 @@ pub(crate) fn build(original: &Path, to: &Path, plan: &Plan) -> Result<PlacedCou
     Ok(tree.counts)
 }
 
-fn write_manifest(copy: &Path, manifest: &Manifest) -> Result<()> {
-    crate::config::atomic_write(&copy.join(MANIFEST), &serde_json::to_vec(manifest)?)
-        .with_context(|| format!("could not record how {} was built", copy.display()))
-}
-
-fn read_manifest(copy: &Path) -> Option<Manifest> {
-    serde_json::from_slice(&fs::read(copy.join(MANIFEST)).ok()?).ok()
-}
-
-/// Where the files a session was seen writing are kept, per original game.
-/// Outside the copy, so a rebuild or a deleted copy keeps them.
-fn written_list(original: &Path) -> Option<PathBuf> {
-    let key = crate::cache::game_key(original).ok()?;
-    Some(
-        crate::config::state_dir()
-            .join("copy-written")
-            .join(format!("{key}.json")),
-    )
-}
+use crate::game_store::written_list;
 
 fn written_files(original: &Path) -> BTreeSet<String> {
     written_list(original).map_or_else(BTreeSet::new, |list| read_written(&list))
@@ -287,7 +265,7 @@ pub(crate) fn after_session(copy: &Path, original: &Path) -> Result<Vec<String>>
 }
 
 fn after_session_at(copy: &Path, original: &Path, list: Option<&Path>) -> Result<Vec<String>> {
-    let Some(mut manifest) = read_manifest(copy) else {
+    let Ok(Some(mut manifest)) = read_manifest(copy) else {
         return Ok(Vec::new());
     };
     let mut changed = Vec::new();
@@ -367,9 +345,9 @@ pub(crate) fn report_after_session(copy: &Path) -> Vec<String> {
 
 /// The layout recorded when the copy was built or last changed.
 pub fn recorded_layout(copy: &Path) -> Option<Layout> {
-    let bytes = fs::read(copy.join(MANIFEST)).ok()?;
-    serde_json::from_slice::<Manifest>(&bytes)
+    read_manifest(copy)
         .ok()
+        .flatten()
         .map(|manifest| manifest.layout)
 }
 
@@ -435,6 +413,8 @@ pub(crate) fn relayout(
     }
     progress(total, total);
     let built = read_manifest(copy)
+        .ok()
+        .flatten()
         .map(|manifest| manifest.built)
         .unwrap_or_default();
     write_manifest(
@@ -503,11 +483,9 @@ pub fn info(copy: &Path, original: &Path) -> Result<CopyInfo> {
         measured: true,
         ..CopyInfo::default()
     };
-    if let Ok(bytes) = fs::read(copy.join(MANIFEST)) {
-        if let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) {
-            info.layout = Some(manifest.layout);
-            info.built = Some(manifest.built);
-        }
+    if let Ok(Some(manifest)) = read_manifest(copy) {
+        info.layout = Some(manifest.layout);
+        info.built = Some(manifest.built);
     }
     let mut seen = HashSet::new();
     walk(copy, copy, original, &mut seen, &mut info)?;
@@ -674,6 +652,7 @@ mod tests {
             js_base: PathBuf::from("www/js"),
             data_base: PathBuf::from("www/data"),
             written: BTreeSet::new(),
+            engine: crate::engine::default_data(),
         }
     }
 
@@ -803,7 +782,7 @@ mod tests {
                     assert_eq!(counts.linked, linkable, "{}: {counts:?}", root.display());
                     assert_eq!(counts.copied, total - linkable);
                 }
-                let manifest = read_manifest(&copy).unwrap();
+                let manifest = read_manifest(&copy).unwrap().unwrap();
                 assert_eq!(manifest.layout, Layout::Thin);
                 assert_eq!(manifest.load_time, load_time);
                 assert_eq!(manifest.built, counts);
@@ -943,7 +922,11 @@ mod tests {
             platform::file_inode(&rebuilt.join(target)).unwrap(),
             platform::file_inode(&original.join(target)).unwrap()
         );
-        assert!(!read_manifest(&rebuilt).unwrap().linked.contains_key(target));
+        assert!(!read_manifest(&rebuilt)
+            .unwrap()
+            .unwrap()
+            .linked
+            .contains_key(target));
     }
 
     #[test]
@@ -1015,6 +998,92 @@ mod tests {
         assert_eq!(hash_tree(&original), before);
     }
 
+    fn vx_ace_game(root: &Path, packed: bool) -> crate::detect::Game {
+        write(&root.join("Game.exe"), &[b'x'; 8192]);
+        write(&root.join("Save01.rvdata2"), &[b's'; 64 * 1024]);
+        write(
+            &root.join("Graphics/Pictures/Title.png"),
+            &[b'p'; 64 * 1024],
+        );
+        if packed {
+            let archive = crate::engine::vxace::archive::tests::build(&[
+                ("Data\\System.rvdata2", b"\x04\x080"),
+                ("Data\\Map001.rvdata2", b"\x04\x08T"),
+            ]);
+            write(&root.join("Game.rgss3a"), &archive);
+        } else {
+            write(&root.join("Data/System.rvdata2"), &[b'd'; 64 * 1024]);
+            write(&root.join("Data/Map001.rvdata2"), &[b'm'; 64 * 1024]);
+        }
+        crate::detect::Game {
+            path: root.canonicalize().unwrap(),
+            engine: crate::engine::EngineKind::VxAce,
+            exe: Some("Game.exe".into()),
+            title: "x".into(),
+            js_base: String::new(),
+            data_base: "Data".into(),
+        }
+    }
+
+    #[test]
+    fn vx_ace_saves_and_data_are_never_shared_with_the_original() {
+        for root in roots() {
+            for layout in [Layout::Thin, Layout::Full] {
+                let dir = Scratch::under(&root, "vxace");
+                let game = vx_ace_game(&dir.0.join("Game"), false);
+                let copy = dir.0.join("copy");
+                let plan = Plan::for_mode(&game, layout, false);
+                assert!(!plan.may_link(Path::new("Save01.rvdata2")));
+                assert!(!plan.may_link(Path::new("Data/Map001.rvdata2")));
+                if layout == Layout::Thin {
+                    assert!(plan.may_link(Path::new("Graphics/Pictures/Title.png")));
+                }
+                build(&game.path, &copy, &plan).unwrap();
+                let before = hash_tree(&game.path);
+                for relative in ["Save01.rvdata2", "Data/Map001.rvdata2"] {
+                    assert_ne!(
+                        platform::file_inode(&game.path.join(relative)).unwrap(),
+                        platform::file_inode(&copy.join(relative)).unwrap(),
+                        "{relative} ({layout:?})"
+                    );
+                }
+                // The game writes its save in place.
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(copy.join("Save01.rvdata2"))
+                    .and_then(|mut file| std::io::Write::write_all(&mut file, b"written"))
+                    .unwrap();
+                fs::write(copy.join("Data/Map001.rvdata2"), b"translated").unwrap();
+                assert_eq!(hash_tree(&game.path), before, "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn unpacking_a_thin_copy_leaves_the_original_archive_alone() {
+        for root in roots() {
+            let dir = Scratch::under(&root, "vxace-packed");
+            let game = vx_ace_game(&dir.0.join("Game"), true);
+            let copy = dir.0.join("copy");
+            build(
+                &game.path,
+                &copy,
+                &Plan::for_mode(&game, Layout::Thin, false),
+            )
+            .unwrap();
+            let before = hash_tree(&game.path);
+            crate::engine::vxace::unpack_copy(&copy, &mut |_| {}).unwrap();
+            assert!(!copy.join("Game.rgss3a").exists());
+            assert_eq!(
+                fs::read(copy.join("Data/Map001.rvdata2")).unwrap(),
+                b"\x04\x08T"
+            );
+            assert_eq!(hash_tree(&game.path), before);
+            let manifest = read_manifest(&copy).unwrap().unwrap();
+            assert!(!manifest.linked.contains_key("Game.rgss3a"));
+        }
+    }
+
     fn mz_game(root: &Path) -> crate::detect::Game {
         write(&root.join("js/plugins.js"), b"var $plugins =\n[\n];\n");
         write(&root.join("js/rmmz_core.js"), &[b'c'; 4096]);
@@ -1024,7 +1093,7 @@ mod tests {
         write(&root.join("save/file1.rmmzsave"), b"save");
         crate::detect::Game {
             path: root.canonicalize().unwrap(),
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             exe: None,
             title: "x".into(),
             js_base: "js".into(),
@@ -1044,8 +1113,11 @@ mod tests {
         assert!(plan.may_link(data));
         // "Write translations into a game copy": a full copy, data files real.
         let mut cfg = cfg;
-        let games = crate::game_mode::record(&cfg, &game.path, true).unwrap();
-        cfg.insert(crate::game_mode::GAMES_KEY.into(), games);
+        crate::game_mode::record_fixture(
+            &mut cfg,
+            &game.path,
+            crate::game_mode::GameMode::GameCopy,
+        );
         let plan = Plan::for_settings(&cfg, &game);
         assert_eq!((plan.layout, plan.load_time), (Layout::Full, false));
         assert!(!plan.may_link(data));
@@ -1093,7 +1165,7 @@ mod tests {
             ] {
                 assert!(!shares(relative), "{relative}");
             }
-            let manifest = read_manifest(&copy).unwrap();
+            let manifest = read_manifest(&copy).unwrap().unwrap();
             assert_eq!((manifest.layout, manifest.load_time), (Layout::Full, false));
             assert!(manifest.linked.is_empty());
             fs::write(copy.join("data/Map001.json"), b"{\"events\":[\"written\"]}").unwrap();
@@ -1106,7 +1178,7 @@ mod tests {
             // Back to load-time: matching files share the original again;
             // the changed one stays, and saves are never touched.
             relayout(&game.path, &copy, &thin, &mut |_, _| {}).unwrap();
-            let manifest = read_manifest(&copy).unwrap();
+            let manifest = read_manifest(&copy).unwrap().unwrap();
             assert_eq!((manifest.layout, manifest.load_time), (Layout::Thin, true));
             assert_eq!(
                 fs::read(copy.join("data/Map001.json")).unwrap(),

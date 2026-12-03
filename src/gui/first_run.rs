@@ -71,7 +71,13 @@ impl App {
                     ui.label(dim(
                         "This is the language you want to play in. You can change it per game.",
                     ));
-                    let old = config::get_str(&self.cfg, "target_language", "English").to_owned();
+                    let old = self
+                        .cfg
+                        .translation
+                        .target_language
+                        .as_deref()
+                        .unwrap_or("English")
+                        .to_owned();
                     let mut target = old.clone();
                     ui.horizontal(|ui| language_combo(ui, "setup_language", &mut target, false));
                     self.save_target(&old, target);
@@ -80,11 +86,17 @@ impl App {
                     ui.heading("Choose your translator");
                     ui.label(dim("You can change it any time on the Translator page."));
                     let hardware = self.translator.hardware.clone();
-                    let recommended = hardware
-                        .as_ref()
-                        .map(|hardware| crate::runtime::recommendation(hardware, self.cpu_only()));
+                    let (source, target) = self.picker_pair();
+                    let pair = crate::runtime::LanguagePair::new(&source, &target);
+                    let recommended = hardware.as_ref().map(|hardware| match &pair {
+                        Ok(pair) => {
+                            crate::runtime::recommendation_for_pair(pair, hardware, self.cpu_only())
+                        }
+                        Err(_) => crate::runtime::recommendation(hardware, self.cpu_only())
+                            .map(|(recommended, _)| recommended),
+                    });
                     match recommended {
-                        Some(Ok((Some(model), _))) => {
+                        Some(Ok(Some(model))) => {
                             theme::card().show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -96,7 +108,7 @@ impl App {
                                     .expect("recommendation uses detected hardware");
                                 ui.label(dim(&format!(
                                     "{} · runs on {}",
-                                    translator::file_size(model.download.bytes),
+                                    translator::file_size(model.download_bytes()),
                                     model.device_label(hardware, self.cpu_only())
                                 )));
                                 let ready = matches!(
@@ -114,20 +126,24 @@ impl App {
                                     translator::primary_button(label),
                                 )
                                 .clicked()
-                                    && self.select_managed(model)
                                 {
-                                    if !ready {
-                                        self.download_model(model);
-                                        self.tab = Tab::Translator;
+                                    if ready {
+                                        if self.select_managed(model) {
+                                            self.advance(step);
+                                        }
+                                    } else {
+                                        self.request_model_download(translator::DownloadRequest {
+                                            model,
+                                            finish_setup: true,
+                                        });
                                     }
-                                    self.advance(step);
                                 }
                             });
                         }
                         None => {
                             ui.label(dim("Checking what this PC can run…"));
                         }
-                        Some(Ok((None, _))) => {
+                        Some(Ok(None)) => {
                             ui.label(dim("The recommended model needs more memory."));
                         }
                         Some(Err(error)) => {
@@ -192,7 +208,7 @@ impl App {
         });
     }
 
-    fn advance(&mut self, step: Step) {
+    pub(super) fn advance(&mut self, step: Step) {
         if let Some(step) = step.next() {
             self.first_run = Some(step);
         } else if self.set_setting("setup_completed", true.into()) {

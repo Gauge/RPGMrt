@@ -655,10 +655,10 @@ mod tests {
             let Ok(game) = crate::detect::Game::detect(&path.to_string_lossy()) else {
                 continue;
             };
-            if !matches!(game.engine.as_str(), "MV" | "MZ") {
+            if !game.engine.is_mv_mz() {
                 continue;
             }
-            let Ok(scan) = crate::flow::scan_cfg(&cfg, &game) else {
+            let Ok(scan) = crate::engine::scan_cfg(&cfg, &game) else {
                 continue;
             };
             let assets = game.assets();

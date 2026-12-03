@@ -104,6 +104,8 @@ mixed lines with several source-script letters around a translated name.
 A converted message can also supply plain spans between control codes when
 the backstop can match those same spans at draw time.
 A short label can enter the queue when its writing is specific to the source.
+So can a counted label: one source-specific letter beside a number (a
+floor or a turn), with no target-language writing.
 For capitalised multiword labels that would otherwise be inconclusive, the
 local detector checks a lowercase form and requires a confident match to the
 source language. The original spelling stays in the queue and cache.

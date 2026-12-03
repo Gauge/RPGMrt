@@ -81,17 +81,15 @@ fn activity_records_line_outcomes_requests_and_app_actions() {
     script.chat(Reply::raw(401, "private server detail"));
     script.chat(Reply::raw(401, "private server detail"));
     let server = script.start();
-    let mut cfg = json!({
+    let mut cfg = serde_json::from_value(json!({
         "api_url": server.url(),
         "model": MODEL,
         "source_language": "Japanese",
         "target_language": "English",
         "trace_api": false,
         "batch_strings": 40,
-    })
-    .as_object()
-    .unwrap()
-    .clone();
+    }))
+    .unwrap();
     let guard = activity::start_session(&cfg).unwrap();
     let log = activity::session().unwrap();
     let mut cli = Vec::new();

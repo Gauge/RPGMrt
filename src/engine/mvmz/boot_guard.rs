@@ -8,14 +8,14 @@ use std::path::Path;
 
 pub(super) const NAME: &str = "RPGMrtBootGuard";
 const SCRIPT: &str = include_str!("../../../assets/RPGMrtBootGuard.js");
-const DIAGNOSTIC_FILE: &str = "rpgmrt-diagnostic-text.json";
+use crate::game_store::DIAGNOSTIC_FILE;
 /// `"$version"` in the diagnostic-text file. BootGuard reads a file
 /// without one as version 1 and leaves the stock page for any other.
 const DIAGNOSTIC_VERSION: u64 = 1;
 const DIAGNOSTIC_KEYS: [&str; 3] = ["Loading Error", "Retry", "Failed to load: %1"];
 
 fn diagnostic_keys(game: &Game) -> &'static [&'static str] {
-    let core = if game.engine == "MZ" {
+    let core = if matches!(game.engine, crate::engine::EngineKind::Mz) {
         "rmmz_core.js"
     } else {
         "rpg_core.js"
@@ -36,7 +36,7 @@ pub(crate) fn add_diagnostic_candidates(
     target: &str,
     ex: &mut crate::extract::Extraction<'_>,
 ) {
-    if !crate::flow::same_language("English", target) {
+    if !crate::lang::selection::same_language("English", target) {
         for &key in diagnostic_keys(game) {
             if ex.seen.insert(key.into()) {
                 ex.unique.push(key.into());
@@ -53,7 +53,7 @@ pub(super) fn install_diagnostic_text(
 ) -> Result<()> {
     crate::workdir::guard_copy(copy, &game.path)?;
     let mut rows = serde_json::Map::new();
-    if !crate::flow::same_language("English", target) {
+    if !crate::lang::selection::same_language("English", target) {
         for &key in diagnostic_keys(game) {
             if let Some(value) = cache.and_then(|cache| cache.get(key)).filter(|value| {
                 *value != key
@@ -67,15 +67,21 @@ pub(super) fn install_diagnostic_text(
             }
         }
     }
-    if !rows.is_empty() || copy.join(DIAGNOSTIC_FILE).exists() {
+    if !rows.is_empty() || crate::game_store::copy_path(copy, DIAGNOSTIC_FILE).exists() {
         rows.insert("$version".into(), DIAGNOSTIC_VERSION.into());
         crate::platform::verify_write(copy, Path::new(DIAGNOSTIC_FILE))?;
-        crate::config::atomic_write(&copy.join(DIAGNOSTIC_FILE), &serde_json::to_vec(&rows)?)?;
+        crate::config::atomic_write(
+            &crate::game_store::copy_path(copy, DIAGNOSTIC_FILE),
+            &serde_json::to_vec(&rows)?,
+        )?;
     }
     Ok(())
 }
 
 pub(crate) fn install(game: &Game, copy: &Path) -> Result<()> {
+    if !game.engine.is_mv_mz() {
+        return Ok(());
+    }
     crate::workdir::guard_copy(copy, &game.path)?;
     repair_encryption_key(game, copy)?;
     data::repair_plugin_parameters(game, copy)?;

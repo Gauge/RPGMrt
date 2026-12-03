@@ -120,11 +120,7 @@ impl CharacterRow {
 }
 
 impl Editor {
-    pub(super) fn characters_button(
-        &mut self,
-        ui: &mut Ui,
-        cfg: &serde_json::Map<String, serde_json::Value>,
-    ) {
+    pub(super) fn characters_button(&mut self, ui: &mut Ui, cfg: &crate::config::Settings) {
         if !crate::gui::available(
             ui,
             self.model

@@ -100,6 +100,11 @@ mkdir "$linux_dir" "$windows_dir"
 license_notice "$linux" >"$linux_dir/THIRD-PARTY-LICENSES"
 license_notice "$windows" >"$windows_dir/THIRD-PARTY-LICENSES"
 
+# The CPU translation engine ships beside the app. Model files are fetched
+# separately by the model catalogue once the user accepts their licence.
+tools/build-ct2.sh "$linux" "$linux_dir" "$linux_dir/THIRD-PARTY-LICENSES"
+tools/build-ct2.sh "$windows" "$windows_dir" "$windows_dir/THIRD-PARTY-LICENSES"
+
 cargo build --offline --locked --release --bin rpgmrt --target "$linux"
 RPGMRT_WINDRES="${RPGMRT_WINDRES:-x86_64-w64-mingw32-windres}" \
     cargo build --offline --locked --release --bin rpgmrt --bin rpgmrt-console --target "$windows"

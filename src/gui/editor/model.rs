@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
@@ -368,11 +367,14 @@ pub struct EditorModel {
 impl EditorModel {
     pub fn open(
         game: &Game,
-        cfg: &Map<String, Value>,
+        cfg: &crate::config::Settings,
         source: String,
         target: String,
     ) -> Result<Self> {
-        anyhow::ensure!(game.engine().can_scan(game), "This game cannot be scanned.");
+        anyhow::ensure!(
+            crate::engine::data_for(game).can_scan(game),
+            "This game cannot be scanned."
+        );
         let cfg = flow::scan_cfg(cfg, game)?;
         let assets = game.assets();
         let ex = extract::extract(game, cfg.as_ref(), assets.as_ref())?;
@@ -920,7 +922,7 @@ mod timing {
         );
         let game = Game {
             path: root.clone(),
-            engine: "MZ".into(),
+            engine: crate::engine::EngineKind::Mz,
             exe: None,
             title: "Synthetic".into(),
             data_base: "data".into(),

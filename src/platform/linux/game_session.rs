@@ -46,7 +46,10 @@ impl GameSession {
         )?;
 
         let active = active_run_tokens()?;
-        let stale = stale_runs(&copy.join(crate::runner::GAME_ERRORS))?;
+        let stale = stale_runs(&crate::game_store::copy_path(
+            copy.as_ref(),
+            crate::runner::GAME_ERRORS,
+        ))?;
         if !stale.is_disjoint(&active) {
             terminate(None, &stale, None).context("cleaning up earlier launches of this copy")?;
         }
@@ -76,7 +79,7 @@ impl GameSession {
 }
 
 fn open_lease(copy: &Path) -> Result<File> {
-    let relative = Path::new(".rpgmrt-play.lock");
+    let relative = Path::new(crate::game_store::PLAY_LOCK);
     super::super::verify_write(copy, relative)?;
     Ok(File::options()
         .write(true)
@@ -95,7 +98,7 @@ fn reap_siblings(copy: &Path, active: &HashSet<String>) -> Result<()> {
         if sibling == copy || !entry.file_type()?.is_dir() {
             continue;
         }
-        let log = sibling.join(crate::runner::GAME_ERRORS);
+        let log = crate::game_store::copy_path(sibling.as_ref(), crate::runner::GAME_ERRORS);
         if !log.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
             continue;
         }

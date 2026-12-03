@@ -87,12 +87,15 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - RPG Maker **MV and MZ**, in root, `www/` and unpacked `package.nw/`
   layouts, including games inside up to three single-folder wrappers:
   **today**.
+- RPG Maker **VX Ace**, packed (`Game.rgss3a`) or with a loose `Data/`
+  folder, always translated in a game copy, with message text wrapped as
+  it is written: **in 2.0 (unreleased)**. Script sections are not translated.
 - Folders RPGMrt cannot translate are listed under **Not supported** with
   their engine when the file names show it (Unity, Unreal, Godot, Ren'Py,
-  TyranoBuilder, Kirikiri, Wolf RPG, GameMaker, RPG Maker XP/VX/VX Ace and
+  TyranoBuilder, Kirikiri, Wolf RPG, GameMaker, RPG Maker XP/VX and
   2000/2003, HTML5), or as **Not a game** when there is nothing to start.
-- Each engine is its own module, so XP, VX and VX Ace can be evaluated after
-  1.0: **planned**.
+- Each engine is its own module, so XP, VX and 2000/2003 can be evaluated
+  after VX Ace: **planned**.
 
 ### Platforms
 - **Linux**, including Steam Deck. Supports native Linux NW.js builds and
@@ -272,6 +275,7 @@ directories.
 ```sh
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 install -Dm755 rpgmrt "$HOME/.local/bin/rpgmrt"
+install -Dm755 rpgmrt-ct2 "$HOME/.local/bin/rpgmrt-ct2"
 install -Dm644 rpgmrt.desktop "$data/applications/rpgmrt.desktop"
 cp -r icons "$data/"
 ```

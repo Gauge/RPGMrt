@@ -19,6 +19,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(server: &Server, source_lang: &str, trace: bool) -> Self {
+        Self::with_endpoint(&server.url(), MODEL, source_lang, trace)
+    }
+
+    fn with_endpoint(address: &str, model: &str, source_lang: &str, trace: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "rpgmrt-translate-{}-{}",
@@ -35,8 +39,8 @@ impl Fixture {
                 "connections": [{
                     "id": "fixture",
                     "name": "Fixture service",
-                    "address": server.url(),
-                    "model": MODEL,
+                    "address": address,
+                    "model": model,
                 }],
                 "active_connection": "fixture",
                 "source_language": source_lang,
@@ -184,6 +188,106 @@ fn standard_script() -> Script {
     probes(&mut script, None, true);
     preflight_echo(&mut script);
     script
+}
+
+#[test]
+fn refill_preserves_requests_and_translations_while_a_peer_is_slow() {
+    let sources = [
+        "地下室の扉を開けてください。",
+        "窓から外を見てください。",
+        "古い鍵を机に置いてください。",
+        "川に沿って歩いてください。",
+        "青い箱を持ってきてください。",
+        "山の上で待ってください。",
+        "明かりを消してください。",
+        "石の下を探してください。",
+        "広場へ向かってください。",
+        "次の駅で降りてください。",
+    ];
+    let delay = Duration::from_millis(450);
+    let run = |width, binary: &std::ffi::OsStr| {
+        let mut script = standard_script();
+        let slow_request = std::sync::Arc::new(std::sync::OnceLock::new());
+        let request_start = slow_request.clone();
+        script.respond(move |req| {
+            let inputs = batch_inputs(req);
+            assert_eq!(inputs.len(), 1);
+            let index = sources
+                .iter()
+                .position(|&source| source == inputs[0])
+                .unwrap();
+            let answer =
+                Reply::chat(&json!([format!("Follow instruction number {index}.")]).to_string());
+            if index == 3 {
+                request_start.set(req.at).unwrap();
+                answer.delay(delay)
+            } else {
+                answer
+            }
+        });
+        let server = script.start();
+        let fixture = Fixture::new(&server, "Japanese", false);
+        let cfg_path = fixture.home.join("config.json");
+        let mut cfg: Value = serde_json::from_slice(&fs::read(&cfg_path).unwrap()).unwrap();
+        cfg["parallel_requests"] = json!(width);
+        cfg["batch_strings"] = json!(1);
+        fs::write(cfg_path, cfg.to_string()).unwrap();
+        let game = fixture.game("RefillFixture", &sources);
+        let (ok, output) = fixture.translate_command(&game, &mut Command::new(binary));
+        assert!(ok, "{output}");
+        let text = fixture.working_text(&game);
+        let requests = server.finish();
+        let posts: Vec<_> = requests.iter().filter(|req| req.method == "POST").collect();
+        let slow = *slow_request.get().expect("slow request reached the server");
+        let overlapped = posts
+            .iter()
+            .filter(|req| req.at > slow && req.at < slow + delay)
+            .count();
+        let mut bodies: Vec<_> = posts.iter().map(|req| req.raw.clone()).collect();
+        bodies.sort();
+        (text, bodies, overlapped)
+    };
+    let candidate = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_rpgmrt"));
+    let (text, bodies, overlapped) = run(2, candidate);
+    assert!(overlapped >= 2, "refill only dispatched {overlapped} peers");
+    let (serial_text, serial_bodies, serial_overlap) = run(1, candidate);
+    assert_eq!(serial_overlap, 0);
+    assert_eq!(text, serial_text);
+    assert_eq!(bodies, serial_bodies);
+    if let Some(binary) = std::env::var_os("RPGMRT_DISPATCH_BASELINE_BIN") {
+        let (baseline_text, baseline_bodies, baseline_overlap) = run(2, &binary);
+        assert!(baseline_overlap <= 1);
+        assert_eq!(text, baseline_text);
+        assert_eq!(bodies, baseline_bodies);
+    }
+}
+
+#[test]
+fn unreachable_endpoint_without_a_model_reports_preflight_failure() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let fixture = Fixture::with_endpoint(&endpoint, "", "Japanese", false);
+    let game = fixture.game("UnreachableEndpoint", &[SOURCE]);
+    let (ok, out) = fixture.translate(&game);
+    let reason = format!("endpoint unreachable: {endpoint}");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(&format!(
+            "Preflight failed - not starting translation: {reason}"
+        )),
+        "{out}"
+    );
+    assert!(
+        !out.contains("LLM: model=") && !out.contains("thinking:"),
+        "{out}"
+    );
+    assert!(
+        fixture.events("pipeline_events.jsonl").iter().any(|event| {
+            event["event"] == "preflight" && event["success"] == false && event["error"] == reason
+        }),
+        "{out}"
+    );
 }
 
 #[test]
@@ -502,14 +606,16 @@ fn endpoint_parallelism_publishes_out_of_order_replies_and_backs_off_on_429() {
     for _ in 0..3 {
         script.expect("POST", CHAT, move |req| answer(req).delay(delay));
     }
-    // The second request in the pair completes first. The first is retried
-    // after the shared cooldown. The following pair of rows must run serially.
+    // The rate-limit response arrives while its peer is still generating.
+    // The peer publishes before the retry, and new rows wait for backoff.
     script.chat(
         Reply::raw(429, "rate limited")
             .retry_after(1)
-            .delay(Duration::from_millis(125)),
+            .delay(Duration::from_millis(100)),
     );
-    script.expect("POST", CHAT, answer);
+    script.expect("POST", CHAT, move |req| {
+        answer(req).delay(Duration::from_millis(200))
+    });
     script.expect("POST", CHAT, answer);
     for _ in 0..4 {
         script.expect("POST", CHAT, move |req| answer(req).delay(delay));
@@ -532,7 +638,7 @@ fn endpoint_parallelism_publishes_out_of_order_replies_and_backs_off_on_429() {
     let requests = server.finish();
     let chat: Vec<_> = requests.iter().filter(|req| req.path == CHAT).collect();
     let translation = &chat[chat.len() - 10..];
-    assert!(translation[4].at - translation[3].at < Duration::from_millis(125));
+    assert!(translation[4].at - translation[3].at < Duration::from_millis(100));
     assert!(translation[5].at - translation[3].at >= Duration::from_secs(1));
     assert_eq!(batch_inputs(translation[3]), batch_inputs(translation[5]));
     assert!(translation[7].at - translation[6].at >= delay);
@@ -713,6 +819,46 @@ fn cli_reasks_short_sources_and_copied_answers_from_the_same_batch() {
 }
 
 #[test]
+fn leaked_json_is_removed_from_complete_answers_or_reasked() {
+    const REASK: &str = "据え付けのつまみを回し,ランプを消してください。";
+    const FIXED: &str = "Turn the dial and switch off the lamp.";
+    let mut script = standard_script();
+    script.expect("POST", CHAT, |req| {
+        assert_eq!(batch_inputs(req), [SOURCE, REASK]);
+        Reply::chat(&json!([format!("\" ,{TARGET}"), format!("\",{FIXED}")]).to_string())
+    });
+    script.expect("POST", CHAT, |req| {
+        assert!(req.user().contains(REASK));
+        Reply::chat(FIXED)
+    });
+    let server = script.start();
+    let fixture = Fixture::new(&server, "Japanese", false);
+    let game = fixture.game("LeakedJson", &[SOURCE, REASK]);
+    let (ok, out) = fixture.translate(&game);
+    assert!(ok && out.contains("failed: 0"), "{out}");
+    assert_eq!(fixture.working_text(&game), [TARGET, FIXED]);
+    server.finish();
+}
+
+#[test]
+fn a_second_collapsed_answer_leaves_the_line_untranslated() {
+    let mut script = standard_script();
+    script.chat(Reply::chat(&json!(["¿"]).to_string()));
+    script.chat(Reply::chat("X"));
+    let server = script.start();
+    let fixture = Fixture::new(&server, "Japanese", false);
+    let game = fixture.game("CollapsedAnswer", &[SOURCE]);
+    let (ok, out) = fixture.translate(&game);
+    assert!(ok && out.contains("failed: 1"), "{out}");
+    assert!(
+        out.contains("answer is too short to translate the line"),
+        "{out}"
+    );
+    assert_eq!(fixture.working_text(&game), [SOURCE]);
+    server.finish();
+}
+
+#[test]
 fn repeated_singleton_request_wrappers_report_the_reason_and_keep_the_source() {
     let mut script = standard_script();
     let wrapper = json!({"t": SOURCE, "c": "before: A short passage"}).to_string();
@@ -803,8 +949,14 @@ fn preflight_accepts_translated_control_code_sample() {
     script.expect("POST", CHAT, |req| {
         let payload: Vec<String> = serde_json::from_str(req.user()).unwrap();
         assert!(payload[1].contains("§1§") && payload[1].contains("§2§"));
-        assert!(!payload[1].contains(r"\N[1]"));
-        Reply::chat(&json!(["Welcome, traveler!", "To proceed, press §2§ and §1§."]).to_string())
+        assert!(!payload[1].contains(r"\C[6]"));
+        Reply::chat(
+            &json!([
+                "Let the sleepy guard rest.",
+                "Go past the §1§blue sign§2§, then halt."
+            ])
+            .to_string(),
+        )
     });
     script.chat(Reply::chat(&json!([TARGET]).to_string()));
     let server = script.start();
@@ -1035,10 +1187,472 @@ fn list_models_falls_back_to_tags_after_forbidden_response() {
     script.expect("GET", "/api/tags", |_| Reply::tags());
     let server = script.start();
     assert_eq!(
-        rpgmrt::provider::list_models(&server.url(), "fixture-key"),
+        rpgmrt::provider::list_models(&server.url(), "fixture-key")
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
         [MODEL]
     );
     server.finish();
+}
+
+#[test]
+fn configured_model_refresh_uses_the_saved_keychain_and_router_metadata() {
+    const CHILD: &str = "RPGMRT_LISTING_KEYCHAIN_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        struct FixtureKeychain;
+        impl keyring::credential::CredentialBuilderApi for FixtureKeychain {
+            fn build(
+                &self,
+                _: Option<&str>,
+                service: &str,
+                user: &str,
+            ) -> keyring::Result<Box<keyring::credential::Credential>> {
+                use keyring::credential::CredentialApi;
+                assert_eq!(service, "RPGMrt");
+                assert!(user.ends_with("/fixture"));
+                let credential = keyring::mock::MockCredential::default();
+                credential.set_password("fixture-key")?;
+                Ok(Box::new(credential))
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        keyring::set_default_credential_builder(Box::new(FixtureKeychain));
+        let stored: serde_json::Map<String, Value> =
+            serde_json::from_slice(&fs::read(rpgmrt::config::config_path()).unwrap()).unwrap();
+        assert!(!stored.contains_key("api_key"));
+        let cfg = rpgmrt::config::Settings::from(stored);
+        let models = rpgmrt::provider::refresh_models(&cfg).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "router-model");
+        assert_eq!(models[0].name.as_deref(), Some("Router Model"));
+        assert_eq!(models[0].context_window, Some(65536));
+        assert_eq!(models[1].id, "id-only");
+        assert_eq!(models[1].context_window, None);
+        return;
+    }
+
+    let mut script = Script::default();
+    script.expect("GET", "/v1/models", |request| {
+        assert_eq!(request.headers["authorization"], "Bearer fixture-key");
+        Reply::json(
+            200,
+            json!({"data": [
+                {"id":"router-model", "name":"Router Model", "context_window":65536},
+                {"id":"id-only"}
+            ]}),
+        )
+    });
+    let server = script.start();
+    let fixture = Fixture::with_endpoint(&server.url(), "router-model", "Japanese", false);
+    let path = fixture.home.join("config.json");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    cfg["api_url"] = server.url().into();
+    cfg["connections"][0]["has_key"] = true.into();
+    fs::write(path, cfg.to_string()).unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "configured_model_refresh_uses_the_saved_keychain_and_router_metadata",
+        ])
+        .env(CHILD, "1")
+        .env("RPGMRT_HOME", &fixture.home)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(server.finish().len(), 1);
+}
+
+#[test]
+fn connections_apply_verified_thinking_controls_and_keep_legacy_opt_out() {
+    use rpgmrt::llm::Llm;
+    use rpgmrt::provider::{cached_thinking_support, ThinkingSupport};
+
+    const CHILD: &str = "RPGMRT_THINKING_ENDPOINT_CHILD";
+    const LEVELS: [&str; 9] = [
+        "minimal", "low", "medium", "high", "xhigh", "max", "none", "off", "high",
+    ];
+    if let Ok(mode) = std::env::var(CHILD) {
+        let mut cfg = rpgmrt::config::try_load_config().unwrap();
+        let base = cfg.connection.api_url.as_deref().unwrap();
+        assert_eq!(
+            cached_thinking_support(base, MODEL).unwrap(),
+            ThinkingSupport::None
+        );
+        let expected = match mode.as_str() {
+            "levels" | "saved" | "budget" => ThinkingSupport::Levels,
+            "switch" => ThinkingSupport::OnOff,
+            "none" => ThinkingSupport::None,
+            _ => panic!("unknown fake endpoint {mode}"),
+        };
+        for (index, level) in LEVELS.into_iter().enumerate() {
+            cfg.translation.no_thinking = Some(index == LEVELS.len() - 1);
+            cfg.translation.thinking_effort = Some(level.into());
+            let llm = Llm::new(&cfg, &mut |_| {}).unwrap();
+            assert_eq!(cached_thinking_support(base, MODEL).unwrap(), expected);
+            let translate = || {
+                assert_eq!(
+                    llm.translate_batch(&[SOURCE.into()], "Japanese", "English", None, &[], &[], 0)
+                        .unwrap(),
+                    [TARGET],
+                );
+            };
+            translate();
+            if mode == "none" && index == LEVELS.len() - 1 {
+                translate();
+            }
+        }
+        return;
+    }
+
+    let thinking_parameters = |body: &Value| {
+        let mut knobs = serde_json::Map::new();
+        for key in [
+            "reasoning_effort",
+            "chat_template_kwargs",
+            "thinking_budget",
+            "think",
+            "thinking_budget_tokens",
+            "enable_thinking",
+            "thinking",
+        ] {
+            if let Some(value) = body.get(key) {
+                knobs.insert(key.into(), value.clone());
+            }
+        }
+        Value::Object(knobs)
+    };
+    let named_off = json!({"reasoning_effort": "none"});
+    let switch_off = json!({"chat_template_kwargs": {"enable_thinking": false}});
+    let budget_off = json!({"thinking_budget": 0});
+
+    for (mode, off_knob, probes) in [
+        ("levels", named_off.clone(), 2),
+        ("switch", switch_off.clone(), 3),
+        ("budget", budget_off.clone(), 5),
+        ("none", json!({}), 5),
+        ("saved", named_off.clone(), 2),
+    ] {
+        let mut script = Script::default();
+        if mode != "saved" {
+            script.expect("GET", "/props", |_| {
+                Reply::json(200, json!({"n_ctx": 4096}))
+            });
+        }
+        let accepted = off_knob.clone();
+        let switch = switch_off.clone();
+        script.respond(move |request| {
+            if request.body["max_tokens"] == 512 {
+                let knob = thinking_parameters(&request.body);
+                let disabled = mode != "none" && knob == accepted
+                    || matches!(mode, "levels" | "saved") && knob == switch;
+                return Reply::completion(
+                    "[\"uno\",\"dos\",\"tres\",\"cuatro\"]",
+                    "stop",
+                    (!disabled).then(|| json!("Comparing possible phrasings.")),
+                );
+            }
+            if request.body.get("response_format").is_some() {
+                return Reply::chat("plain answer");
+            }
+            if mode == "none" && thinking_parameters(&request.body) == switch {
+                return Reply::raw(400, "unsupported chat_template_kwargs");
+            }
+            Reply::chat(&json!([TARGET]).to_string())
+        });
+        let server = script.start();
+        let fixture = Fixture::new(&server, "Japanese", false);
+        if mode == "saved" {
+            let base = server.url();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            let saved = json!({
+                "providers_version": 1,
+                (format!("{base}|{MODEL}")): {
+                    "base": base,
+                    "model": MODEL,
+                    "dialect": "llama_cpp",
+                    "model_names": [MODEL],
+                    "discovered_at": now,
+                    "probed_ok": true,
+                    "thinking": true,
+                    "verdict_version": 4,
+                    "verified": {"reason_probe": 4},
+                    "think_knob": switch_off,
+                },
+            });
+            fs::write(fixture.home.join("providers.json"), saved.to_string()).unwrap();
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "connections_apply_verified_thinking_controls_and_keep_legacy_opt_out",
+            ])
+            .env(CHILD, mode)
+            .env("RPGMRT_HOME", &fixture.home)
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let requests = server.finish();
+        let measured: Vec<_> = requests
+            .iter()
+            .filter(|req| req.path == CHAT && req.body["max_tokens"] == 512)
+            .map(|req| thinking_parameters(&req.body))
+            .collect();
+        assert_eq!(measured.len(), probes, "{mode}: {measured:?}");
+        assert_eq!(measured[0], json!({}), "{mode}");
+        assert_eq!(measured[1], named_off, "{mode}");
+
+        let sent: Vec<_> = requests
+            .iter()
+            .filter(|req| {
+                req.path == CHAT
+                    && req.body["max_tokens"] != 512
+                    && req.body.get("response_format").is_none()
+            })
+            .map(|req| thinking_parameters(&req.body))
+            .collect();
+        let mut expected = LEVELS
+            .into_iter()
+            .enumerate()
+            .map(|(index, level)| {
+                if matches!(level, "none" | "off") || index == LEVELS.len() - 1 {
+                    return off_knob.clone();
+                }
+                match mode {
+                    "levels" | "saved" => json!({"reasoning_effort": level}),
+                    "switch" => json!({"chat_template_kwargs": {"enable_thinking": true}}),
+                    "budget" => match level {
+                        "low" => json!({"thinking_budget": 1024}),
+                        "medium" => json!({"thinking_budget": 4096}),
+                        "high" => json!({"thinking_budget": 8192}),
+                        "xhigh" => json!({"thinking_budget": 16384}),
+                        _ => json!({}),
+                    },
+                    _ => json!({}),
+                }
+            })
+            .collect::<Vec<_>>();
+        if mode == "none" {
+            // Explicit no_thinking can try the legacy flag once. A 400 removes
+            // it from the retry and from the next request on the same client.
+            expected.insert(LEVELS.len() - 1, switch_off.clone());
+            expected.push(json!({}));
+        }
+        assert_eq!(sent, expected, "{mode}");
+    }
+}
+
+#[test]
+fn a_catalogue_endpoint_alias_uses_the_native_template_and_pair_restrictions() {
+    const CHILD: &str = "RPGMRT_NATIVE_ENDPOINT_CHILD";
+    const ALIAS: &str = "plamo-3-translate-2b:latest";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let cfg = rpgmrt::config::try_load_config().unwrap();
+        let open = || rpgmrt::llm::Llm::new(&cfg, &mut |_| {});
+        let verified = || {
+            let cache: Value =
+                serde_json::from_slice(&fs::read(rpgmrt::provider::providers_path()).unwrap())
+                    .unwrap();
+            cache
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|profile| profile["model"] == ALIAS)
+                .unwrap()["verified"]
+                .clone()
+        };
+        if mode == "echo" || mode == "ignored" {
+            for _ in 0..2 {
+                let error = open().err().expect("the endpoint ignored native kwargs");
+                assert!(error.to_string().contains("requires chat template options"));
+            }
+            assert_eq!(
+                verified()["native_template_control"],
+                if mode == "echo" {
+                    json!(false)
+                } else {
+                    Value::Null
+                }
+            );
+            return;
+        }
+        if mode == "transient" {
+            let error = open().err().expect("the first reply was malformed");
+            assert!(error.to_string().contains("requires chat template options"));
+            assert!(verified().get("native_template_control").is_none());
+        }
+        let llm = open().unwrap();
+        assert!(open().unwrap().capabilities().template_options);
+        assert_eq!(llm.capabilities().max_parallel_requests, 7);
+        let prompt = rpgmrt::runtime::prompt_profile("plamo-3-translate-2b").unwrap();
+        assert_eq!(
+            llm.batch_limits(),
+            (prompt.batch_strings, prompt.batch_chars)
+        );
+        assert!(llm.capabilities().template_options);
+        assert_eq!(llm.capabilities().context_window, Some(8192));
+        assert!(!llm.supports_pair("English", "Japanese"));
+        assert!(llm
+            .translate_batch(
+                &["Open the door.".into()],
+                "English",
+                "Japanese",
+                None,
+                &[],
+                &[],
+                0
+            )
+            .is_err());
+        assert_eq!(
+            llm.translate_batch(&[SOURCE.into()], "Japanese", "English", None, &[], &[], 0)
+                .unwrap(),
+            [TARGET]
+        );
+        return;
+    }
+    for mode in [
+        "advertised",
+        "reverse",
+        "measured",
+        "echo",
+        "ignored",
+        "transient",
+    ] {
+        let mut script = Script::default();
+        script.expect("GET", "/v1/models", move |_| {
+            let mut entry = json!({"id": ALIAS, "context_window": 8192});
+            if mode == "advertised" {
+                entry["capabilities"] = json!({"chat_template_kwargs": true});
+            }
+            Reply::json(200, json!({"data": [entry]}))
+        });
+        let sample = rpgmrt::runtime::preflight_samples("japanese").unwrap()[0];
+        const PROBE_TRANSLATION: &str = "Don't wake the guard who's nodding off.";
+        if mode == "transient" {
+            script.expect("POST", CHAT, |_| Reply::raw(200, "invalid JSON"));
+        }
+        if mode != "advertised" {
+            script.expect("POST", CHAT, move |request| {
+                assert_eq!(request.body["model"], ALIAS);
+                assert_eq!(
+                    request.body["messages"],
+                    json!([{"role":"user","content":sample}])
+                );
+                assert_eq!(
+                    request.body["chat_template_kwargs"],
+                    json!({"source_lang":"ja","target_lang":"en"})
+                );
+                Reply::chat(if mode == "echo" {
+                    sample
+                } else {
+                    PROBE_TRANSLATION
+                })
+            });
+        }
+        if !matches!(mode, "advertised" | "echo") {
+            let attempts = if mode == "ignored" { 2 } else { 1 };
+            for index in 0..attempts {
+                if index > 0 {
+                    script.expect("POST", CHAT, |_| Reply::chat(PROBE_TRANSLATION));
+                }
+                script.expect("POST", CHAT, move |request| {
+                    let english = rpgmrt::runtime::preflight_samples("english").unwrap()[0];
+                    assert_eq!(request.user(), english);
+                    assert_eq!(
+                        request.body["chat_template_kwargs"],
+                        json!({"source_lang":"en","target_lang":"ja"})
+                    );
+                    match mode {
+                        "reverse" => Reply::chat(sample),
+                        "ignored" => Reply::chat(PROBE_TRANSLATION),
+                        _ => Reply::raw(400, "language direction unsupported"),
+                    }
+                });
+                if mode != "reverse" {
+                    script.expect("POST", CHAT, move |request| {
+                        assert_eq!(request.user(), sample);
+                        assert!(request.body.get("chat_template_kwargs").is_none());
+                        if mode == "ignored" {
+                            Reply::chat(PROBE_TRANSLATION)
+                        } else {
+                            Reply::raw(400, "language options required")
+                        }
+                    });
+                }
+            }
+        }
+        if !matches!(mode, "echo" | "ignored") {
+            script.expect("POST", CHAT, |request| {
+                let actual = std::str::from_utf8(&request.raw).unwrap();
+                let expected = include_str!("request-catalogue-endpoint.golden")
+                    .trim_end_matches(['\r', '\n']);
+                assert_eq!(actual, expected);
+                Reply::chat(TARGET)
+            });
+        }
+        let server = script.start();
+        let fixture = Fixture::with_endpoint(&server.url(), ALIAS, "Japanese", false);
+        let path = fixture.home.join("config.json");
+        let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        cfg["max_tokens"] = 1.into();
+        cfg["temperature"] = 1.9.into();
+        cfg["no_thinking"] = true.into();
+        cfg["thinking_effort"] = "high".into();
+        cfg["batch_strings"] = 91.into();
+        cfg["batch_chars"] = 9001.into();
+        cfg["parallel_requests"] = 7.into();
+        fs::write(path, cfg.to_string()).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_catalogue_endpoint_alias_uses_the_native_template_and_pair_restrictions",
+            ])
+            .env(CHILD, mode)
+            .env("RPGMRT_HOME", &fixture.home)
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let requests = server.finish();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path == CHAT)
+                .count(),
+            match mode {
+                "reverse" => 3,
+                "measured" => 4,
+                "transient" => 5,
+                "ignored" => 6,
+                _ => 1,
+            }
+        );
+    }
 }
 
 #[test]
@@ -1356,7 +1970,16 @@ fn capped_half_reasks_only_its_lines_and_reports_a_persistent_loop() {
 
 #[test]
 fn endpoint_can_reject_the_optional_batch_cap() {
-    let mut script = standard_script();
+    let mut script = Script::default();
+    probes(&mut script, None, true);
+    script.expect("POST", CHAT, |req| {
+        assert_eq!(req.body["json_schema"]["type"], "array");
+        Reply::raw(400, "native root schemas are unsupported")
+    });
+    script.expect("POST", CHAT, |req| {
+        assert_eq!(req.body["response_format"]["type"], "json_schema");
+        Reply::chat(&json!({"translations": batch_inputs(req)}).to_string())
+    });
     script.expect("POST", CHAT, |req| {
         assert_eq!(batch_inputs(req), [SOURCE]);
         assert!(req.body["max_tokens"].is_u64());
@@ -1383,6 +2006,10 @@ fn endpoint_can_reject_the_optional_batch_cap() {
         "{out}"
     );
     assert_eq!(fixture.working_text(&game), [TARGET]);
+    assert!(
+        out.contains("endpoint prompt profile=index-translate-2b"),
+        "{out}"
+    );
     server.finish();
 }
 

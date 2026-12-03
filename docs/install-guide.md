@@ -142,6 +142,10 @@ Windows only.
    (`.\rpgmrt` in PowerShell). That runs `rpgmrt.com`, the console launcher
    beside `rpgmrt.exe`: it waits for the command and returns its exit code.
 
+Keep `rpgmrt-ct2.exe` beside `rpgmrt.exe` to use the quickmt Japanese → English
+CPU model. The app downloads the model from the Translator page after you accept
+its licence.
+
 RPGMrt keeps its data (translations, working copies, models) in
 `%LOCALAPPDATA%\RPGMrt`, not in the folder you extracted (see
 [Platforms](platforms.md#data-folder)).

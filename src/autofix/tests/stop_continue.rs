@@ -15,7 +15,7 @@
 //! lines to be queued (default 90).
 
 use super::super::*;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::fs;
 
 fn env_or(key: &str, default: &str) -> String {
@@ -40,7 +40,7 @@ fn report(step: &str, session: &Session) {
 #[allow(clippy::too_many_arguments)]
 fn one_batch(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &crate::config::Settings,
     session: &mut Session,
     ctl: &mut Ctl,
     managed: &crate::runtime::ManagedSession,
@@ -121,7 +121,7 @@ fn stop_and_continue_end_to_end() {
     let capture = crate::observe::Capture::start(&game, &copy).unwrap();
     let dir = crate::observe::feed_dir(&game);
     let mut watch = crate::observe::start_session(
-        &copy.join(crate::observe::FEED_FILE),
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
         &dir,
         "Japanese",
         "English",
@@ -150,12 +150,12 @@ fn stop_and_continue_end_to_end() {
 
     // Play until a batch's worth is queued.
     let launched = Instant::now();
-    while session.queue.counts().queued < BATCH_LINES + 4
+    while session.queue.counts().queued < Shape::default().lines + 4
         && launched.elapsed() < Duration::from_secs(seconds)
         && process.is_running()
     {
         std::thread::sleep(Duration::from_millis(250));
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
     }
     report("queued", &session);
     let on_disk = seen::SeenList::for_game(&game.path, "Japanese", "English", false)
@@ -192,7 +192,7 @@ fn stop_and_continue_end_to_end() {
     let stopped_at = Instant::now();
     while stopped_at.elapsed() < Duration::from_secs(8) && process.is_running() {
         std::thread::sleep(Duration::from_millis(250));
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
         assert!(
             !session.ready(Instant::now() + BATCH_WAIT),
             "asked while stopped"
@@ -294,7 +294,7 @@ fn stop_and_continue_end_to_end() {
         injected.applied, injected.files
     );
     assert!(fixed == 0 || injected.applied > 0);
-    assert!(!copy.join(crate::engine::mvmz::textfit::LIVE_TABLE).exists());
+    assert!(!crate::game_store::copy_path(copy.as_ref(), crate::game_store::LIVE_TABLE).exists());
 
     // The next launch boots the copy with the answers built in.
     let mut opts = crate::runner::LaunchOptions::from_config(&cfg);

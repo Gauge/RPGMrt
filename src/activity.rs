@@ -60,9 +60,7 @@ impl Drop for SessionGuard {
 }
 
 #[cfg(not(test))]
-pub fn start_session(
-    cfg: &crate::config::Map<String, crate::config::Value>,
-) -> Option<SessionGuard> {
+pub fn start_session(cfg: &crate::config::Settings) -> Option<SessionGuard> {
     let log = Arc::new(ActivityLog::new(CAPACITY));
     if SESSION.set(Arc::clone(&log)).is_err() {
         return None;
@@ -71,11 +69,11 @@ pub fn start_session(
         &crate::config::app_dir(),
         store::now(),
         store::Retention {
-            days: crate::config::get_i64(cfg, "activity_keep_days", 30).max(0),
-            bytes: (crate::config::get_i64(cfg, "activity_keep_mb", 200).max(0) as u64)
+            days: cfg.diagnostics.activity_keep_days.unwrap_or(30).max(0),
+            bytes: (cfg.diagnostics.activity_keep_mb.unwrap_or(200).max(0) as u64)
                 .saturating_mul(1_000_000),
         },
-        crate::config::get_bool(cfg, KEEP_KEY, true),
+        cfg.diagnostics.keep_activity_log.unwrap_or(true),
     )
 }
 
@@ -414,7 +412,12 @@ pub enum AiEvent {
         source: TranslatorSource,
         device: Option<TranslatorDevice>,
         prompt_profile: Option<String>,
+        /// Batch answers must have exactly one string per line.
         exact_count: bool,
+        /// Batch answers are a string array of free length. Records written
+        /// before this field existed read as false.
+        #[serde(default)]
+        free_length: bool,
     },
     Request {
         id: u64,
@@ -488,6 +491,12 @@ pub enum GameplayEvent {
         /// They are neither fixed nor couldn't.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         skipped: std::collections::BTreeMap<String, usize>,
+        /// Requests sent to the model (absent before 1.2.6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requests: Option<usize>,
+        /// The most requests in flight at once: the server slots used.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slots: Option<usize>,
     },
     /// The end of a play session with Auto fix on: its totals and every line
     /// it couldn't translate (the game page has no session panel).
@@ -511,6 +520,14 @@ pub enum GameplayEvent {
     /// Continue picked the seen lines up again.
     AutoFixContinued {
         left: usize,
+    },
+    /// Opening the seen list took out steps of a growing line and number
+    /// variants of a line it keeps.
+    AutoFixSeenTidied {
+        before: usize,
+        after: usize,
+        steps: usize,
+        numbers: usize,
     },
 }
 
@@ -650,7 +667,7 @@ pub enum AppEvent {
         pending: Option<usize>,
         seconds: f64,
     },
-    TranslationDone(crate::pipeline::TranslationSummary),
+    TranslationDone(Box<crate::pipeline::TranslationSummary>),
     WorkingCopyCreated {
         path: PathBuf,
     },
@@ -782,6 +799,7 @@ impl fmt::Display for ActivityKind {
                 device,
                 prompt_profile,
                 exact_count,
+                free_length,
             }) => {
                 write!(f, "Using {model} ({source}")?;
                 if let Some(quantization) = quantization {
@@ -796,8 +814,12 @@ impl fmt::Display for ActivityKind {
                 }
                 write!(
                     f,
-                    " · Translate · exact-count output {}",
-                    if *exact_count { "on" } else { "off" }
+                    " · Translate · {}",
+                    match (*exact_count, *free_length) {
+                        (true, _) => "exact-count output on",
+                        (false, true) => "array output, free length",
+                        (false, false) => "exact-count output off",
+                    }
                 )
             }
             Self::Ai(AiEvent::Request {
@@ -881,6 +903,8 @@ impl fmt::Display for ActivityKind {
                 asked,
                 translate_millis,
                 skipped,
+                requests,
+                slots,
             }) => {
                 write!(
                     f,
@@ -891,6 +915,14 @@ impl fmt::Display for ActivityKind {
                 )?;
                 if let Some(asked) = asked {
                     write!(f, " · {} asked", format_count(asked))?;
+                }
+                if let Some(requests) = requests.filter(|requests| *requests > 0) {
+                    let plural = if requests == 1 { "" } else { "s" };
+                    write!(f, " · {} request{plural}", format_count(requests))?;
+                    if let Some(slots) = slots {
+                        let plural = if *slots == 1 { "" } else { "s" };
+                        write!(f, " on {slots} slot{plural}")?;
+                    }
                 }
                 if let Some(model) = improve.as_ref().filter(|_| *retried > 0) {
                     write!(f, " · {} retried with {model}", format_count(retried))?;
@@ -936,6 +968,19 @@ impl fmt::Display for ActivityKind {
             Self::Gameplay(GameplayEvent::AutoFixContinued { .. }) => {
                 f.write_str("Auto fix continued")
             }
+            Self::Gameplay(GameplayEvent::AutoFixSeenTidied {
+                before,
+                after,
+                steps,
+                numbers,
+            }) => write!(
+                f,
+                "Auto fix seen list tidied: {} → {} lines · {} steps of a longer line · {} number variants",
+                format_count(before),
+                format_count(after),
+                format_count(steps),
+                format_count(numbers)
+            ),
             Self::Gameplay(GameplayEvent::CoverageStopped {
                 distinct,
                 untranslated,
@@ -1332,6 +1377,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translator_line_names_the_answer_constraint() {
+        let event = |exact_count, free_length| {
+            ActivityKind::Ai(AiEvent::Translator {
+                model: "m".into(),
+                quantization: None,
+                source: TranslatorSource::Local,
+                device: None,
+                prompt_profile: Some("p".into()),
+                exact_count,
+                free_length,
+            })
+            .to_string()
+        };
+        assert!(event(true, false).ends_with("exact-count output on"));
+        assert!(event(false, true).ends_with("array output, free length"));
+        assert!(event(false, false).ends_with("exact-count output off"));
+    }
+
+    #[test]
     fn translator_records_from_before_the_mode_field_was_dropped_still_read() {
         let old = serde_json::json!({"action": "translator", "model": "m", "quantization": null,
             "source": "self_host", "device": null, "prompt_profile": null, "mode": "fast",
@@ -1340,6 +1404,7 @@ mod tests {
             serde_json::from_value::<AiEvent>(old).unwrap(),
             AiEvent::Translator {
                 exact_count: true,
+                free_length: false,
                 ..
             }
         ));

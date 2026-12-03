@@ -1115,12 +1115,11 @@ pub(crate) fn game_key(game: &Path) -> Result<String> {
 }
 
 fn override_dir(pair: &Path) -> PathBuf {
-    pair.with_file_name("overrides")
-        .join(pair.file_stem().expect("pair has a filename"))
+    crate::game_store::cache_sidecar_dir(pair, "overrides")
 }
 
 fn overrides_path(pair: &Path, game: &Path) -> Result<PathBuf> {
-    Ok(override_dir(pair).join(format!("{}.json", game_key(game)?)))
+    crate::game_store::cache_sidecar(&override_dir(pair), game)
 }
 
 fn read_overrides(path: &Path) -> Result<BTreeMap<String, Override>> {
@@ -1437,8 +1436,7 @@ const AUTOFIXED_VERSION: u64 = 1;
 /// `Clear translations` retire it with the pair — a pair whose answers were just
 /// deleted cannot go on claiming lines Auto fix fixed for it.
 fn autofixed_dir(pair: &Path) -> PathBuf {
-    pair.with_file_name("autofixed")
-        .join(pair.file_stem().expect("pair has a filename"))
+    crate::game_store::cache_sidecar_dir(pair, "autofixed")
 }
 
 fn autofixed_pair(dir: &Path, source_lang: &str, target_lang: &str) -> PathBuf {
@@ -1446,7 +1444,7 @@ fn autofixed_pair(dir: &Path, source_lang: &str, target_lang: &str) -> PathBuf {
 }
 
 fn autofixed_path(pair: &Path, game: &Path) -> Result<PathBuf> {
-    Ok(autofixed_dir(pair).join(format!("{}.json", game_key(game)?)))
+    crate::game_store::cache_sidecar(&autofixed_dir(pair), game)
 }
 
 fn autofix_fixed_in(

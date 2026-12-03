@@ -42,7 +42,10 @@ pub struct ExploreOptions {
 const GAME_ERRORS_VERSION: u64 = 1;
 
 fn log_records(copy: &Path, run: &str) -> Result<Vec<Value>> {
-    read_log_records(BufReader::new(File::open(copy.join(GAME_ERRORS))?), run)
+    read_log_records(
+        BufReader::new(File::open(crate::game_store::copy_path(copy, GAME_ERRORS))?),
+        run,
+    )
 }
 
 /// One run's rows. A row of another version is skipped, as the play-event
@@ -91,7 +94,7 @@ pub fn explore_cli(opts: &ExploreOptions) -> Result<()> {
         workdir::guard_copy(&input, original)?;
     }
     let game = Game::detect(&original.to_string_lossy())?;
-    game.engine().check_scan(&game)?;
+    crate::engine::data_for(&game).check_scan(&game)?;
     // The local sample library: the folder named by RPGMRT_SAMPLES.
     let library = std::path::PathBuf::from(
         std::env::var_os("RPGMRT_SAMPLES")
@@ -1024,7 +1027,8 @@ fn answer_status(original: &str, answer: Option<&str>, written: Option<&str>) ->
 }
 
 fn coverage(game: &Game, copy: &Path, source: &str, target: &str) -> Result<Coverage> {
-    let feed = File::open(copy.join(observe::FEED_FILE)).context("no screen monitor feed")?;
+    let feed = File::open(crate::game_store::copy_path(copy, observe::FEED_FILE))
+        .context("no screen monitor feed")?;
     let ScreenFeed {
         draws,
         snapshots,
@@ -1133,7 +1137,7 @@ fn coverage(game: &Game, copy: &Path, source: &str, target: &str) -> Result<Cove
         .map(|text| (text.clone(), BTreeSet::new()))
         .collect::<BTreeMap<_, _>>();
     if !in_data.is_empty() {
-        for file in game.engine().data_files(game) {
+        for file in crate::engine::data_for(game).data_files(game) {
             match mvmz::explorer::extracted_document(game, &game.path, &file) {
                 Ok(data) => index_data(&data, &file, &mut Vec::new(), &mut in_data),
                 Err(error) => result.unreadable_data.push(format!("{file}: {error:#}")),

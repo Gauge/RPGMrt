@@ -11,6 +11,15 @@
       "read_from": "Hy-MT2-1.8B-Q4_K_M.gguf (the catalogue file)"
     },
     {
+      "id": "hunyuan-hy-mt3-1-8b",
+      "architecture": "hunyuan-dense",
+      "names": ["Hy MT3 1.8B 1118"],
+      "name_markers": ["hy-mt3"],
+      "parameters": 1791080448,
+      "tokenizer": {"model": "gpt2", "tokens": 120818, "sha256": "752f23ac48673afa4895f298fc1bc87325ac1de1072faa8ddff1a641107621bb"},
+      "read_from": "Hy-MT3-1.8B-Q4_K_M.gguf (the catalogue file)"
+    },
+    {
       "id": "index-translate-2b",
       "architecture": "qwen35",
       "names": ["2b"],
@@ -43,6 +52,24 @@
       "parameters": 11907350576,
       "tokenizer": {"model": "gemma4", "tokens": 262144, "sha256": "a5a6b2886a2d1ccb33ba3c5ba62b32066be33c29c1d67fea478891721883e808"},
       "read_from": "gemma-4-12b-it-Q4_K_M.gguf (the catalogue file)"
+    },
+    {
+      "id": "plamo-3-translate-0-8b",
+      "architecture": "plamo3",
+      "names": ["plamo-3-translate-0.8b"],
+      "name_markers": ["plamo-3-translate"],
+      "parameters": 890344960,
+      "tokenizer": {"model": "plamo3", "tokens": 107520, "sha256": "d9edcffe07d94e680282bc8cde8f85913d948545c9f0a6a896bc2dcf664cc11e"},
+      "read_from": "plamo-3-translate-0.8b-Q4_K_M.gguf (the catalogue file)"
+    },
+    {
+      "id": "plamo-3-translate-2b",
+      "architecture": "plamo3",
+      "names": ["plamo-3-translate-2b"],
+      "name_markers": ["plamo-3-translate"],
+      "parameters": 2878595584,
+      "tokenizer": {"model": "plamo3", "tokens": 107520, "sha256": "d9edcffe07d94e680282bc8cde8f85913d948545c9f0a6a896bc2dcf664cc11e"},
+      "read_from": "plamo-3-translate-2b-Q4_K_M.gguf (the catalogue file)"
     }
   ]
 }

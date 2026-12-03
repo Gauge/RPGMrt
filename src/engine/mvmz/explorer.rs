@@ -66,7 +66,11 @@ pub(crate) fn code_matches(
             );
         }
     }
-    let prefix = if game.engine == "MV" { "rpg" } else { "rmmz" };
+    let prefix = if matches!(game.engine, crate::engine::EngineKind::Mv) {
+        "rpg"
+    } else {
+        "rmmz"
+    };
     for module in [
         "core", "managers", "objects", "scenes", "sprites", "windows",
     ] {
@@ -79,6 +83,9 @@ pub(crate) fn code_matches(
 }
 
 pub(crate) fn install(game: &Game, copy: &Path, enable: bool) -> Result<()> {
+    if !game.engine.is_mv_mz() {
+        return Ok(());
+    }
     workdir::guard_copy(copy, &game.path)?;
     let list = format!("{}/plugins.js", game.js_base);
     let script = format!("{}/plugins/{NAME}.js", game.js_base);
@@ -159,7 +166,7 @@ mod tests {
         fs::write(js.join("rpg_windows.js"), r#"draw("Engine label");"#).unwrap();
         let game = Game {
             path: dir.0.clone(),
-            engine: "MV".into(),
+            engine: crate::engine::EngineKind::Mv,
             exe: None,
             title: String::new(),
             js_base: "js".into(),
@@ -200,7 +207,7 @@ mod tests {
         .unwrap();
         let game = Game {
             path: dir.0.clone(),
-            engine: "MV".into(),
+            engine: crate::engine::EngineKind::Mv,
             exe: None,
             title: String::new(),
             js_base: "www/js".into(),

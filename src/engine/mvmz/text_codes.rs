@@ -20,7 +20,7 @@ impl TextCodes for MvMzTextCodes {
             // MV/MZ Window_Message.processEscapeCharacter pauses on \! and
             // leaves following brackets for the ordinary character renderer.
             Regex::new(
-                r"\\+(?i:n[1-5cr]?)<[^>\r\n]*>|\\\\+[A-Za-z]*(?:\[[^\[\]]*\])*|\\!|\\(?:[A-Za-z][A-Za-z0-9]*|[\\$.|\^><{}\\%])?(?:\[[^\[\]]*\])*|(?:if|en)\([^()]*\)|%[0-9]+|§(?:[0-9]+§)?",
+                r"\\(?i:tr)\{[^{}\r\n]+\}|\\+(?i:n[1-5cr]?)<[^>\r\n]*>|\\\\+[A-Za-z]*(?:\[[^\[\]]*\])*|\\!|\\(?:[A-Za-z][A-Za-z0-9]*|[\\$.|\^><{}\\%])?(?:\[[^\[\]]*\])*|(?:if|en)\([^()]*\)|%[0-9]+|§(?:[0-9]+§)?",
             )
             .expect("code token regex")
         })

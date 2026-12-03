@@ -112,11 +112,14 @@ fn auto_fix_asks_every_untranslated_line_and_fixes_only_what_it_shows() {
 }
 
 fn live_rows(copy: &Path) -> Vec<Value> {
-    fs::read_to_string(copy.join(crate::engine::mvmz::textfit::LIVE_TABLE))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    fs::read_to_string(crate::game_store::copy_path(
+        copy,
+        crate::game_store::LIVE_TABLE,
+    ))
+    .unwrap_or_default()
+    .lines()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect()
 }
 
 fn write_events(events: &Path, rows: &[Value]) {
@@ -191,7 +194,7 @@ fn auto_fix_batch_child() {
         &mut log,
     )
     .unwrap();
-    let events = copy.join(play_events::EVENTS_FILE);
+    let events = crate::game_store::copy_path(copy.as_ref(), play_events::EVENTS_FILE);
 
     // The plugin reports the message lines it drew without a live row:
     // two untranslated ones, and one the copy already shows in English.
@@ -216,7 +219,7 @@ fn auto_fix_batch_child() {
         "drawn": [], "src": [], "windows": [], "log": [],
     });
     collector.record(snapshot.to_string().as_bytes()).unwrap();
-    let absorbed = session.absorb(&collector, Instant::now(), &mut log);
+    let absorbed = session.absorb_settled(&collector, &mut log);
     assert_eq!(
         absorbed.skipped, 1,
         "the English line is not queued: {absorbed:?}"
@@ -310,6 +313,16 @@ fn auto_fix_batch_child() {
     let unique: HashSet<String> = rows.iter().map(Value::to_string).collect();
     assert_eq!(unique.len(), rows.len(), "{rows:?}");
 
+    let first_batch = json!({
+        "queue": texts,
+        "fixed": result.fixed,
+        "failed": result.failed,
+        "not_needed": result.not_needed,
+        "skipped": result.skipped,
+        "asked": result.asked,
+        "retried": result.retried,
+    });
+
     // The next batch reuses the session's scan: no extraction, and the batch
     // takes little more than the translation itself.
     let snapshot = json!({
@@ -318,7 +331,7 @@ fn auto_fix_batch_child() {
         "drawn": [], "src": [], "windows": [], "log": [],
     });
     collector.record(snapshot.to_string().as_bytes()).unwrap();
-    session.absorb(&collector, Instant::now(), &mut log);
+    session.absorb_settled(&collector, &mut log);
     let (batch, result) = run(&mut session);
     assert_eq!(
         batch
@@ -358,5 +371,33 @@ fn auto_fix_batch_child() {
         assert!(!printed.contains(text), "no game text in the output");
     }
     assert!(printed.contains("outcome row_already_live 4"), "{printed}");
+    // Same feed can be replayed against two builds to compare the queue and
+    // delivery. Completion order of parallel requests is independent of the queue.
+    if let Some(path) = std::env::var_os("RPGMRT_AUTOFIX_REPLAY_OUT") {
+        let mut model_rows = asked.lock().unwrap().clone();
+        model_rows.sort();
+        let mut live_rows: Vec<_> = live_rows(&copy).iter().map(Value::to_string).collect();
+        live_rows.sort();
+        fs::write(
+            path,
+            json!({
+                "first_batch": first_batch,
+                "second_batch": {
+                    "queue": batch.iter().map(|item| &item.text).collect::<Vec<_>>(),
+                    "fixed": result.fixed,
+                    "failed": result.failed,
+                    "not_needed": result.not_needed,
+                    "skipped": result.skipped,
+                    "asked": result.asked,
+                    "retried": result.retried,
+                },
+                "queue_skips": session.queue.skipped(),
+                "model_rows": model_rows,
+                "live_rows": live_rows,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
     server.finish();
 }

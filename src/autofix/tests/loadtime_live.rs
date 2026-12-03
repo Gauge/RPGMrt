@@ -17,7 +17,7 @@
 //! lines to be queued (default 90).
 
 use super::super::*;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -51,11 +51,14 @@ fn hashes(root: &Path) -> BTreeMap<String, String> {
 }
 
 fn plugin_log(copy: &Path) -> Vec<Value> {
-    fs::read_to_string(copy.join(crate::engine::mvmz::loadtime::LOG_FILE))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
+    fs::read_to_string(crate::game_store::copy_path(
+        copy,
+        crate::engine::mvmz::loadtime::LOG_FILE,
+    ))
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|line| serde_json::from_str(line).ok())
+    .collect()
 }
 
 fn live_rows(log: &[Value]) -> Vec<&Value> {
@@ -65,7 +68,7 @@ fn live_rows(log: &[Value]) -> Vec<&Value> {
 #[allow(clippy::too_many_arguments)]
 fn one_batch(
     game: &Game,
-    cfg: &Map<String, Value>,
+    cfg: &crate::config::Settings,
     session: &mut Session,
     ctl: &mut Ctl,
     managed: &crate::runtime::ManagedSession,
@@ -165,7 +168,7 @@ fn load_time_auto_fix_end_to_end() {
     let capture = crate::observe::Capture::start(&game, &copy).unwrap();
     let dir = crate::observe::feed_dir(&game);
     let mut watch = crate::observe::start_session(
-        &copy.join(crate::observe::FEED_FILE),
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
         &dir,
         "Japanese",
         "English",
@@ -211,12 +214,12 @@ fn load_time_auto_fix_end_to_end() {
 
     // Play until a batch's worth is queued.
     let launched = Instant::now();
-    while session.queue.counts().queued < BATCH_LINES + 4
+    while session.queue.counts().queued < Shape::default().lines + 4
         && launched.elapsed() < Duration::from_secs(seconds)
         && process.is_running()
     {
         std::thread::sleep(Duration::from_millis(250));
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
     }
     session.seen.flush();
     let queued = session.seen.len();
@@ -263,7 +266,7 @@ fn load_time_auto_fix_end_to_end() {
     let mut applied = Vec::new();
     while applied_at.elapsed() < Duration::from_secs(10) && process.is_running() {
         std::thread::sleep(Duration::from_millis(500));
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
         let rows = plugin_log(&copy);
         applied = live_rows(&rows)
             .into_iter()
@@ -311,7 +314,7 @@ fn load_time_auto_fix_end_to_end() {
         && process.is_running()
     {
         std::thread::sleep(Duration::from_millis(250));
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
     }
     let left_at_crash = session.seen.len();
     process.stop();
@@ -555,7 +558,7 @@ fn load_time_live_on_a_map() {
     for stale in [
         &drive,
         &driver_log,
-        &copy.join(crate::engine::mvmz::loadtime::LOG_FILE),
+        &crate::game_store::copy_path(copy.as_ref(), crate::engine::mvmz::loadtime::LOG_FILE),
     ] {
         let _ = fs::remove_file(stale);
     }
@@ -584,7 +587,7 @@ fn load_time_live_on_a_map() {
     let capture = crate::observe::Capture::start(&game, &copy).unwrap();
     let dir = crate::observe::feed_dir(&game);
     let mut watch = crate::observe::start_session(
-        &copy.join(crate::observe::FEED_FILE),
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
         &dir,
         "Japanese",
         "English",
@@ -688,6 +691,7 @@ fn load_time_live_on_a_map() {
             source: None,
             runtime_only: false,
             seen: true,
+            shown: None,
         });
     let live_before = live_rows(&plugin_log(&copy)).len();
     let answered = Instant::now();
@@ -714,7 +718,7 @@ fn load_time_live_on_a_map() {
     let mut applied = Vec::new();
     let mut after = None;
     while answered.elapsed() < Duration::from_secs(30) {
-        session.absorb(&watch.collector, Instant::now(), &mut log);
+        session.absorb_settled(&watch.collector, &mut log);
         applied = live_rows(&plugin_log(&copy))
             .into_iter()
             .skip(live_before)
@@ -779,7 +783,10 @@ fn load_time_live_on_a_map() {
     let mut feed = Vec::new();
     let waiting = Instant::now();
     while waiting.elapsed() < Duration::from_secs(20) {
-        feed = read_jsonl(&copy.join(crate::observe::FEED_FILE));
+        feed = read_jsonl(&crate::game_store::copy_path(
+            copy.as_ref(),
+            crate::observe::FEED_FILE,
+        ));
         let seen = feed.iter().filter(on_a).any(|row| {
             row["ts"].as_i64().unwrap_or(0) >= answer_ms - 1000
                 && message(row).is_some_and(|(jp, latin)| latin >= 10 && jp < latin / 4)

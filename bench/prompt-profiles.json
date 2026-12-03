@@ -3,6 +3,19 @@
   "profiles": [
     {
       "id": "fixture-schema",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": { "temperature": 0.0, "top_p": 1.0, "top_k": 40, "min_p": 0.0, "repeat_penalty": 1.0 },
       "batch_strings": 2,
@@ -21,6 +34,19 @@
     },
     {
       "id": "harness-qwen35-08b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -50,6 +76,19 @@
     },
     {
       "id": "harness-qwen35-2b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -79,6 +118,19 @@
     },
     {
       "id": "harness-qwen35-4b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -108,6 +160,19 @@
     },
     {
       "id": "harness-qwen35-9b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -137,6 +202,19 @@
     },
     {
       "id": "harness-gemma4-e2b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -166,6 +244,19 @@
     },
     {
       "id": "harness-gemma4-12b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -195,6 +286,19 @@
     },
     {
       "id": "harness-hymt2-18b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.7,
@@ -224,6 +328,19 @@
     },
     {
       "id": "harness-hymt2-7b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.7,
@@ -253,6 +370,19 @@
     },
     {
       "id": "harness-index-2b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -299,6 +429,19 @@
     },
     {
       "id": "harness-index-9b",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "row-fields",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
       "system_prompt": "Translate {src} game text into {tgt}. Return only a JSON array of translated strings in input order, one translation per input string. Copy each numbered placeholder (like §1§ or §2§) exactly once. Argument markers may move; keep state-changing markers in order, paired formatting around the matching text, and choice conditions at the start. Keep names consistent. Translate all content faithfully. Return empty strings and non-language identifiers unchanged. Do not add commentary or control codes.",
       "sampling": {
         "temperature": 0.0,
@@ -342,6 +485,188 @@
           "ukrainian": "乌克兰语"
         }
       }
+    },
+    {
+      "id": "variant-index-2b-context-block",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "system-block",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
+      "concurrency": {
+        "kv_mib_per_slot": 96,
+        "host_ram_mib_per_slot": 112,
+        "cuda_slots": [
+          1,
+          2,
+          4
+        ]
+      },
+      "preserve_edge_codes": true,
+      "single_output_guard": true,
+      "batch_output_multiplier": 4,
+      "translation_only": true,
+      "system_prompt": "Translate game text from {src} into {tgt}. Return a JSON array with one string per input in order. Copy numbered markers such as §1§ exactly. Keep the order of state markers and preserve paired formatting around the matching text. Follow supplied terminology.",
+      "sampling": {
+        "temperature": 0.3,
+        "top_p": 0.95,
+        "top_k": 40,
+        "min_p": 0.05,
+        "repeat_penalty": 1.0,
+        "dry": {
+          "multiplier": 0.8,
+          "allowed_length": 10,
+          "penalty_last_n": 768
+        }
+      },
+      "batch_strings": 8,
+      "batch_chars": 600,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 900,
+      "reasoning_used": false,
+      "reasoning_off": "template",
+      "context": {
+        "glossary_entries": 24,
+        "game_names": 24,
+        "accepted_translations": 12,
+        "adjacent_chars_per_string": 160,
+        "display_context": true
+      },
+      "output_constraint": "array"
+    },
+    {
+      "id": "variant-hy-mt2-full-instructions",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "full",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "none",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
+      "preserve_edge_codes": true,
+      "single_output_guard": true,
+      "batch_output_multiplier": 4,
+      "translation_only": true,
+      "system_prompt": "Translate game text from {src} into {tgt}. Return a JSON array with one string per input in order. Copy numbered markers such as §1§ exactly. Keep the order of state markers and preserve paired formatting around the matching text. Follow supplied terminology.",
+      "sampling": {
+        "temperature": 0.3,
+        "top_p": 0.95,
+        "top_k": 40,
+        "min_p": 0.05,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 8,
+      "batch_chars": 1600,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 900,
+      "reasoning_used": false,
+      "reasoning_off": "none",
+      "context": {
+        "glossary_entries": 24,
+        "game_names": 24,
+        "accepted_translations": 12,
+        "adjacent_chars_per_string": 0,
+        "display_context": true
+      },
+      "output_constraint": "exact-array"
+    },
+    {
+      "id": "variant-hy-mt2-context-block",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "numbered-json-array",
+        "answer": "json-array",
+        "context": "system-block",
+        "adjacent_context": "system-block",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
+      "preserve_edge_codes": true,
+      "single_output_guard": true,
+      "batch_output_multiplier": 4,
+      "translation_only": true,
+      "system_prompt": "Translate game text from {src} into {tgt}. Return a JSON array with one string per input in order. Copy numbered markers such as §1§ exactly. Keep the order of state markers and preserve paired formatting around the matching text. Follow supplied terminology.",
+      "sampling": {
+        "temperature": 0.3,
+        "top_p": 0.95,
+        "top_k": 40,
+        "min_p": 0.05,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 8,
+      "batch_chars": 1600,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 900,
+      "reasoning_used": false,
+      "reasoning_off": "none",
+      "context": {
+        "glossary_entries": 24,
+        "game_names": 24,
+        "accepted_translations": 12,
+        "adjacent_chars_per_string": 160,
+        "display_context": true
+      },
+      "output_constraint": "exact-array"
+    },
+    {
+      "id": "variant-hy-mt2-one-line-text",
+      "layout": {
+        "server": "llama-cpp",
+        "instructions": "minimal",
+        "input": "text",
+        "answer": "plain",
+        "context": "system-block",
+        "adjacent_context": "none",
+        "glossary": "system-block",
+        "code_markers": "numbered-with-raw-retry",
+        "single_context": "user-block",
+        "single_input": "instructed-text",
+        "improve": "conversation"
+      },
+      "preserve_edge_codes": true,
+      "single_output_guard": true,
+      "batch_output_multiplier": 4,
+      "translation_only": true,
+      "system_prompt": "Translate the following {src} text into {tgt}. Note that you should only output the translated result without any additional explanation:",
+      "sampling": {
+        "temperature": 0.3,
+        "top_p": 0.95,
+        "top_k": 40,
+        "min_p": 0.05,
+        "repeat_penalty": 1.0
+      },
+      "batch_strings": 1,
+      "batch_chars": 1600,
+      "context_budget_tokens": 4096,
+      "context_budget_chars": 900,
+      "reasoning_used": false,
+      "reasoning_off": "none",
+      "context": {
+        "glossary_entries": 24,
+        "game_names": 24,
+        "accepted_translations": 12,
+        "adjacent_chars_per_string": 0,
+        "display_context": true
+      },
+      "output_constraint": "none"
     }
   ]
 }

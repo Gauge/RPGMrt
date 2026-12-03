@@ -1,0 +1,1 @@
+{"model":"plamo-3-translate-2b:latest","messages":[{"role":"user","content":"地下室の扉を開けてください。"}],"temperature":0.0,"top_p":1.0,"top_k":0,"min_p":0.0,"repeat_penalty":1.0,"max_tokens":256,"chat_template_kwargs":{"source_lang":"ja","target_lang":"en"}}

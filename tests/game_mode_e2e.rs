@@ -157,7 +157,7 @@ fn plugins(copy: &Path) -> String {
 fn game_choice(home: &Path) -> serde_json::Value {
     let config: serde_json::Value =
         serde_json::from_slice(&fs::read(home.join("config.json")).unwrap()).unwrap();
-    config["copy_mode_games"].clone()
+    config["games"].clone()
 }
 
 #[cfg(unix)]
@@ -268,7 +268,7 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
         .as_object()
         .unwrap()
         .values()
-        .all(|v| v == true));
+        .all(|v| v["mode"] == "copy"));
     assert!(fs::read_to_string(copy.join("data/Map001.json"))
         .unwrap()
         .contains("[Hello]"));

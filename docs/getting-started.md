@@ -29,9 +29,10 @@ The first launch has three steps:
 
 1. **Choose your target language.** This is the language you want to play in.
 2. **Choose your translator.** **Download a model for this PC** picks a
-   catalogue model that fits your hardware and starts the download. If an AI
-   service is already running on this PC, it is listed under **Detected on
-   this PC**. You can change the translator later on the **Translator** page.
+   catalogue model that fits your hardware. If the model requires licence
+   acceptance, the app asks before downloading. If an AI service is already
+   running on this PC, it is listed under **Detected on this PC**. You can
+   change the translator later on the **Translator** page.
 3. **Add game folders.** Add the folders that hold your RPG Maker MV and MZ
    games. They appear in the **Library**.
 
@@ -42,18 +43,17 @@ The first launch has three steps:
 
 Open **Translator → Self Host** and choose your language pair. The table
 shows each catalogue model's rating for that pair, whether it fits this PC,
-and its speed on this PC. The model marked *best for this pair* is the best
-rated model that runs here. Download it and click **Use**.
+and its speed on this PC. The model marked *best for this pair* is the
+recommendation for that pair and your hardware. Download it and click **Use**.
 
 As a rough guide for Japanese → English on a typical game of about 5,000
 lines:
 
 | Your hardware | Model to start with | Rough time to translate |
 |---|---|---|
-| No dedicated GPU, a built-in GPU, or up to 4 GB of video memory | A small model: Index-Translate 2B or Hy-MT2 1.8B | About an hour or less |
-| A 4–6 GB GPU | A small model | Under 20 minutes |
-| An 8 GB GPU | Index-Translate 9B for the best quality, a small model for speed | 20–30 minutes |
-| A 12 GB or larger GPU | Index-Translate 9B, or Gemma 4 12B or Qwen3.8 27B for the best quality | Under 20 minutes |
+| CPU only, built-in graphics, or a GPU under 3.5 GiB | PLaMo 3 Translate 0.8B | About an hour on CPU, or a few minutes on GPU |
+| 4–8 GB GPU | PLaMo 3 Translate 2B | About 10 minutes |
+| GPU above 8 GB | Index-Translate 9B | About 30 minutes on the reference GPU |
 
 These are the project's targets, not promises. Your time depends on your
 hardware, the game and the model. Self Host shows an estimated speed for

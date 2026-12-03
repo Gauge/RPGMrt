@@ -31,6 +31,8 @@ pub(crate) struct SlotSizing {
     pub(crate) widths: Vec<usize>,
     pub(crate) cuda_uuid: Option<String>,
     pub(crate) vram_cap: Option<u64>,
+    /// Graphics memory left free: less when the game renders on another GPU.
+    pub(crate) vram_reserve: u64,
 }
 
 impl SlotSizing {
@@ -47,6 +49,7 @@ impl SlotSizing {
             total_ram_bytes: self.ram_bytes,
             available_ram_bytes: platform::available_ram(),
             latency_rising: false,
+            vram_reserve_bytes: self.vram_reserve,
         }
     }
 
@@ -112,6 +115,19 @@ impl ManagedCapacity {
 
     pub(crate) fn slot_memory_limit(&self) -> Option<String> {
         self.memory.lock().expect("slot memory").limit.clone()
+    }
+
+    pub(crate) fn memory_needs_attention(&self) -> bool {
+        if self.max() <= 1 {
+            return false;
+        }
+        self.sizing.as_ref().is_some_and(|sizing| {
+            let hardware = sizing.hardware();
+            hardware.below_vram_reserve()
+                || hardware
+                    .known_free_ram()
+                    .is_some_and(|free| free < sizing.model().ram_reserve(self.max()))
+        })
     }
 
     pub(crate) fn release_if_under_pressure(&self) -> Result<Option<String>> {
@@ -584,10 +600,11 @@ impl Supervisor {
                     let slots = u16::try_from(slots).context("managed slot count")?;
                     writeln!(
                         &self.log,
-                        "[v1] Slot sizing after loading the model: {slots} selected, free VRAM {} MiB, free RAM {} MiB, {} MiB KV per slot",
+                        "[v1] Slot sizing after loading the model: {slots} selected, free VRAM {} MiB, free RAM {} MiB, {} MiB KV per slot, {} MiB VRAM reserve",
                         show_mib(hardware.available_vram_bytes),
                         show_mib(hardware.available_ram_bytes),
                         sizing.kv_bytes >> 20,
+                        sizing.vram_reserve >> 20,
                     )?;
                     if let Some(note) = &ram_limit {
                         writeln!(&self.log, "[v1] {note}")?;
@@ -984,6 +1001,7 @@ mod tests {
             widths: vec![1, 2, 4],
             cuda_uuid: None,
             vram_cap: None,
+            vram_reserve: crate::harness::SHARED_VRAM_RESERVE,
         };
         let mut hardware = SlotHardware {
             self_host: true,
@@ -992,6 +1010,7 @@ mod tests {
             total_ram_bytes: sizing.ram_bytes,
             available_ram_bytes: Some(4608 << 20),
             latency_rising: false,
+            vram_reserve_bytes: sizing.vram_reserve,
         };
         let (slots, note) = sizing.fit(&hardware);
         assert_eq!(slots, 2);

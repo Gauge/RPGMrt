@@ -130,7 +130,7 @@ impl Editor {
         entry: &gui::Entry,
         source: String,
         target: String,
-        cfg: serde_json::Map<String, serde_json::Value>,
+        cfg: crate::config::Settings,
         positions: Option<std::sync::Arc<super::Sources>>,
         undo: UndoHistory,
     ) -> Self {
