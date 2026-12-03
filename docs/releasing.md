@@ -121,6 +121,12 @@ commit of the exported tree, never a push of this repository's history.
 
    Verify the uploaded files against `SHA256SUMS` after the release is up.
 
+5. **Check the download page**, <https://gauge.github.io/RPGMrt/>. The
+   `Download page` workflow publishes `site/` again for each release and links
+   the new packages. It finds them by the end of their names
+   (`tools/site_release.py`), so keep the `-windows-x86_64.zip` and
+   `-linux-x86_64.tar.gz` endings.
+
 ## Package contents and sizes
 
 Built with `tools/release.sh` from a clean detached worktree of

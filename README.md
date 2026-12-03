@@ -6,22 +6,15 @@ RPGMrt translates RPG Maker games **from any language to any language** with
 a large language model, and gives you a playable translated copy. The original
 game is never modified.
 
-> **Status: pre-1.0 (release preparation).**
-> - **Works today:** RPG Maker MV/MZ on Linux, any OpenAI-compatible endpoint,
->   the GUI and CLI, managed local models, safe Script-command
->   text, supported plugin dialogue CSVs, plugin text prepared before play,
->   the overflow plugin, the shareable translation file, **Auto fix** while playing,
->   Active Translation Monitoring, Run Diagnostics, the System check and
->   saved Activity history.
-> - **Windows:** native launch, working copies, managed local models on the
->   CPU, the System check and the console launcher, verified in a Windows 11
->   virtual machine. **Known
->   limit:** there is no testing on real Windows hardware with a GPU. Self
->   Host on CUDA or Vulkan and RPG Maker MZ games (which need WebGL) have not
->   been run on Windows.
-> - **Tuned pair:** 1.0 is tuned for **Japanese → English**. Other pairs work,
->   but their models and prompts are tuned in later versions.
-> - **Planned:** further coverage work.
+**[Download RPGMrt](https://gauge.github.io/RPGMrt/)** for Windows or Linux, with short setup steps.
+
+> **What to expect**
+> - **Best results:** Japanese → English. Other pairs work, with their own
+>   recommended models.
+> - **Windows:** tested in a Windows 11 virtual machine. **Known limit:** there
+>   is no testing on real Windows hardware with a GPU. Self Host on CUDA or
+>   Vulkan and RPG Maker MZ games (which need WebGL) have not been run on
+>   Windows.
 >
 > Features below are marked **today** or **planned**.
 >
@@ -89,7 +82,7 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   **today**.
 - RPG Maker **VX Ace**, packed (`Game.rgss3a`) or with a loose `Data/`
   folder, always translated in a game copy, with message text wrapped as
-  it is written: **in 2.0 (unreleased)**. Script sections are not translated.
+  it is written: **today**. Script sections are not translated.
 - Folders RPGMrt cannot translate are listed under **Not supported** with
   their engine when the file names show it (Unity, Unreal, Godot, Ren'Py,
   TyranoBuilder, Kirikiri, Wolf RPG, GameMaker, RPG Maker XP/VX and
@@ -153,8 +146,8 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Supported languages**: Japanese, Chinese (Simplified and Traditional),
   Korean, English, Spanish, Portuguese (Brazil), French, German, Russian,
   Vietnamese, Indonesian and Thai, in any pair. Other languages can be chosen
-  but are unsupported for now, and the app says so. 1.0 is tuned for
-  Japanese → English; the other pairs are tuned in later versions.
+  but are unsupported for now, and the app says so. Japanese → English gets
+  the best results.
 
 ### Coverage
 - **Translated today:**

@@ -9,6 +9,9 @@ set(OPENMP_RUNTIME NONE CACHE STRING "" FORCE)
 set(BUILD_CLI OFF CACHE BOOL "" FORCE)
 set(SPM_ENABLE_SHARED OFF CACHE BOOL "" FORCE)
 set(SPM_ENABLE_TCMALLOC OFF CACHE BOOL "" FORCE)
+# Some distributions' compilers default to x86-64-v3. CTranslate2 needs the
+# baseline for its generic kernels, and adds AVX flags to the files that use it.
+add_compile_options(-march=x86-64)
 add_subdirectory("${CT2_SOURCE}" ct2 EXCLUDE_FROM_ALL)
 add_subdirectory("${SPM_SOURCE}" spm EXCLUDE_FROM_ALL)
 

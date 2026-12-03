@@ -3,8 +3,8 @@
 This page takes you from install to a shared translation. Each step links
 to the page with the details.
 
-RPGMrt 1.0 is tuned for **Japanese → English**. Other language pairs work,
-but their models and prompts are tuned in later versions.
+RPGMrt works best for **Japanese → English**. Other language pairs work, with
+their own recommended models.
 
 ## 1. Install
 
@@ -33,8 +33,8 @@ The first launch has three steps:
    acceptance, the app asks before downloading. If an AI service is already
    running on this PC, it is listed under **Detected on this PC**. You can
    change the translator later on the **Translator** page.
-3. **Add game folders.** Add the folders that hold your RPG Maker MV and MZ
-   games. They appear in the **Library**.
+3. **Add game folders.** Add the folders that hold your RPG Maker MV, MZ
+   and VX Ace games. They appear in the **Library**.
 
 **Skip for now** leaves everything at its default. Change any of it later in
 **Settings** and **Translator**.
