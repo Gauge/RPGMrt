@@ -85,7 +85,9 @@ figcaption { font-size: .92rem; color: var(--soft) }
 .warn { background: #0b5cab; color: #fff; padding: 1.4rem 1.5rem 1.3rem; display: grid; gap: .9rem; line-height: 1.5; font-family: "Segoe UI", system-ui, sans-serif; font-size: .98rem }
 .warn b { font-size: 1.3rem; font-weight: 400 }
 .warn span { justify-self: start; border-bottom: 1px solid }
-.warn i { justify-self: end; font-style: normal; border: 2px solid #fff; padding: .25rem 1.4rem }
+.warn p { margin: 0; color: inherit; max-width: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .5rem .8rem }
+.warn p mark { margin: 0 }
+.warn i { font-style: normal; border: 2px solid #fff; padding: .25rem 1.4rem }
 .warn mark { background: var(--gold); color: var(--gold-ink); font: 700 .85rem var(--text); padding: .1rem .5rem; border-radius: 4px; margin-left: .6rem }
 .shot { margin-top: 2.75rem }
 .shot img { width: 100%; border-radius: 8px; border: 1px solid var(--line) }
@@ -144,10 +146,11 @@ footer a:not(.get) { color: var(--parchment) }
     <ol>
       <li><h3>Unpack the download</h3><p>Open your Downloads folder, right-click the RPGMrt file and choose <b>Extract All</b>.</p></li>
       <li><h3>Start RPGMrt</h3><p>Open the new folder and double-click <b>rpgmrt</b>, the one with this icon: <img class="inline" src="img/icon.svg" width="26" height="26" alt="a blue book with a gold ring"></p></li>
-      <li><h3>If Windows shows a blue warning</h3><p>Click <b>More info</b>, then <b>Run anyway</b>. Windows shows this for apps without a paid certificate. It only asks once.</p></li>
+      <li><h3>If Windows shows a blue warning</h3><p>Click <b>More info</b>, then <b>Run anyway</b> to open RPGMrt. Windows shows this for apps without a paid certificate. It only asks once.</p></li>
+      <li><h3>If Smart App Control blocks it</h3><p>This Windows 11 setting can block apps without a paid certificate, and it has no <b>Run anyway</b>. To open RPGMrt you'd have to turn the setting off, which lowers protection for every app on your PC. <a href="https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003">About Smart App Control</a></p></li>
     </ol>
     <figure>
-      <div class="warn"><b>Windows protected your PC</b><div><span>More info</span><mark>Click this first</mark></div><i>Run anyway</i></div>
+      <div class="warn"><b>Windows protected your PC</b><div><span>More info</span><mark>Click this first</mark></div><p><mark>Then this opens RPGMrt</mark><i>Run anyway</i></p></div>
       <figcaption>What the warning looks like. <b>Run anyway</b> appears after you click <b>More info</b>.</figcaption>
     </figure>
   </div>
