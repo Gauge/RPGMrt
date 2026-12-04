@@ -58,10 +58,6 @@ A loopback forward can carry game text to another computer. RPGMrt classifies
 the connection by its configured address and cannot identify the far end of
 a tunnel, so the off-computer indicator does not warn about this route.
 
-The Flash-Next trial used the Linux Secret Service keychain from a headless
-session. The saved connection passed the 34-line test. The measured replays
-set the request deadlines.
-
 Loopback, private and link-local IP addresses carry the **your network**
 tag. Hostnames other than localhost carry the **internet** tag. The status
 bar and game page show when the selected connection will send text off this

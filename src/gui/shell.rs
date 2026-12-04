@@ -136,6 +136,12 @@ impl eframe::App for App {
         if let Some(ctl) = &self.library_ctl {
             ctl.cancel_trigger()();
         }
+        // Closing a monitor takes its plugin out of the working copy.
+        for (path, work) in self.copy_work.drain() {
+            if work.join().is_err() {
+                eprintln!("Work on {} stopped unexpectedly.", path.display());
+            }
+        }
         if let Err(error) = self.translator.session.stop() {
             eprintln!("Could not stop managed translator: {error:#}");
         }

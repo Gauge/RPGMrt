@@ -107,11 +107,15 @@ function makeEngine(kind) {
             return true;
         }
     }
-    class Bitmap { drawText() {} }
+    class Bitmap {
+        constructor() { this.drawn = []; }
+        drawText(text) { this.drawn.push(text); }
+    }
     class Window_Base {
         constructor() { this.contents = new Bitmap(); }
         convertEscapeCharacters(text) { return text.replace(/\\/g, "\x1b"); }
         drawText(text) { this.contents.drawText(text); }
+        drawTextEx(text) { this.contents.drawText(this.convertEscapeCharacters(text)); }
     }
     class Window_Message extends Window_Base {
         startMessage() { this.shown = this.convertEscapeCharacters(g.$gameMessage.allText()); }
@@ -120,7 +124,11 @@ function makeEngine(kind) {
         startMessage() { this.shown = this.convertEscapeCharacters(g.$gameMessage.allText()); }
     }
     class Window_ChoiceList extends Window_Base {
-        start() { this.items = g.$gameMessage.choices().slice(); }
+        start() {
+            this.items = g.$gameMessage.choices().slice();
+            this.items.forEach((_, index) => this.drawItem(index));
+        }
+        drawItem(index) { this.drawTextEx(this.items[index]); }
     }
     Object.assign(g, { Game_Message, Game_Interpreter, Bitmap, Window_Base, Window_Message, Window_ScrollText,
                        Window_ChoiceList });
@@ -184,7 +192,8 @@ function show(g, interpreter) {
     message.startMessage();
     const choices = new g.Window_ChoiceList();
     choices.start();
-    return { text: message.shown, choices: choices.items };
+    assert.deepEqual(choices.items, g.$gameMessage.choices());
+    return { text: message.shown, choices: choices.contents.drawn };
 }
 
 for (const kind of ["MV", "MZ"]) {

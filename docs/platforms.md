@@ -1,10 +1,9 @@
 # Platforms
 
-RPGMrt launches a verified working copy. Linux runs a native NW.js build
-when its game root contains executable `nw` and `Game.desktop`. It starts
-`nw` in the copy's directory with a private browser profile. Other Linux
-builds use Proton, optionally through gamescope. Windows starts the selected
-game executable directly from the copy. See [Saves](saves.md) for profile
+RPGMrt launches a verified working copy. On Linux it prefers a usable native
+NW.js build and otherwise runs the Windows program through Proton, optionally
+through gamescope. On Windows it runs the selected Windows program directly.
+NW.js runs with a private browser profile. See [Saves](saves.md) for profile
 isolation and migration.
 
 ext4, btrfs and NTFS treat the precomposed (NFC) and decomposed (NFD) Unicode
@@ -60,26 +59,23 @@ the Windows settings path.
 
 ## Choosing the game's executable
 
-Both platforms choose the copy's Windows `.exe` the same way
-([`src/platform/exe.rs`](../src/platform/exe.rs)):
+Play, Run Diagnostics and the Library use the same executable finder.
+It reads the program's ELF or PE headers without running files and checks the
+game folder and its immediate subfolders. For MV and MZ, a dependency on the
+bundled NW.js runtime is strong evidence. VX Ace uses the Windows RGSS3 player,
+including under Proton. A bundled RGSS3 DLL declared in the game's INI or
+imported by the player identifies that runtime.
 
-1. Programs that are never the game are skipped: NW.js and Chromium tools
-   (`notification_helper.exe`, `nwjc.exe`, `chromedriver.exe`,
-   `crashpad_handler.exe`, `nacl64.exe`, `payload.exe`), uninstallers
-   (`unins000.exe`, names starting with `uninst` or containing
-   `uninstall`), crash handlers and reporters, and redistributable installers
-   (`vcredist*`, `vc_redist*`, `DXSETUP.exe`, `dxwebsetup.exe`, `oalinst.exe`).
-2. If one program is left, it is the game.
-3. `Game.exe` comes first. RPG Maker names its player `Game.exe` in every
-   version, and an MV/MZ NW.js package's exe is the one beside `nw.dll`,
-   `package.json` or `www/` in the game folder being scanned.
-4. Otherwise the program named after the game wins: its title from
-   `package.json` (`window.title`, `name`) or `System.json` (`gameTitle`), or
-   the folder name. Names are compared by letters and digits only, and the
-   title or folder may continue past the program's name, so
-   `Sample Quest ver1.02` matches `SampleQuest.exe`.
-5. If that still leaves more than one, or two match equally, Play and Run
-   Diagnostics refuse with the candidates named instead of guessing.
+Known helpers and installers are skipped. An existing unambiguous Windows
+launcher in the game root keeps its selection. For additional candidates the
+finder compares engine evidence, then the game title or folder name and
+location. A single candidate with engine evidence can still be chosen when its
+name resembles a setup or configuration program. Tied native NW.js candidates
+that open the same app use filename order. For other ties, the message names
+the candidates. A native ELF program
+identified without execute permission is made executable in the working copy
+when Play starts. Existing native deployments with the engine's desktop entry
+continue to work.
 
 ## Linux launch
 
@@ -114,8 +110,8 @@ example through a `steam://` link) is outside the job and isn't tracked.
 ## Linux session
 
 Linux Play reserves the working copy until session cleanup finishes. Closing
-Gamescope, quitting from the game's menu or choosing **Close game** in the
-game page's **⋯** menu ends the launch. RPGMrt watches the launched game
+Gamescope, quitting from the game's menu, pressing **Close game** or choosing
+**Stop game** in the game page's **⋯** menu ends the launch. RPGMrt watches the launched game
 executable so a lingering Wine service cannot keep Gamescope open after the
 game exits. After the executable exits, RPGMrt waits for two seconds with
 only known session helpers left. A restart or launcher handoff keeps the
@@ -168,9 +164,10 @@ Windows. `RPGMRT_HOME` overrides the default.
 
 ## Copies, hardware and the managed server
 
-RPGMrt tries a reflink on Linux or a block clone on Windows, then falls back
-to a plain copy when the filesystem cannot clone that file. Every copied file
-has its own filesystem entry. Windows uses extended paths for launches and
+RPGMrt tries a reflink on Linux or a block clone on Windows. When the
+filesystem cannot clone a file, a thin working copy (the default for MV and
+MZ) hard-links files that only get read, if both folders are on one volume.
+Everything else is a plain copy. Windows uses extended paths for launches and
 checks names that differ only by
 case or Win32 trailing-dot and space normalization, and reports files held
 open by the game before editing its data or rebuilding its copy.
@@ -219,9 +216,8 @@ first-run setup wizard comes first.
 The install guide is compiled into the program and shown in an in-app viewer
 section by section, so the links work offline and match the installed
 version. **Open full guide** writes it to the data folder and opens it with the
-system viewer; the release archives also carry `install-guide.md`. RPGMrt has
-no published release page to link to, and the network rule (CONTRIBUTING H1)
-keeps the app from fetching one.
+system viewer; the release archives also carry `install-guide.md`. The
+network rule (CONTRIBUTING H1) keeps the app from fetching it online.
 
 ## Verification
 

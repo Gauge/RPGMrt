@@ -58,11 +58,14 @@ fn manifest(root: &Path) -> Result<Option<serde_json::Value>> {
 }
 
 pub(crate) fn uses_nw(root: &Path) -> Result<bool> {
+    Ok(has_nw_app(root)? || os::native_linux_executable(root).is_some())
+}
+
+pub(super) fn has_nw_app(root: &Path) -> Result<bool> {
     let package = manifest(root)?;
-    Ok(os::native_linux_executable(root).is_some()
-        || ["nw.dll", "nw_elf.dll", "nw.pak", "package.nw"]
-            .iter()
-            .any(|name| root.join(name).is_file())
+    Ok(["nw.dll", "nw_elf.dll", "nw.pak", "package.nw"]
+        .iter()
+        .any(|name| root.join(name).is_file())
         || package
             .as_ref()
             .is_some_and(|value| value["name"].is_string() && value["main"].is_string()))
@@ -199,6 +202,19 @@ pub(super) fn profile_argument(path: &Path) -> OsString {
     let mut argument = OsString::from("--user-data-dir=");
     argument.push(path);
     argument
+}
+
+/// The app NW.js should open when its executable is stored beside or below it.
+pub(super) fn app_path(dir: &Path) -> Option<PathBuf> {
+    if dir.join("package.json").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let packed = dir.join("package.nw");
+    if packed.is_dir() || packed.is_file() {
+        return Some(packed);
+    }
+    let web = dir.join("www");
+    web.join("package.json").is_file().then_some(web)
 }
 
 #[derive(Debug)]

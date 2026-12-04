@@ -59,9 +59,11 @@ vm_running() {
 
 qmp() { python3 -I "$TOOLS_DIR/qmp.py" "$QMP_SOCK" "$@"; }
 
-ssh_opts=(-i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no
+ssh_common=(-i "$SSH_KEY" -o StrictHostKeyChecking=no
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5
     -o BatchMode=yes -o ServerAliveInterval=15)
+ssh_opts=("${ssh_common[@]}" -p "$SSH_PORT")
+scp_opts=("${ssh_common[@]}" -P "$SSH_PORT")
 
 vm_ssh() { ssh "${ssh_opts[@]}" "$VM_USER@127.0.0.1" "$@"; }
 

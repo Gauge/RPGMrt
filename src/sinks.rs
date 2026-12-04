@@ -661,7 +661,7 @@ fn is_quote(c: u8) -> bool {
 /// Element counting splits on commas at the array's own bracket depth and
 /// hops over every string using the spans the lexer reported, so punctuation
 /// inside text (`"a], b"`) never moves the cursor.
-fn plugin_command_arg(src: &str, doc: &Doc, idx: usize, open: usize) -> Option<(String, usize)> {
+fn plugin_command_arg(src: &str, doc: &Doc, idx: usize, open: usize) -> Option<PluginCommandArg> {
     let b = src.as_bytes();
     let target = doc.lits.get(idx)?;
     // Quote-inclusive span of every literal, source order — what the walk
@@ -697,7 +697,7 @@ fn plugin_command_arg(src: &str, doc: &Doc, idx: usize, open: usize) -> Option<(
         return None;
     }
     if target.start == name_lit.start {
-        return Some((name, 0)); // the question is about the name itself
+        return Some(PluginCommandArg::At(name, 0)); // the question is about the name itself
     }
     i = spans[k].1; // the name's closing quote
 
@@ -734,13 +734,16 @@ fn plugin_command_arg(src: &str, doc: &Doc, idx: usize, open: usize) -> Option<(
         }
         if k < spans.len() && spans[k].0 == i {
             if doc.lits[idx].start == i + 1 {
-                return Some((name, elem));
+                return Some(PluginCommandArg::At(name, elem));
             }
             i = spans[k].1;
             k += 1;
             continue;
         }
         match b[i] {
+            b'.' if depth == 0 && b[i..].starts_with(b"...") => {
+                return Some(PluginCommandArg::AfterSpread);
+            }
             b'[' | b'(' | b'{' => depth += 1,
             b',' => {
                 if depth == 0 {
@@ -756,6 +759,11 @@ fn plugin_command_arg(src: &str, doc: &Doc, idx: usize, open: usize) -> Option<(
         }
         i += 1;
     }
+}
+
+enum PluginCommandArg {
+    At(String, usize),
+    AfterSpread,
 }
 
 // ---------------------------------------------------------------------------
@@ -919,16 +927,20 @@ pub fn classify(src: &str, doc: &Doc, idx: usize, sinks: &Sinks) -> (Verdict, St
     // before the generic allow-list, so allowing the callee cannot reopen an
     // element the plugin's own body proves is logic.
     if method_of(&callee) == Some("plugincommand") && u.position == Position::Argument {
-        if let Some((name, elem)) = plugin_command_arg(src, doc, idx, u.open) {
-            let sink = format!("this.plugincommand {name} arg[{elem}]");
-            if elem == 0 {
-                return (Verdict::Deny, sink); // the dispatch name, every command
+        match plugin_command_arg(src, doc, idx, u.open) {
+            Some(PluginCommandArg::AfterSpread) => return (Verdict::Deny, callee),
+            Some(PluginCommandArg::At(name, elem)) => {
+                let sink = format!("this.plugincommand {name} arg[{elem}]");
+                if elem == 0 {
+                    return (Verdict::Deny, sink); // the dispatch name, every command
+                }
+                return match sinks.command(&name) {
+                    Some(args) if args.contains(&elem) => (Verdict::Display, sink),
+                    Some(_) => (Verdict::Deny, sink),
+                    None => (Verdict::Unknown, sink),
+                };
             }
-            return match sinks.command(&name) {
-                Some(args) if args.contains(&elem) => (Verdict::Display, sink),
-                Some(_) => (Verdict::Deny, sink),
-                None => (Verdict::Unknown, sink),
-            };
+            None => (),
         }
     }
     if !callee.is_empty() && allows_stock(&callee) {
@@ -1402,6 +1414,22 @@ mod tests {
     }
 
     // ---- plugin commands: this.pluginCommand(name, [ … ]) -------------------
+
+    #[test]
+    fn audit_refuses_plugin_argument_after_spread() {
+        let src = r#"this.pluginCommand("PSM_SHOW_POPUP", [...prefix, "0", "700", "350", "90", "Display sentence"]);"#;
+        let doc = crate::jslex::lex(src);
+        assert_eq!(
+            classify(src, &doc, doc.lits.len() - 1, &Sinks::default()).0,
+            Verdict::Deny
+        );
+        let mut sinks = Sinks::default();
+        sinks.allow.push("this.plugincommand".into());
+        assert_eq!(
+            classify(src, &doc, doc.lits.len() - 1, &sinks).0,
+            Verdict::Deny
+        );
+    }
 
     /// The exact call shape shipped in the data of two library games
     /// (`+テスト状態A` popups in Sample Title C/Sample Title B).

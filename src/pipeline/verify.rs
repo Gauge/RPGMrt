@@ -148,6 +148,7 @@ pub enum CheckedAnswer {
     Partial(String),
     Failed(String),
     Refused,
+    Stopped,
 }
 
 impl CheckedAnswer {
@@ -155,7 +156,7 @@ impl CheckedAnswer {
     pub(super) fn text(&self) -> Option<String> {
         match self {
             Self::Translated(text) | Self::Kept(text) | Self::Partial(text) => Some(text.clone()),
-            Self::Failed(_) | Self::Refused => None,
+            Self::Failed(_) | Self::Refused | Self::Stopped => None,
         }
     }
 }
@@ -356,8 +357,27 @@ pub(crate) fn check_answer(
     }
     let ctx_arg = (!context.is_empty()).then_some(context.as_str());
     let mut rechecked_echo = echo;
+    let best_partial = |retry: Option<&crate::codes::Restored>, retried| {
+        [result.as_ref(), retry]
+            .into_iter()
+            .flatten()
+            .filter(|answer| answer.text != source && boundaries.safe(source, answer))
+            .filter(|answer| defect(answer).is_none())
+            .filter(|answer| completeness(&language_evidence(answer), src, tgt) == "partial")
+            .min_by_key(|answer| leftover_count(&language_evidence(answer), src, tgt))
+            .map(|best| {
+                (
+                    CheckedAnswer::Partial(best.text.clone()),
+                    retried,
+                    best.spaces,
+                )
+            })
+    };
     let retry_failure = |error| {
         let answer = match error {
+            llm::SingleFailure::Stopped => {
+                return best_partial(None, false).unwrap_or((CheckedAnswer::Stopped, false, 0));
+            }
             llm::SingleFailure::Refused => CheckedAnswer::Refused,
             llm::SingleFailure::Repeated => CheckedAnswer::Failed("model repeated itself".into()),
             llm::SingleFailure::StructuralGarbage => {
@@ -380,8 +400,13 @@ pub(crate) fn check_answer(
             boundaries,
         )
     };
+    let mut interrupted = false;
     let answer = match attempt {
         Ok(answer) => answer,
+        Err(llm::SingleFailure::Stopped) => {
+            interrupted = true;
+            None
+        }
         Err(error) => return retry_failure(error),
     };
     let rejected_numbered = llm.take_rejected_numbered();
@@ -427,15 +452,8 @@ pub(crate) fn check_answer(
         }
     }
     // Of the safe partials, keep the one with the least source-script text.
-    if let Some(best) = [result.as_ref(), retried.as_ref()]
-        .into_iter()
-        .flatten()
-        .filter(|answer| answer.text != source && boundaries.safe(source, answer))
-        .filter(|answer| defect(answer).is_none())
-        .filter(|answer| completeness(&language_evidence(answer), src, tgt) == "partial")
-        .min_by_key(|answer| leftover_count(&language_evidence(answer), src, tgt))
-    {
-        return (CheckedAnswer::Partial(best.text.clone()), true, best.spaces);
+    if let Some(best) = best_partial(retried.as_ref(), !interrupted) {
+        return best;
     }
     if codes_lost {
         let acceptable = |answer: &crate::codes::Restored| {
@@ -447,7 +465,8 @@ pub(crate) fn check_answer(
                 && translation_ok(answer)
         };
         // 1. Strict repair of one malformed marker in a reply already given.
-        let batch_reply = reply.filter(|_| !wrapped && !copied_other_source && !leaked_metadata);
+        let batch_reply =
+            reply.filter(|_| !wrapped && !copied_other_source && !shifted && !leaked_metadata);
         let repaired = batch_reply
             .into_iter()
             .chain(rejected_numbered.iter().map(String::as_str))
@@ -469,13 +488,19 @@ pub(crate) fn check_answer(
             .and_then(|answer| restore_retry(line, answer))
             .filter(|answer| acceptable(answer))
         };
-        let recovered = repaired
-            .or_else(|| ask(line, true))
-            .or_else(|| ask(&line.with_extended_edges()?, false));
+        let recovered = repaired.or_else(|| {
+            if interrupted {
+                return None;
+            }
+            ask(line, true).or_else(|| ask(&line.with_extended_edges()?, false))
+        });
         if let Some(answer) = recovered {
             llm.note_accepted_single_length();
             return (CheckedAnswer::Translated(answer.text), true, answer.spaces);
         }
+    }
+    if interrupted {
+        return (CheckedAnswer::Stopped, false, 0);
     }
     let final_reason = if let Some(defect) = retried.as_deref().and_then(defect) {
         defect.to_string()
@@ -587,6 +612,7 @@ impl Verify<'_> {
             let line = &items[idx];
             let s = &batch[idx];
             let (answer, retried, spaces) = match results.get(idx) {
+                Some(Err(error)) if llm::stopped(error) => (CheckedAnswer::Stopped, false, 0),
                 Some(Err(error)) if error.is::<ServiceRefusal>() => {
                     (CheckedAnswer::Refused, false, 0)
                 }
@@ -655,6 +681,75 @@ impl Verify<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_reask_preserves_a_safe_partial() {
+        let ctl = crate::pipeline::Ctl::silent();
+        let mut script = crate::gui::test_server::Script::default();
+        let cancel = ctl.cancel_trigger();
+        script.expect("POST", crate::gui::test_server::CHAT, move |_| {
+            cancel();
+            crate::gui::test_server::Reply::raw(503, "Unavailable")
+        });
+        let server = script.start();
+        let llm = Llm::from_backend(
+            &crate::config::defaults(),
+            crate::provider::Profile {
+                base: server.url(),
+                model: "fixture".into(),
+                ..Default::default()
+            },
+            None,
+            Box::new(crate::provider::EndpointBackend::default()),
+        )
+        .unwrap();
+        let _progress = llm::RateLimitProgress::install(&ctl);
+        let partial = "Open the 地下室 door.";
+        let line = llm.prepare_line("地下室の扉を開けてください。");
+        let (answer, _) =
+            check_batch_answer(&llm, &line, Some(partial), None, "Japanese", "English", "");
+        assert!(matches!(answer, CheckedAnswer::Partial(text) if text == partial));
+        assert_eq!(server.finish().len(), 1);
+    }
+
+    #[test]
+    fn marker_repair_cannot_reuse_a_shifted_batch_answer() {
+        use crate::gui::test_server::{Reply, Script};
+
+        let sources = vec![
+            r"薬を \V[1] 個買いました。".to_owned(),
+            "山の頂上に着きました。".to_owned(),
+        ];
+        let wrong = "We finally arrived at the summit §1!";
+        let literals = BatchLiterals::new(&sources)
+            .with_answers([Some(wrong), Some("We finally arrived at the summit!")]);
+        assert!(literals.shifted(0));
+
+        let mut script = Script::default();
+        script.respond(|_| Reply::chat(r#"["I bought some medicine."]"#));
+        let server = script.start();
+        let llm = Llm::with_prompt_profile(
+            &crate::config::defaults(),
+            &server.url(),
+            "fixture",
+            crate::runtime::prompt_profile("gemma-4-12b").unwrap(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let line = llm.prepare_line(&sources[0]);
+        let (answer, retried) = check_batch_answer(
+            &llm,
+            &line,
+            Some(wrong),
+            Some((&literals, 0)),
+            "Japanese",
+            "English",
+            "",
+        );
+        assert!(retried);
+        assert!(matches!(answer, CheckedAnswer::Failed(_)));
+        server.finish();
+    }
 
     #[test]
     fn observed_rows_require_the_same_live_values() {

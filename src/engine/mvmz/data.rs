@@ -10,15 +10,41 @@ use crate::scriptcheck::safe_to_inject;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 
+const DATA_FILE_LIMIT: u64 = 64 << 20;
+
+pub(super) fn read_data_bytes(path: &Path) -> Result<Vec<u8>> {
+    let meta = std::fs::metadata(path)?;
+    anyhow::ensure!(
+        meta.is_file(),
+        "expected a game data file: {}",
+        path.display()
+    );
+    let too_large = || {
+        format!(
+            "data file exceeds {DATA_FILE_LIMIT} bytes: {}",
+            path.display()
+        )
+    };
+    anyhow::ensure!(meta.len() <= DATA_FILE_LIMIT, "{}", too_large());
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(DATA_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= DATA_FILE_LIMIT, "{}", too_large());
+    Ok(bytes)
+}
+
 /// A standard MV/MZ JSON file or a custom MV `var DataXxx = ...;` file.
-pub fn load_data_file(path: &std::path::Path) -> Result<(Value, Option<String>)> {
+pub fn load_data_file(path: &Path) -> Result<(Value, Option<String>)> {
     if let Some(value) = crate::engine::foreign_data_json(path) {
         return Ok((value?, None));
     }
-    let raw = std::fs::read_to_string(path)?;
-    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let bytes = read_data_bytes(path)?;
+    let raw = std::str::from_utf8(&bytes)?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     if path.extension().map(|e| e == "json").unwrap_or(false) {
         return Ok((serde_json::from_str(raw)?, None));
     }
@@ -352,11 +378,18 @@ pub(super) fn write_file(wd: &Path, rel: &str, text: &str) -> Result<()> {
 }
 
 pub(super) fn write_bytes(wd: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
+    anyhow::ensure!(
+        !rel.is_empty()
+            && Path::new(rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "invalid injection path: {rel}"
+    );
+    crate::platform::verify_write(wd, Path::new(rel))?;
     let p = wd.join(rel);
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    crate::platform::verify_write(wd, Path::new(rel))?;
     crate::config::atomic_write(&p, bytes).map_err(|error| {
         if let Some(io_error) = error.downcast_ref::<std::io::Error>() {
             if crate::platform::is_sharing_error(io_error) {
@@ -1093,6 +1126,34 @@ pub(super) fn glossary(g: &Game) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_write_refuses_to_create_directories_through_link() {
+        let root = std::env::temp_dir().join(format!("rpgmrt-write-link-{}", std::process::id()));
+        let copy = root.join("copy");
+        let original = root.join("original");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        std::fs::create_dir(&original).unwrap();
+        std::os::unix::fs::symlink(&original, copy.join("data")).unwrap();
+        assert!(write_bytes(&copy, "data/new/Map001.json", b"{}").is_err());
+        let created = original.join("new").exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!created);
+    }
+
+    #[test]
+    fn audit_refuses_oversized_game_json() {
+        let path =
+            std::env::temp_dir().join(format!("rpgmrt-large-data-{}.json", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len((64 << 20) + 1).unwrap();
+        drop(file);
+        let error = load_data_file(&path).unwrap_err();
+        std::fs::remove_file(path).unwrap();
+        assert!(error.to_string().contains("data file exceeds"), "{error:#}");
+    }
 
     #[test]
     fn set_by_path_writes_only_resolving_paths() {

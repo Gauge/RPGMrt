@@ -52,14 +52,15 @@ git cat-file -e "$commit:tools/public-exclude.txt" 2>/dev/null ||
 git cat-file -e "$commit:tools/public-guard.txt" 2>/dev/null ||
     die "$tag has no tools/public-guard.txt"
 
+resolved=$(realpath -m -- "$dest")
+case "$resolved/" in
+    "$repo/"*) die "the destination must be outside the repository" ;;
+esac
 if [[ -e "$dest" ]]; then
     [[ -d "$dest" && -z "$(ls -A -- "$dest")" ]] || die "$dest exists and is not an empty directory"
 fi
 mkdir -p -- "$dest"
 dest=$(cd -P -- "$dest" && pwd)
-case "$dest/" in
-    "$repo/"*) die "the destination must be outside the repository" ;;
-esac
 report="$dest.guard.txt"
 
 work=$(mktemp -d)

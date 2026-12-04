@@ -42,7 +42,10 @@ pub(crate) fn is_windows_installer(path: &Path) -> Result<bool> {
     {
         return Ok(false);
     }
+    has_windows_installer_signature(path)
+}
 
+pub(crate) fn has_windows_installer_signature(path: &Path) -> Result<bool> {
     // Self-extractors can be hundreds of MB. Inspect the executable stub and
     // the beginning of the embedded archive without opening the payload.
     let mut bytes = Vec::new();
@@ -70,6 +73,7 @@ pub(crate) fn is_windows_installer(path: &Path) -> Result<bool> {
         b"Inno Setup Setup Loader",
         b"\xef\xbe\xad\xdeNullsoftInst",
         b"7z\xbc\xaf\x27\x1c",
+        b"Rar!\x1a\x07",
         b"!@Install@!UTF-8!",
     ];
     Ok(markers
@@ -95,8 +99,7 @@ impl Game {
         }
     }
 
-    /// Working copy path: `<translation dir>/games/<folder name>`. The original
-    /// is never written — `workdir::guard_copy` is what enforces that.
+    /// Working copy path for the configured target under `<app dir>/games/`.
     pub fn workdir_path(&self) -> PathBuf {
         crate::workdir::workdir_path(self)
     }

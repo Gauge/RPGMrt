@@ -1,4 +1,4 @@
-# Smoke checklist item 9: long paths, NTFS name rules and Unicode name
+﻿# Smoke checklist item 9: long paths, NTFS name rules and Unicode name
 # aliases. Builds three copies of an MV sample under C:\games-paths
 # and runs `rpgmrt translate` and `rpgmrt launch --check` on each.
 # Usage: paths.ps1 -Rpgmrt <rpgmrt.exe> -Game <MV game folder>
@@ -27,6 +27,7 @@ $seg = 'a-rather-long-folder-name-to-push-past-max-path-x'
 $long = "$root\long\$seg\$seg\$seg\$seg\Game Copy"
 robocopy $Game $long /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
 Run 'long path' $long
+if ($Only -eq 'long') { return }
 }
 
 # 2. Unicode aliases: the data asks for an NFD name, the file is NFC.

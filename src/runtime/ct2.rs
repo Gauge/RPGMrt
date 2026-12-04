@@ -92,7 +92,7 @@ pub(super) fn check_executable(path: PathBuf) -> Result<PathBuf> {
 }
 
 impl Sidecar {
-    pub(super) fn start(model: &VerifiedDownload) -> Result<Self> {
+    pub(super) fn start(model: &VerifiedDownload, cancel: &AtomicBool) -> Result<Self> {
         ensure!(
             matches!(model.storage, Storage::ModelBundle(_)),
             "expected a verified model bundle"
@@ -104,7 +104,7 @@ impl Sidecar {
             .context("model bundle has no directory")?
             .to_owned();
         let sidecar = Self::new(executable, directory);
-        sidecar.start_process()?;
+        sidecar.start_process(cancel)?;
         Ok(sidecar)
     }
 
@@ -144,9 +144,9 @@ impl Sidecar {
         }
     }
 
-    pub(super) fn start_process(&self) -> Result<()> {
+    pub(super) fn start_process(&self, cancel: &AtomicBool) -> Result<()> {
         let mut process = self.process.lock().expect("CTranslate2 process");
-        self.ensure_running(&mut process, &AtomicBool::new(false), STARTUP)
+        self.ensure_running(&mut process, cancel, STARTUP)
     }
 
     fn wait_for_process(
@@ -400,5 +400,47 @@ impl Drop for Process {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::runtime::tests::TestHome;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn stopping_the_startup_handshake_reaps_the_sidecar() {
+        let home = TestHome::new();
+        let executable = home.path().join("sidecar");
+        let pid_file = home.path().join("startup-pid");
+        std::fs::write(
+            &executable,
+            "#!/bin/bash\nprintf '%s\\n' \"$$\" > startup-pid\n\
+             for _ in {1..20}; do read -r -t 0.1 unused || true; done\n\
+             printf RCT1\nIFS= read -r command\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sidecar = Sidecar::new(executable, home.path().to_owned());
+        let cancel = AtomicBool::new(false);
+        let pid = thread::scope(|scope| {
+            let starting = scope.spawn(|| sidecar.start_process(&cancel));
+            let started = Instant::now();
+            let pid = loop {
+                if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = text.trim().parse() {
+                        break pid;
+                    }
+                }
+                assert!(started.elapsed() < Duration::from_secs(5));
+                thread::sleep(POLL);
+            };
+            cancel.store(true, Relaxed);
+            assert!(starting.join().unwrap().unwrap_err().is::<Cancelled>());
+            pid
+        });
+        assert!(platform::process_identity(pid).unwrap().is_none());
+        assert!(sidecar.process.lock().unwrap().is_none());
     }
 }

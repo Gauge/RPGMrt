@@ -174,21 +174,46 @@ fn redact_response_key(body: String, headers: &[(&str, String)]) -> String {
     };
     let escaped_key = json!(key).to_string();
     let escaped_key = &escaped_key[1..escaped_key.len() - 1];
-    if !body.contains(key) && !body.contains(escaped_key) {
+    if !body.contains(key) && !body.contains(escaped_key) && !body.contains("\\u") {
         return body;
     }
-    fn redact(value: &mut Value, key: &str) {
+    fn redact(value: &mut Value, key: &str) -> bool {
         match value {
-            Value::String(text) => *text = text.replace(key, "[redacted]"),
-            Value::Array(items) => items.iter_mut().for_each(|value| redact(value, key)),
-            Value::Object(object) => object.values_mut().for_each(|value| redact(value, key)),
-            _ => {}
+            Value::String(text) if text.contains(key) => {
+                *text = text.replace(key, "[redacted]");
+                true
+            }
+            Value::Array(items) => {
+                let mut changed = false;
+                for value in items {
+                    changed |= redact(value, key);
+                }
+                changed
+            }
+            Value::Object(object) => {
+                let mut changed = false;
+                for value in object.values_mut() {
+                    changed |= redact(value, key);
+                }
+                if object.keys().any(|name| name.contains(key)) {
+                    *object = std::mem::take(object)
+                        .into_iter()
+                        .map(|(name, value)| (name.replace(key, "[redacted]"), value))
+                        .collect();
+                    changed = true;
+                }
+                changed
+            }
+            _ => false,
         }
     }
     match serde_json::from_str(&body) {
         Ok(mut value) => {
-            redact(&mut value, key);
-            value.to_string()
+            if redact(&mut value, key) {
+                value.to_string()
+            } else {
+                body
+            }
         }
         Err(_) => body
             .replace(escaped_key, "[redacted]")
@@ -1311,7 +1336,12 @@ fn probe_call(
     );
     match req {
         Ok(r) if (200..300).contains(&r.status) => {
-            serde_json::from_str(&r.body).map_err(|_| ProbeFailure::Transient)
+            let reply: Value =
+                serde_json::from_str(&r.body).map_err(|_| ProbeFailure::Transient)?;
+            if !reply["choices"][0]["message"].is_object() {
+                return Err(ProbeFailure::Transient);
+            }
+            Ok(reply)
         }
         Ok(r) => {
             let error = if trace_api {
@@ -1719,6 +1749,24 @@ mod tests {
     }
 
     #[test]
+    fn redacts_credentials_in_json_property_names_and_unicode_escapes() {
+        for style in ["bearer", "x-api-key"] {
+            let headers = auth_headers("fixture-key", style);
+            let response = r#"{"details":{"fixture-key":"invalid","hint":"\u0066ixture-key"}}"#;
+            let redacted = redact_response_key(response.into(), &headers);
+            assert_eq!(
+                serde_json::from_str::<Value>(&redacted).unwrap(),
+                json!({"details":{"[redacted]":"invalid","hint":"[redacted]"}}),
+            );
+            let escaped_only = r#"{"error":"bad \u0066ixture-key"}"#;
+            assert_eq!(
+                redact_response_key(escaped_only.into(), &headers),
+                r#"{"error":"bad [redacted]"}"#,
+            );
+        }
+    }
+
+    #[test]
     fn refuses_to_save_an_endpoint_on_http_auth_failure_and_redacts_its_key() {
         let error = || json!({"error":"invalid fixture-key"});
         fake_http(
@@ -1785,6 +1833,34 @@ mod tests {
             think_knob_candidates("openai", true)[0],
             json!({"reasoning_effort": "none"})
         );
+    }
+
+    #[test]
+    fn a_success_response_without_a_completion_choice_is_inconclusive() {
+        for body in [json!({"error": "warming up"}), json!({"choices": []})] {
+            fake_http(
+                vec![
+                    ("/v1/chat/completions", "200 OK", body),
+                    (
+                        "/v1/chat/completions",
+                        "200 OK",
+                        completion(8, r#"{"a":"ok"}"#, None, "stop"),
+                    ),
+                ],
+                |target| {
+                    let mut profile = Profile {
+                        base: format!("http://{target}"),
+                        model: "fixture".into(),
+                        ..Default::default()
+                    };
+                    verify_knobs(&mut profile, "", 2, false, true, &mut |_| {});
+                    assert_eq!(profile.thinking, None);
+                    assert!(profile.think_knob.is_none());
+                    assert!(!profile.verified.contains_key("baseline"));
+                    assert_eq!(profile.json_mode.as_deref(), Some("json_schema"));
+                },
+            );
+        }
     }
 
     #[test]

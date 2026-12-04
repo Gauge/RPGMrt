@@ -37,11 +37,11 @@ license_notice() {
     printf '  and the window icon) are outlines converted from Noto Sans CJK JP Black\n'
     printf '  (Noto Sans JP), (c) 2014-2021 Adobe, with Reserved Font Name Source.\n'
     printf '\nBundled RPGMrt assets covered by LICENSE\n\n'
-    printf '  assets/RPGMrtBootGuard.js\n  assets/RPGMrtExplorer.js\n  assets/RPGMrtObserve.js\n'
+    printf '  assets/RPGMrtBootGuard.js\n  assets/RPGMrtExplorer.js\n  assets/RPGMrtLoadTime.js\n  assets/RPGMrtObserve.js\n'
     printf '  assets/RPGMrtPlayer.js\n  assets/TranslatorTextFit.js\n'
     printf '  assets/rpgmrt.desktop\n  assets/rpgmrt.svg (icon artwork; glyphs as noted above)\n'
     printf '  assets/rpgmrt.ico and assets/icons/rpgmrt-*.png (from rpgmrt.svg)\n'
-    printf '  catalogue/models.json and catalogue/prompt-profiles.json (model metadata and prompt profiles)\n'
+    printf '  catalogue/models.json, catalogue/prompt-profiles.json, catalogue/recognition.json and catalogue/recommendations.json (model metadata, prompt profiles, recognition and recommendations)\n'
 
     jq -cr --rawfile normal "$stage/$target.normal" '
       ($normal | split("\n") | map({key: ., value: true}) | from_entries) as $included

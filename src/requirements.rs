@@ -292,7 +292,7 @@ pub fn evaluate(facts: &Facts) -> Vec<Item> {
                 ItemId::Bubblewrap,
                 Status::Ok,
                 format!("Bubblewrap {}.{}", version.0, version.1),
-                "Run Diagnostics keeps the game away from your files.",
+                "Run Diagnostics protects your files from writes by the game.",
             ),
             Probe::Found(version) => {
                 // Older Bubblewrap only fails with Valve's Proton, which
@@ -315,8 +315,8 @@ pub fn evaluate(facts: &Facts) -> Vec<Item> {
                 ItemId::Bubblewrap,
                 Status::Missing,
                 "Bubblewrap isn't installed",
-                "Run Diagnostics is unavailable: it needs Bubblewrap to keep the game away \
-                 from your files. Playing and translating still work.",
+                "Run Diagnostics is unavailable: it needs Bubblewrap to protect your \
+                 files from writes by the game. Playing and translating still work.",
             ),
             Probe::Unknown(why) => Item::new(
                 ItemId::Bubblewrap,
@@ -696,6 +696,22 @@ mod tests {
             Display::None,
         ));
         assert_eq!(status(&scoped, ItemId::Display), Some((Status::Ok, true)));
+    }
+
+    #[test]
+    fn bubblewrap_explains_write_protection() {
+        for probe in [Probe::Found((0, 11)), Probe::Missing] {
+            let items = evaluate(&linux(&["Proton 10.0"], true, probe, Display::X11));
+            let item = items
+                .iter()
+                .find(|item| item.id == ItemId::Bubblewrap)
+                .unwrap();
+            assert!(
+                item.affects.contains("from writes by the game"),
+                "{}",
+                item.affects
+            );
+        }
     }
 
     #[test]

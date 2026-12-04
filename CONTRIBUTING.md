@@ -11,7 +11,7 @@ Contributions are accepted under the project's [MIT license](LICENSE).
 ## Reporting issues
 
 - **Bugs:** open an issue with the **Bug report** template. Give the RPGMrt
-  version (`rpgmrt --version`), your OS, GPU, the game's engine (MV or MZ),
+  version (`rpgmrt --version`), your OS, GPU, the game's engine (MV, MZ or VX Ace),
   the steps, and the relevant part of the **Activity** log.
 - **Ideas:** use the **Feature request** template. Check the README's
   *Out of scope, permanently* list first.
@@ -137,9 +137,24 @@ The full rules follow. Rule letters are stable and are cited in code comments
 ## A. Safety: never break the game, never lose the user's work
 
 **A1. Originals are read-only.** Nothing is ever written inside a game's
-folder. Every write goes to a working copy under `<app dir>/games/` and must
-pass `workdir::guard_copy`. Working copies never hardlink or symlink into an
-original; only reflinks and plain copies are allowed.
+folder, and every write goes to a working copy under `<app dir>/games/` passing
+`workdir::guard_copy`. Working copies never hardlink or symlink into an
+original (only reflinks and plain copies are allowed), with two explicit
+exceptions:
+- **Load-time translation file** (`src/game_store.rs`): load-time translation
+  writes one translation file (`rpgmrt-translation.<source>-<target>.json`,
+  with its `.bak` backup) atomically beside the launch executable in the
+  original game folder, falling back to the working copy's root if the game
+  folder is not writable. It is the only write allowed in the original folder.
+- **Thin working copies** (`src/workdir/thin.rs`): a thin copy shares files
+  that neither RPGMrt nor the game writes (reflink where supported, else a hard
+  link on the same volume, else a plain copy). Files RPGMrt or the game writes
+  (saves, dot paths, RPGMrt-owned files, `plugins.js`, copy-mode data and
+  plugin sources, and any file a previous session wrote) stay real files with
+  their own inode. Every RPGMrt write goes through `platform::verify_write`,
+  breaking a hard link first, and `after_session` checks each link's recorded
+  size and modification time after play so any file the game wrote is reported,
+  unlinked into its own inode, and kept as a real file on future builds.
 
 **A2. Never destroy user data.** Saves, Proton prefixes, the translation
 cache, `config.json`, per-game policy files, glossaries, character sheets and
@@ -276,7 +291,9 @@ plugin are checked on real games you own with the
 
 **H1. Network calls are a closed list:** the endpoint the user chose; probing
 standard local AI ports on this machine; a network scan when the user presses
-the button; downloads from pinned catalogue addresses. Nothing else.
+the button; downloads from pinned catalogue addresses, plus the pinned
+Microsoft Visual C++ runtime redistributable on Windows for the managed
+`llama-server`. Nothing else.
 
 **H2. Telemetry is local.** It is written under `<app dir>/telemetry/` and never
 uploaded. Game text and model answers are logged only when the user turns on
@@ -298,19 +315,21 @@ of the intended screen.
 | Fact | Owner |
 |---|---|
 | Purpose, priorities, scope, features, usage | `README.md` |
-| From install to a shared pack | `docs/getting-started.md` |
+| From install to a shared translation | `docs/getting-started.md` |
 | Contribution rules | `CONTRIBUTING.md` (this file) |
 | Released versions | `CHANGELOG.md` |
 | Config keys and defaults | `docs/configuration.md` |
+| Translation file and translation modes | `docs/translation-file.md` |
 | Cache and pack formats | `docs/cache-format.md` |
 | Endpoint model choice and probing | `docs/model-selection.md` |
 | Managed local models | `docs/local-hosting.md` |
+| Model catalogue, ratings and prompt profiles | `docs/model-catalogue.md` |
 | How a model is asked to translate | `docs/harness.md` |
 | Saves | `docs/saves.md` |
 | Script-command text | `docs/script-text.md` |
 | Text overflow plugin | `docs/text-fit.md` |
 | Screen monitor and coverage | `docs/observe.md` |
-| Improve and finishing | `docs/improve.md` |
+| Improve | `docs/improve.md` |
 | Play while translating and Auto fix | `docs/live-translation.md` |
 
 **I3. No hard-coded counts in documents** unless they are a dated measurement.
@@ -321,8 +340,9 @@ that forced a decision.
 
 **I5. Dependencies.** The app is Rust and must build with cargo alone on Linux
 and Windows; nothing may require Python, Node or .NET to build or run it. The
-app may start only the game, Proton/gamescope and the managed `llama-server`.
-The `tools/` scripts are developer aids, not part of the product.
+app may start only the game, Proton/gamescope, Bubblewrap (Linux diagnostics),
+the managed `llama-server`, and the managed `rpgmrt-ct2` sidecar. The `tools/`
+scripts are developer aids, not part of the product.
 
 **I6. Fixed product decisions.** Open an issue before proposing a change to
 these:

@@ -361,3 +361,33 @@ fn saves_run_off_the_caller_and_the_last_one_lands() {
     assert_eq!(on_disk.entries.len(), 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_failed_last_background_save_is_reported_in_activity() {
+    struct Failing;
+
+    impl SeenStore for Failing {
+        fn load(&self) -> Result<seen::SeenRecord> {
+            Ok(seen::SeenRecord::default())
+        }
+
+        fn save(&mut self, _: &seen::SeenRecord) -> Result<()> {
+            anyhow::bail!("fixture could not write the queue")
+        }
+    }
+
+    crate::activity::with_test_session(|activity| {
+        let mut store = seen::Background::new(Box::new(Failing));
+        store.save(&seen::SeenRecord::default()).unwrap();
+        drop(store);
+
+        assert!(activity
+            .query(&crate::activity::Filter::default())
+            .iter()
+            .any(|event| {
+                event
+                    .to_string()
+                    .contains("could not save the seen list: fixture could not write the queue")
+            }));
+    });
+}

@@ -30,6 +30,8 @@ const mapOriginal = () => ({
         { pages: [{ list: [{ code: 105, indent: 0, parameters: [2, false] },
             { code: 405, indent: 0, parameters: ["遠い昔、"] }, { code: 405, indent: 0, parameters: ["王国があった。"] },
             end()] }] },
+        { pages: [{ list: [say(""), line("おはよう。"),
+            { code: 102, indent: 0, parameters: [["はい", "はい"], 1, 0, 2, 0] }, end()] }] },
     ],
 });
 const listOf = (map, event) => map.events[event].pages[0].list;
@@ -57,7 +59,7 @@ const translation = () => ({
             { op: "splice", at: "/events/1/pages/0/list", index: 0, remove: 5,
               was: LT.wasHash(listOf(mapOriginal(), 1)),
               insert: [say("Guide"), line("Welcome."), line("Head north,"), line("traveller."),
-                       { code: 102, indent: 0, parameters: [["Yes", "No"], 1, 0, 2, 0] },
+                       { code: 102, indent: 0, parameters: [["Yes, please", "No"], 1, 0, 2, 0] },
                        { code: 355, indent: 0, parameters: ["$gameVariables.setValue(1, 'Secret door');"] }] },
             blockOps(2, ["Welcome back.", "Go north."]),
             blockOps(3, ["Welcome back.", "Go north."]),
@@ -65,6 +67,10 @@ const translation = () => ({
               was: LT.wasHash(listOf(mapOriginal(), 4)),
               insert: [{ code: 405, indent: 0, parameters: ["Long ago"] },
                        { code: 405, indent: 0, parameters: ["there was a kingdom."] }] },
+            { op: "splice", at: "/events/5/pages/0/list", index: 1, remove: 2,
+              was: LT.wasHash(listOf(mapOriginal(), 5)),
+              insert: [line("صباح الخير"),
+                       { code: 102, indent: 0, parameters: [["First", "Second choice"], 1, 0, 2, 0] }] },
         ],
         "data/Items.json": [
             { op: "set", at: "/1/description", was: LT.wasHash("体力を回復する"), to: "Restores health." },
@@ -171,18 +177,44 @@ function makeEngine(kind) {
         }
         drawText(text) { this.contents.drawText(text); }
         drawTextEx(text) { const converted = this.convertEscapeCharacters(text); this.contents.drawText(converted); }
+        createTextState(text) {
+            return { rtl: /[\u0600-\u06ff]/.test(text), text: this.convertEscapeCharacters(text) };
+        }
+        textSizeEx(text) { return { width: this.createTextState(text).text.length }; }
+        textWidthEx(text) { return this.convertEscapeCharacters(text).length; }
+    }
+    class Window_NameBox extends Window_Base {
+        setName(name) { this._name = name; }
+        start() {
+            this.width = kind === "MZ" ? this.textSizeEx(this._name).width : this.textWidthEx(this._name);
+            this.drawTextEx(this._name);
+        }
     }
     class Window_Message extends Window_Base {
         startMessage() {
-            this.shown = this.convertEscapeCharacters(g.$gameMessage.allText());
-            this.name = g.$gameMessage.speakerName();
+            const text = g.$gameMessage.allText();
+            this.textState = kind === "MZ" ? this.createTextState(text) : null;
+            this.shown = this.textState ? this.textState.text : this.convertEscapeCharacters(text);
+            this.nameBox = new Window_NameBox();
+            this.nameBox.setName(g.$gameMessage.speakerName());
+            this.nameBox.start();
         }
     }
     class Window_ScrollText extends Window_Base {
         startMessage() { this.shown = this.convertEscapeCharacters(g.$gameMessage.allText()); }
     }
     class Window_ChoiceList extends Window_Base {
-        start() { this.items = g.$gameMessage.choices().map((choice) => choice); }
+        start() {
+            this.width = this.maxChoiceWidth();
+            this.makeCommandList();
+            this.items.forEach((_, index) => this.drawItem(index));
+        }
+        maxChoiceWidth() {
+            return Math.max(...g.$gameMessage.choices().map(choice =>
+                kind === "MZ" ? this.textSizeEx(choice).width : this.textWidthEx(choice)));
+        }
+        makeCommandList() { this.items = g.$gameMessage.choices().slice(); }
+        drawItem(index) { this.drawTextEx(this.items[index]); }
     }
     class Window_Help extends Window_Base {
         setText(text) { this._text = text; this.drawTextEx(text); }
@@ -191,7 +223,7 @@ function makeEngine(kind) {
         constructor() { super(); this._lines = []; }
         addText(text) { this._lines.push(text); this.drawTextEx(text); }
     }
-    Object.assign(g, { Window_Base, Window_Message, Window_ScrollText, Window_ChoiceList, Window_Help,
+    Object.assign(g, { Window_Base, Window_Message, Window_NameBox, Window_ScrollText, Window_ChoiceList, Window_Help,
                        Window_BattleLog });
     class Context { fillText(text) { drawn.push("canvas:" + text); } }
     g.CanvasRenderingContext2D = Context;
@@ -200,6 +232,20 @@ function makeEngine(kind) {
 
 function boot(kind) {
     const engine = makeEngine(kind);
+    const { g } = engine;
+    const reads = {};
+    const messageStart = g.Window_Message.prototype.startMessage;
+    g.Window_Message.prototype.startMessage = function () {
+        reads.text = g.$gameMessage.allText();
+        reads.speaker = g.$gameMessage.speakerName();
+        return messageStart.apply(this, arguments);
+    };
+    const choicesStart = g.Window_ChoiceList.prototype.start;
+    g.Window_ChoiceList.prototype.start = function () {
+        reads.choices = g.$gameMessage.choices();
+        return choicesStart.apply(this, arguments);
+    };
+    const getters = ["allText", "choices", "speakerName"].map(name => g.Game_Message.prototype[name]);
     const log = [];
     const queued = [];
     const state = LT.installEarly(engine.g, translation(), sourceRanges, (row) => log.push(row), {
@@ -209,11 +255,11 @@ function boot(kind) {
     });
     state.late();
     const settle = () => { while (queued.length) { queued.shift()(); } };
-    return { ...engine, log, state, settle };
+    return { ...engine, log, state, settle, reads, getters };
 }
 
 for (const kind of ["MV", "MZ"]) {
-    const { g, drawn, pluginParameters, log, state, settle } = boot(kind);
+    const { g, drawn, pluginParameters, log, state, settle, reads, getters } = boot(kind);
     // ---- Nothing in memory changes ----
     g.DataManager.loadDataFile("$dataItems", "Items.json");
     g.DataManager.loadDataFile("$dataSkills", "Skills.json");
@@ -240,9 +286,19 @@ for (const kind of ["MV", "MZ"]) {
         return message.shown;
     };
     assert.equal(run(1), "Welcome.\nHead north,\ntraveller.", kind);
-    assert.equal(message.name, "Guide", kind);
+    assert.equal(drawn.at(-1), "Guide", kind);
+    assert.equal(message.nameBox.width, "Guide".length, kind);
     choices.start();
-    assert.deepEqual(choices.items, ["Yes", "No"], kind);
+    assert.deepEqual(reads, {
+        text: "ようこそ。\n北へ進め。", choices: ["はい", "いいえ"], speaker: "案内人",
+    }, `${kind}: plugin aliases read authored message state during display`);
+    assert.deepEqual(["allText", "choices", "speakerName"].map(name => g.Game_Message.prototype[name]),
+        getters, `${kind}: engine getters retain their references`);
+    assert.equal(reads.choices, g.$gameMessage.choices(), kind);
+    assert.equal(message.nameBox._name, "案内人", kind);
+    assert.deepEqual(choices.items, ["はい", "いいえ"], kind);
+    assert.deepEqual(drawn.slice(-2), ["Yes, please", "No"], kind);
+    assert.equal(choices.width, "Yes, please".length, kind);
     // The game's own reads outside the windows see the original.
     assert.equal(g.$gameMessage.allText(), "ようこそ。\n北へ進め。", kind);
     assert.deepEqual(g.$gameMessage.choices(), ["はい", "いいえ"], kind);
@@ -262,7 +318,7 @@ for (const kind of ["MV", "MZ"]) {
     unplaced.startMessage();
     assert.equal(unplaced.shown, "Welcome back.\nGo north.\nHarold：遠い昔、", kind);
     // The ambiguous block is in the local log, without its text.
-    const ambiguous = log.filter((row) => row.kind === "ambiguous");
+    const ambiguous = log.filter((row) => row.kind === "ambiguous" && row.at === "/events/2/pages/0/list/0");
     assert.equal(ambiguous.length, 1, kind);
     assert.equal(ambiguous[0].file, "data/Map001.json", kind);
     assert.equal(ambiguous[0].answers, 2, kind);
@@ -310,10 +366,16 @@ for (const kind of ["MV", "MZ"]) {
     plain.drawText("知らない文");
     assert.equal(drawn[drawn.length - 1], "知らない文", kind);
     const stats = state.display.stats();
-    assert.equal(stats.blocks, 2, kind);
+    assert.equal(stats.blocks, 3, kind);
     assert.equal(stats.choices, 2, kind);
-    assert.equal(stats.ambiguous, 1, kind);
+    assert.equal(stats.ambiguous, 2, kind);
     assert.equal(stats.pending, 0, kind);
+    assert.equal(run(5), "صباح الخير", kind);
+    if (kind === "MZ") assert.equal(message.textState.rtl, true, "MZ lays out the answer's direction");
+    choices.start();
+    assert.deepEqual(drawn.slice(-2), ["First", "Second choice"], kind);
+    assert.equal(choices.width, "Second choice".length, kind);
+    assert.deepEqual(choices.items, ["はい", "はい"], kind);
 }
 
 // ---- Live answers: a newer file is paired again; memory still original ----

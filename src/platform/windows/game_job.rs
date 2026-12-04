@@ -159,13 +159,22 @@ pub(super) fn spawn_in_job(
     kill_on_close: bool,
     name: &str,
 ) -> Result<(Child, Option<GameJob>)> {
+    spawn_in_job_with(command, kill_on_close, name, |command| Ok(command.spawn()?))
+}
+
+pub(super) fn spawn_in_job_with(
+    command: &mut Command,
+    kill_on_close: bool,
+    name: &str,
+    spawn: impl FnOnce(&mut Command) -> Result<Child>,
+) -> Result<(Child, Option<GameJob>)> {
     let job = GameJob::create(kill_on_close)?;
     let flags = if kill_on_close {
         CREATE_NO_WINDOW
     } else {
         CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     };
-    let mut child = command.creation_flags(flags | CREATE_SUSPENDED).spawn()?;
+    let mut child = spawn(command.creation_flags(flags | CREATE_SUSPENDED))?;
     // Both handles are live for the call.
     let assigned =
         unsafe { AssignProcessToJobObject(job.handle.as_raw_handle(), child.as_raw_handle()) } != 0;

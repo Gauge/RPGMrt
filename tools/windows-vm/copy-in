@@ -7,4 +7,4 @@ source "$(dirname "$0")/lib.sh"
 (($# >= 2)) || die "usage: copy-in SOURCE... GUEST_DIR"
 dest=${!#}
 vm_ssh "New-Item -ItemType Directory -Force '$dest' | Out-Null"
-scp -r -q "${ssh_opts[@]/-p/-P}" "${@:1:$#-1}" "$VM_USER@127.0.0.1:$dest/"
+scp -r -q "${scp_opts[@]}" "${@:1:$#-1}" "$VM_USER@127.0.0.1:$dest/"

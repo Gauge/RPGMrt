@@ -19,7 +19,10 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("rpgmrt-boot-{name}-{}", std::process::id()));
         let game = root.join("Synthetic");
         let fixture = Self { root, game };
-        fixture.write("Synthetic/Game.exe", "");
+        fixture.write(
+            "Synthetic/Game.exe",
+            include_str!("fixtures/windows_program.bin"),
+        );
         fixture.write("Synthetic/js/rmmz_core.js", "// synthetic engine");
         fixture.write(
             "Synthetic/js/plugins.js",
@@ -507,6 +510,39 @@ fn injected_diagnostics_localize_stock_dom_and_preserve_resource_paths() {
     text["$version"] = 2.into();
     fs::write(&file, text.to_string()).unwrap();
     node("--future-diagnostics");
+}
+
+#[test]
+fn boot_check_keeps_running_after_a_plugin_logs_a_console_error() {
+    let fixture = Fixture::new("recoverable-console-error");
+    fixture.executable(
+        "proton/proton",
+        concat!(
+            "#!/bin/sh\n",
+            "record() { printf '{\"v\":1,\"run\":\"%s\",\"kind\":\"%s\",\"message\":\"Caught exception\"}\\n' ",
+            "\"$RPGMRT_BOOT_RUN\" \"$1\" >> rpgmrt-game-errors.jsonl; }\n",
+            "record console_error\nsleep 1\nrecord boot\nrecord menu-complete\nexec sleep 3\n",
+        ),
+    );
+    let output = fixture.command(&[
+        "launch",
+        "--check",
+        "--seconds",
+        "0",
+        "--proton",
+        fixture.root.join("proton").to_str().unwrap(),
+        fixture.game.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success(),
+        "the check still reports the logged error"
+    );
+    assert!(
+        stdout.contains("The game reached its first playable scene."),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("did not reach"), "{stdout}");
 }
 
 #[test]

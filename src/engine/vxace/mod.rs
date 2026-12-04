@@ -253,6 +253,44 @@ fn has_game_data(root: &Path) -> bool {
     archive_path(root).is_some() || loose_path(root, "System.rvdata2").is_some()
 }
 
+/// VX Ace's RGSS3 runtime is a Windows DLL, including under Proton.
+pub(crate) fn launcher_evidence(
+    root: &Path,
+    bin_dir: &Path,
+    binary: &crate::platform::exe::Binary,
+) -> u8 {
+    if binary.format != crate::platform::exe::Format::Windows || !has_game_data(root) {
+        return 0;
+    }
+    if binary
+        .libraries
+        .iter()
+        .any(|name| name.to_ascii_lowercase().starts_with("rgss3"))
+    {
+        return 3;
+    }
+    for dir in [bin_dir, root] {
+        let Some(library) = ini_value(dir, "Library") else {
+            continue;
+        };
+        let library = library.replace('\\', "/");
+        let relative = Path::new(&library);
+        if relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+            && relative.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("rgss3")
+            })
+            && dir.join(relative).is_file()
+        {
+            return 2;
+        }
+    }
+    0
+}
+
 /// Stronger evidence for selecting a game automatically from sibling folders.
 pub(crate) fn is_launchable_game_folder(root: &Path) -> bool {
     has_game_data(root) && crate::platform::find_exe(root).is_some()
@@ -418,6 +456,9 @@ fn apply_file(
         if let Some(fitted) = &fitted {
             answer.clone_from(&fitted.text);
         }
+        if answer == *source {
+            continue;
+        }
         if doc.replace_str(path, source, &answer) {
             applied += 1;
             if let Some(fitted) = fitted {
@@ -428,12 +469,18 @@ fn apply_file(
             refused += 1;
         }
     }
-    let bytes = doc.to_bytes();
+    let bytes = if applied == 0 {
+        original
+    } else {
+        doc.to_bytes().with_context(|| format!("writing {file}"))?
+    };
     let relative = Path::new(DATA_DIR).join(file);
     let destination = copy.join(&relative);
     if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
         crate::platform::verify_write(copy, &relative)?;
-        write_atomic(&destination, &bytes)?;
+        let parent = destination.parent().context("data file without a folder")?;
+        std::fs::create_dir_all(parent)?;
+        crate::config::atomic_write(&destination, &bytes)?;
     }
     if counts.wrapped + counts.overflow > 0 {
         log(&format!(
@@ -442,24 +489,6 @@ fn apply_file(
         ));
     }
     Ok((applied, refused, 0))
-}
-
-fn write_atomic(destination: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = destination.parent().context("data file without a folder")?;
-    std::fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(
-        ".{}.rpgmrt-{}",
-        destination
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy(),
-        std::process::id()
-    ));
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, destination).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })?;
-    Ok(())
 }
 
 /// Unpack a packed game in its new copy: every archived file is written
@@ -567,6 +596,10 @@ impl DataAdapter for VxAce {
             }
             _ => false,
         }
+    }
+
+    fn save_paths_are_files(&self) -> bool {
+        true
     }
 
     fn policy_file(&self) -> &str {

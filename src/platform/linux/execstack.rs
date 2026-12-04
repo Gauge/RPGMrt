@@ -33,9 +33,12 @@ fn glibc_version() -> Option<(u32, u32)> {
     None
 }
 
-pub(super) fn for_bundle(root: &Path) -> io::Result<Compatibility> {
-    for relative in ["lib/libnode.so", "libnode.so"] {
-        match File::open(root.join(relative)) {
+pub(super) fn for_bundle(bin: &Path, root: &Path) -> io::Result<Compatibility> {
+    for path in [bin, root]
+        .into_iter()
+        .flat_map(|dir| ["lib/libnode.so", "libnode.so"].map(|name| dir.join(name)))
+    {
+        match File::open(path) {
             Ok(file) => return Ok(compatibility(requires_execstack(file)?, glibc_version())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),

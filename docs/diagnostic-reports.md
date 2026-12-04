@@ -231,8 +231,13 @@ stall that never resumed) and `explorer-error`.
   number of games affected, then by count, with the fingerprint, kind, route,
   fix route and an example issue id per game. **They contain no game text and
   no game names**: games are labelled "Sample Title A, B, …", and the mapping to
-  folders stays in the local `games.json` beside them. RPGMrt refuses to write
-  a batch file that would contain a game's title or folder name.
+  folders stays in the local `games.json` beside them. The shareable tables
+  replace private plugin names and custom data keys with fixed classifications
+  while retaining the issue fingerprints for comparisons. RPGMrt refuses to
+  write a batch file that would contain a game's title or folder name.
+- `rpgmrt diagnose --rebuild <batch>` regenerates the batch and its run
+  reports from their recorded inputs. If you move a batch, keep its run
+  folders beside the batch folder.
 
 ### 5.3 The player
 

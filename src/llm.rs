@@ -261,13 +261,34 @@ pub(crate) fn retry_delay(
 }
 
 pub(crate) fn wait_for_rate_limit(delay: Duration) -> Result<()> {
+    wait_for_retry(delay, true)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TranslationStopped;
+
+impl std::fmt::Display for TranslationStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("translation cancelled")
+    }
+}
+
+impl std::error::Error for TranslationStopped {}
+
+pub(crate) fn stopped(error: &anyhow::Error) -> bool {
+    error.is::<TranslationStopped>() || error.is::<crate::runtime::ct2::Cancelled>()
+}
+
+fn wait_for_retry(delay: Duration, rate_limit: bool) -> Result<()> {
     RATE_LIMIT_PROGRESS.with(|slot| {
         let slot = slot.borrow();
         let Some(ctl) = slot.as_ref() else {
-            std::thread::sleep(delay);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
             return Ok(());
         };
-        let _waiting = ctl.rate_limit_wait();
+        let _waiting = rate_limit.then(|| ctl.rate_limit_wait());
         let until = Instant::now() + delay;
         while !ctl.cancelled() {
             let remaining = until.saturating_duration_since(Instant::now());
@@ -276,7 +297,9 @@ pub(crate) fn wait_for_rate_limit(delay: Duration) -> Result<()> {
             }
             std::thread::sleep(remaining.min(Duration::from_millis(100)));
         }
-        anyhow::ensure!(!ctl.cancelled(), "cancelled while waiting for rate limit");
+        if ctl.cancelled() {
+            return Err(TranslationStopped.into());
+        }
         Ok(())
     })
 }
@@ -603,6 +626,7 @@ fn recover_array_prefix(mut rest: &str) -> Option<Vec<String>> {
 
 #[derive(Debug)]
 pub(crate) enum SingleFailure {
+    Stopped,
     Refused,
     Repeated,
     StructuralGarbage,
@@ -862,9 +886,13 @@ impl TranslationMeasurements {
     fn add_worker(&mut self, worker: &Self) {
         self.http_attempts += worker.http_attempts;
         self.http_retries += worker.http_retries;
-        self.prompt_tokens += worker.prompt_tokens;
-        self.cached_prompt_tokens += worker.cached_prompt_tokens;
-        self.completion_tokens += worker.completion_tokens;
+        self.prompt_tokens = self.prompt_tokens.saturating_add(worker.prompt_tokens);
+        self.cached_prompt_tokens = self
+            .cached_prompt_tokens
+            .saturating_add(worker.cached_prompt_tokens);
+        self.completion_tokens = self
+            .completion_tokens
+            .saturating_add(worker.completion_tokens);
         self.prompt_seconds += worker.prompt_seconds;
         self.completion_seconds += worker.completion_seconds;
         self.numbered_retries += worker.numbered_retries;
@@ -1074,6 +1102,21 @@ impl<'a> BatchRequest<'a> {
 // A missing row is reserved for a discarded cap hit. Callers use the
 // single-line translation and validation path for those rows.
 pub(crate) type SceneReplies = Vec<Result<Option<String>>>;
+
+pub(crate) fn failed_rows(
+    rows: usize,
+    error: anyhow::Error,
+) -> impl Iterator<Item = Result<Option<String>>> {
+    (0..rows).map(move |_| {
+        if stopped(&error) {
+            Err(TranslationStopped.into())
+        } else if error.is::<ServiceRefusal>() {
+            Err(ServiceRefusal.into())
+        } else {
+            Err(anyhow!("{error}"))
+        }
+    })
+}
 
 pub(crate) fn echoes_speaker(
     source: &str,
@@ -1890,6 +1933,9 @@ impl Llm {
             if attempt > last_attempt {
                 break;
             }
+            // Recovery calls also enter on attempt zero. A stopped request
+            // leaves its rows pending while earlier replies can still be saved.
+            wait_for_retry(Duration::ZERO, false)?;
             let can_retry = attempt < last_attempt && !single_timed_out;
             if let Some(cooldown) = &self.cooldown {
                 while let Some(delay) = cooldown.remaining() {
@@ -2034,13 +2080,18 @@ impl Llm {
                     });
                     let single_truncated = finish == "length" && format.is_single();
                     self.measure(|metrics| {
-                        metrics.prompt_tokens += usage["prompt_tokens"].as_u64().unwrap_or(0);
-                        metrics.cached_prompt_tokens += cached.unwrap_or(0);
+                        metrics.prompt_tokens = metrics
+                            .prompt_tokens
+                            .saturating_add(usage["prompt_tokens"].as_u64().unwrap_or(0));
+                        metrics.cached_prompt_tokens = metrics
+                            .cached_prompt_tokens
+                            .saturating_add(cached.unwrap_or(0));
                         metrics.prompt_seconds += prompt_ms.unwrap_or(0.0) / 1000.0;
                         metrics.completion_seconds += completion_ms.unwrap_or(0.0) / 1000.0;
                         if let Some(tokens) = usage["completion_tokens"].as_u64() {
                             metrics.replies_with_completion_tokens += 1;
-                            metrics.completion_tokens += tokens;
+                            metrics.completion_tokens =
+                                metrics.completion_tokens.saturating_add(tokens);
                             if let Some((source_tokens, rows)) = metrics.request_source {
                                 metrics.last_reply_measured = true;
                                 metrics.measured_lengths.push(crate::harness::Attempt {
@@ -2057,7 +2108,9 @@ impl Llm {
                                 });
                             }
                         }
-                        metrics.total_tokens += usage["total_tokens"].as_u64().unwrap_or(0);
+                        metrics.total_tokens = metrics
+                            .total_tokens
+                            .saturating_add(usage["total_tokens"].as_u64().unwrap_or(0));
                     });
                     if service_refused(&data) {
                         activity_recovery(
@@ -2282,11 +2335,7 @@ impl Llm {
                         continue;
                     }
                     if let Some(delay) = retry_delay.filter(|_| can_retry) {
-                        if rate_limited {
-                            wait_for_rate_limit(delay)?;
-                        } else {
-                            std::thread::sleep(delay);
-                        }
+                        wait_for_retry(delay, rate_limited)?;
                         retries += 1;
                         continue;
                     }
@@ -2329,7 +2378,7 @@ impl Llm {
                         if can_retry { "retrying" } else { "giving up" },
                     ));
                     if can_retry {
-                        std::thread::sleep(Duration::from_secs(2 * (u64::from(attempt) + 1)));
+                        wait_for_retry(Duration::from_secs(2 * (u64::from(attempt) + 1)), false)?;
                         retries += 1;
                         continue;
                     }
@@ -2824,6 +2873,7 @@ impl Llm {
                 Err(SingleFailure::StructuralGarbage) => Err(anyhow!("structural garbage")),
                 Err(SingleFailure::RequestFailed(reason)) => Err(anyhow!(reason)),
                 Err(SingleFailure::Refused) => Err(ServiceRefusal.into()),
+                Err(SingleFailure::Stopped) => Err(TranslationStopped.into()),
             }
         })
         .collect()
@@ -3320,7 +3370,10 @@ impl Llm {
                 self.measure(|metrics| metrics.tail_retries += 1);
                 let tail = batch.rows(arr.len()..strings.len(), false);
                 let mut out: Vec<_> = arr.into_iter().map(|answer| Ok(Some(answer))).collect();
-                out.extend(self.translate_scene_recovering(tail, depth + 1, split_on_cap)?);
+                match self.translate_scene_recovering(tail, depth + 1, split_on_cap) {
+                    Ok(answers) => out.extend(answers),
+                    Err(error) => out.extend(failed_rows(tail.strings.len(), error)),
+                }
                 return Ok(out);
             }
             let mut out = arr.clone();
@@ -3365,15 +3418,9 @@ impl Llm {
             let half = batch.rows(range, cap_recovery);
             match self.translate_scene_recovering(half, depth + 1, split_on_cap) {
                 Ok(answers) => out.extend(answers),
-                Err(error) if cap_recovery => {
-                    // The two requests are independent after a cap hit.
-                    out.extend(half.strings.iter().map(|_| {
-                        if error.is::<ServiceRefusal>() {
-                            Err(ServiceRefusal.into())
-                        } else {
-                            Err(anyhow!("{error}"))
-                        }
-                    }));
+                Err(error) if cap_recovery || !out.is_empty() || stopped(&error) => {
+                    // Keep complete replies from earlier halves in their slots.
+                    out.extend(failed_rows(half.strings.len(), error));
                 }
                 Err(error) => return Err(error),
             }
@@ -3433,7 +3480,7 @@ impl Llm {
         );
         if result
             .as_ref()
-            .is_err_and(|error| error.is::<BatchOutputLoop>())
+            .is_err_and(|error| error.is::<BatchOutputLoop>() || stopped(error))
         {
             return result.map(|_| None);
         }
@@ -3751,6 +3798,7 @@ impl Llm {
             result = ask(ReplyFormat::GuardedSingle { cap, retry: true });
         }
         match result {
+            Err(error) if stopped(&error) => Err(SingleFailure::Stopped),
             Err(error) if error.is::<OutputLoop>() => Err(SingleFailure::Repeated),
             Err(error) if error.is::<SingleRequestFailed>() => Err(SingleFailure::RequestFailed(
                 error.downcast_ref::<SingleRequestFailed>().unwrap().0,
@@ -4121,6 +4169,85 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    #[test]
+    fn stop_prevents_an_http_retry_after_an_in_flight_failure() {
+        let ctl = crate::pipeline::Ctl::silent();
+        let cancel = ctl.cancel_trigger();
+        let (base, calls) = capture_server_with_status(
+            vec!["failure", r#"["Open the door."]"#],
+            |_| (),
+            move |reply| {
+                if reply == "failure" {
+                    cancel();
+                    (503, json!({"error": "Unavailable"}))
+                } else {
+                    (200, json!({"choices": [{"message": {"content": reply}}]}))
+                }
+            },
+        );
+        let _progress = RateLimitProgress::install(&ctl);
+        let err = endpoint_fixture(base)
+            .translate_batch(
+                &["扉を開けて。".into()],
+                "Japanese",
+                "English",
+                None,
+                &[],
+                &[],
+                0,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err:#}");
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn large_usage_values_saturate_request_and_worker_measurements() {
+        let (base, _) = capture_server_with(
+            vec![r#"["Open the door."]"#],
+            |_| (),
+            |reply| {
+                json!({
+                    "choices": [{"message": {"content": reply}, "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": u64::MAX,
+                        "prompt_tokens_details": {"cached_tokens": u64::MAX},
+                        "completion_tokens": u64::MAX,
+                        "total_tokens": u64::MAX
+                    }
+                })
+            },
+        );
+        let llm = endpoint_fixture(base);
+        llm.start_measurement();
+        for _ in 0..2 {
+            let worker = llm.batch_worker(None);
+            for _ in 0..2 {
+                let reply = worker
+                    .translate_batch(
+                        &["扉を開けて。".into()],
+                        "Japanese",
+                        "English",
+                        None,
+                        &[],
+                        &[],
+                        0,
+                    )
+                    .unwrap();
+                assert_eq!(reply, ["Open the door."]);
+            }
+            assert_eq!(
+                worker.measurements.borrow().as_ref().unwrap().total_tokens,
+                u64::MAX
+            );
+            llm.absorb_worker(&worker);
+        }
+        let sum = llm.take_measurement().unwrap();
+        assert_eq!(sum.prompt_tokens, u64::MAX);
+        assert_eq!(sum.cached_prompt_tokens, u64::MAX);
+        assert_eq!(sum.completion_tokens, u64::MAX);
     }
 
     #[test]

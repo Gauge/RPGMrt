@@ -371,9 +371,15 @@ pub(crate) fn rebuild_cli(run: &str, cfg: &Settings) -> Result<()> {
 }
 
 pub(crate) fn rebuild_run(run: &str, cfg: &Settings) -> Result<Finished> {
-    let dir = find_run(run)?;
-    let (meta, _) = load_meta(&dir)?;
+    let dir = find_run(run)?.canonicalize()?;
+    let (mut meta, _) = load_meta(&dir)?;
     let game = Game::detect(&meta.game.to_string_lossy())?;
+    ensure!(
+        !dir.starts_with(&game.path),
+        "Cannot rebuild diagnostics inside the original game."
+    );
+    // An archived run may have moved; its saved report path is historical.
+    meta.report = dir.with_added_extension("json");
     write(&meta, &load_saved(&dir)?, &game, None, cfg)
 }
 
@@ -443,5 +449,58 @@ pub(crate) fn repro_cli(id: &str, cfg: &Settings, minutes: Option<u64>) -> Resul
             )?;
             bail!("The issue did not reproduce.")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebuilding_a_moved_run_keeps_the_report_beside_its_inputs() {
+        let temp = crate::platform::tests::TestDir::new();
+        let original = temp.0.join("original");
+        fs::create_dir_all(original.join("js")).unwrap();
+        fs::create_dir(original.join("data")).unwrap();
+        fs::write(original.join("js/rmmz_core.js"), "// core").unwrap();
+        let previous_report = original.join("data/System.json");
+        let system = br#"{"gameTitle":"Fixture"}"#;
+        fs::write(&previous_report, system).unwrap();
+        let run = temp.0.join("archived.run");
+        fs::create_dir(&run).unwrap();
+        fs::write(
+            run.join("run.json"),
+            json!({"run": "r", "game": {"path": original, "title": "Fixture", "engine": "MZ"},
+                "mode": "real", "seed": 1, "minutes": 1, "source": null, "target": "English",
+                "translated": false, "visible": false, "repro_of": null, "focus_map": null,
+                "report": previous_report, "started": "now"})
+            .to_string(),
+        )
+        .unwrap();
+        save_inputs(
+            &run,
+            &run.join("unused"),
+            &GameRun {
+                events: Vec::new(),
+                status: "interrupted".into(),
+                detail: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+
+        let result = rebuild_run(run.to_str().unwrap(), &Settings::default()).unwrap();
+        assert_eq!(fs::read(previous_report).unwrap(), system);
+        assert_eq!(
+            result.path,
+            run.canonicalize().unwrap().with_added_extension("json")
+        );
+        assert!(result.path.is_file());
+
+        let inside = original.join("archive");
+        fs::rename(&run, &inside).unwrap();
+        let error = rebuild_run(inside.to_str().unwrap(), &Settings::default()).unwrap_err();
+        assert!(error.to_string().contains("original game"), "{error:#}");
+        assert!(!original.join("archive.json").exists());
     }
 }

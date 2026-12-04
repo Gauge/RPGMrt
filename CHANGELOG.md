@@ -7,6 +7,48 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
+## 2.0.1 — 2026-12-03
+
+### Changed
+- **Hy-MT3 1.8B is the recommended small model for 13 language pairs:** Japanese
+  or English to Simplified Chinese, Korean, Spanish, Russian, French and
+  German, and English to Portuguese. It replaces Index-Translate 2B there on
+  graphics cards with 3 to 6 GB and on integrated graphics. A model you already selected stays in use.
+
+### Fixed
+**Games and saves**
+- Games whose program has been renamed or sits in a subfolder now start, on Windows and Linux. RPGMrt recognises the program by what it is, not by its name.
+- The boot check no longer stops at an error the game handles itself.
+- VX Ace games with saves can be rebuilt again. Existing saves are kept, or backed up before the original's saves replace them.
+- Unchanged VX Ace records stay exactly as they were in the game's data.
+- Switching translation modes keeps your edited data files, and stops if they can't be read. A failed switch keeps the mode you had.
+- A working copy is no longer rebuilt while its game is running.
+- Translations shown on screen no longer reach the game's own code through its messages, choices and speaker names.
+- Play no longer uses a Proton prefix linked from outside the working copy.
+
+**Translation**
+- Stopping a translation keeps the answers already received, and the unfinished lines stay pending.
+- Answers that slipped onto the wrong line are refused when placeholders are repaired.
+- A translator that crashes restarts with the next job, and one that is still loading can be stopped.
+- Old failures no longer come back after a line is translated.
+- Cached translations survive when older cache files are merged.
+
+**Window**
+- The window no longer freezes while a game closes, while its error log is read, while the translation mode changes, or when a game with an older working copy opens.
+- Auto fix keeps each game's own translation mode when you select another game.
+- Editing a line after accepting a suggestion changes the translation the game uses. Undo takes back unsaved typing without undoing the last saved change.
+- A failed connection test keeps the API key you typed.
+- **Retry** downloads the model that failed.
+- A game stays under Translated while it is being translated.
+- **Clear translations** also removes the old report on untranslated lines.
+- Settings no longer changes the target language of a game that is busy or running.
+
+**Privacy and diagnostics**
+- API keys repeated in a server's reply are hidden.
+- Diagnostic batches you share no longer name game-specific plugins.
+- Stopping an old screen monitor no longer stops a new one.
+- On Windows, the translation server and its helper programs always close with RPGMrt.
+
 ## 2.0.0 — 2026-12-03
 
 ### Added

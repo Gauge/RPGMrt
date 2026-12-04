@@ -53,6 +53,15 @@ impl App {
         }
     }
 
+    /// The default is also the selected game's target until that game has its
+    /// own pair, so it waits for that game as the game page's pair does.
+    fn default_target_reason(&self) -> Option<&'static str> {
+        let entry = self.selected_entry()?;
+        (!self.pairs.contains_key(&entry.path))
+            .then(|| self.pair_reason())
+            .flatten()
+    }
+
     pub(super) fn save_target(&mut self, before: &str, target: String) {
         if before != target && self.set_setting("target_language", target.clone().into()) {
             if let Some(entry) = self.selected_entry() {
@@ -182,7 +191,9 @@ impl App {
                 let mut target = old.clone();
                 ui.horizontal(|ui| {
                     caption(ui, "Translate games into", "Default target for new games");
-                    language_combo(ui, "default_target", &mut target, false);
+                    available_ui(ui, self.default_target_reason(), |ui| {
+                        language_combo(ui, "default_target", &mut target, false);
+                    });
                 });
                 self.save_target(&old, target);
                 ui.separator();
@@ -698,7 +709,7 @@ const AUTO_FIX_NOTE: &str = "New games start with Auto fix on";
 const GAME_COPY_NOTE: &str = "New games start in a full game copy";
 const GAME_COPY_HELP: &str = "Each game remembers its own choice. Change one game from its ⋯ menu.";
 const MONITORING_HELP: &str = "Watches the text the game draws, to measure coverage and to let Auto fix find untranslated text.";
-const AUTO_FIX_HELP: &str = "New games start with Auto fix on. Each game remembers its own choice. Needs Active Translation Monitoring.";
+const AUTO_FIX_HELP: &str = "New games start with Auto fix on. Each game remembers its own choice.";
 
 fn section(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
     ui.label(egui::RichText::new(title).size(12.0).color(ACCENT).strong());

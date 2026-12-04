@@ -76,7 +76,10 @@ const CSV_LINE: &str = "こんにちは、元気ですか。";
 fn game(root: &Path) {
     write(&root.join("js/rmmz_core.js"), "// core\n");
     write(&root.join("js/rmmz_objects.js"), "// objects\n");
-    write(&root.join("Game.exe"), "MZ binary");
+    write(
+        &root.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(
         &root.join("js/plugins/Menu.js"),
         "/*:\n * @param Command\n * @type string\n * @param Help\n * @type multiline_string\n */\nthis.addCommand(parameters.Command, 'menu');\nthis.drawText(parameters.Help);\n",
@@ -160,6 +163,50 @@ fn rpgmrt(home: &Path, args: &[&str]) -> String {
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{args:?} failed:\n{text}");
     text
+}
+
+fn extern_message_peer(peer: Option<&str>) -> (String, Value) {
+    let scratch = Scratch::new("peer-csv");
+    let game_dir = scratch.0.join("Game");
+    let home_dir = scratch.0.join("home");
+    game(&game_dir);
+    home(&home_dir, "load_time", "Restores health");
+    let plugins = game_dir.join("js/plugins.js");
+    let source = fs::read_to_string(&plugins).unwrap();
+    write(
+        &plugins,
+        &source.replace(
+            r#"unique/scene.csv\"]"#,
+            r#"unique/scene.csv\",\"peer.csv\"]"#,
+        ),
+    );
+    if let Some(contents) = peer {
+        write(&game_dir.join("data/peer.csv"), contents);
+    }
+    let out = rpgmrt(&home_dir, &["inject", game_dir.to_str().unwrap()]);
+    let table = game_dir.join(&translation_files(&game_dir)[0]);
+    let data = serde_json::from_slice(&fs::read(table).unwrap()).unwrap();
+    (out, data)
+}
+
+#[test]
+fn refuses_extern_message_edits_if_a_peer_is_malformed() {
+    let (out, data) = extern_message_peer(Some("id,\"unterminated"));
+    assert!(
+        out.contains("could not check peer message IDs in peer.csv"),
+        "{out}"
+    );
+    assert!(data["files"]["data/unique/scene.csv"].is_null(), "{data}");
+}
+
+#[test]
+fn keeps_extern_message_edits_if_a_peer_is_missing() {
+    let (out, data) = extern_message_peer(None);
+    assert!(out.contains("peer.csv"), "{out}");
+    assert_eq!(
+        data["files"]["data/unique/scene.csv"][0]["op"], "cell",
+        "{data}"
+    );
 }
 
 fn snapshot(root: &Path) -> BTreeMap<String, String> {

@@ -56,6 +56,51 @@ pub(crate) fn web_roots(game: &Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// Evidence linking an executable to the NW.js runtime shipped with the app.
+pub(crate) fn launcher_evidence(
+    root: &Path,
+    bin_dir: &Path,
+    binary: &crate::platform::exe::Binary,
+) -> u8 {
+    use crate::platform::exe::Format;
+    let folders = [bin_dir, root];
+    let app = folders.into_iter().any(|dir| {
+        web_roots(dir)
+            .iter()
+            .any(|web| web.join("package.json").is_file())
+            || dir.join("package.nw").is_file()
+    });
+    let engine = folders.into_iter().any(layout::has_launch_data);
+    let bundled = |names: &[&str]| {
+        folders
+            .into_iter()
+            .any(|dir| names.iter().any(|name| dir.join(name).is_file()))
+    };
+    let links = |names: &[&str]| {
+        binary
+            .libraries
+            .iter()
+            .any(|library| names.iter().any(|name| library.eq_ignore_ascii_case(name)))
+    };
+    match binary.format {
+        Format::Linux if app && bundled(&["lib/libnw.so", "libnw.so"]) && links(&["libnw.so"]) => 3,
+        Format::Windows
+            if engine && bundled(&["nw.dll", "nw_elf.dll"]) && links(&["nw.dll", "nw_elf.dll"]) =>
+        {
+            3
+        }
+        Format::Windows
+            if bundled(&["package.nw"])
+                && bundled(&["nw.dll", "nw_elf.dll"])
+                && links(&["nw.dll", "nw_elf.dll"]) =>
+        {
+            3
+        }
+        Format::Windows if engine && app && bundled(&["nw.dll", "nw_elf.dll"]) => 1,
+        _ => 0,
+    }
+}
+
 // NW.js keeps MV/MZ saves beside the loaded index.html, so in each web root.
 const SAVE_ROOTS: &[&str] = layout::WEB_ROOTS;
 

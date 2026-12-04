@@ -174,8 +174,8 @@ pub struct Ctl {
     promote: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// A model switch asked for while the job runs (see [`Ctl::request_switch`]).
     switch: std::sync::Arc<std::sync::Mutex<Switch>>,
-    /// The lines a run resumed after a model switch may ask; `None` is all.
-    resume: std::sync::Arc<std::sync::Mutex<Option<HashSet<String>>>>,
+    /// The answers a run resumed after a model switch may ask for.
+    resume: std::sync::Arc<std::sync::Mutex<Option<plan::Resume>>>,
     /// A play session's scan, reused by each Auto fix batch.
     pub(crate) scan: Option<std::sync::Arc<scan_memo::ScanMemo>>,
     /// Where on-screen lines were drawn, by source line: sent with them to
@@ -289,6 +289,29 @@ impl Ctl {
         *self.switch_state() = state;
     }
 
+    pub(crate) fn pause_switch(&self, message: String) {
+        let mut state = self.switch_state();
+        // A new selection can arrive before the failed startup is reported.
+        if !matches!(*state, Switch::Requested(..)) {
+            *state = Switch::Paused(message);
+        }
+    }
+
+    pub(crate) fn start_switch(&self, current_name: String) -> Option<(Box<Settings>, String)> {
+        let mut state = self.switch_state();
+        let old = std::mem::take(&mut *state);
+        match old {
+            Switch::Requested(chosen, name) => {
+                *state = Switch::Switching(name.clone());
+                Some((chosen, name))
+            }
+            _ => {
+                *state = Switch::Switching(current_name);
+                None
+            }
+        }
+    }
+
     /// Whether a requested model differs from the one `cfg` translates with.
     /// A request for the model already in use is dropped.
     pub(crate) fn switch_wanted(&self, cfg: &Settings) -> bool {
@@ -314,14 +337,18 @@ impl Ctl {
         }
     }
 
-    pub(crate) fn set_resume(&self, lines: Option<HashSet<String>>) {
+    pub(crate) fn clear_resume(&self) {
+        self.set_resume(None);
+    }
+
+    fn set_resume(&self, lines: Option<plan::Resume>) {
         *self
             .resume
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = lines;
     }
 
-    fn resume(&self) -> Option<HashSet<String>> {
+    fn resume(&self) -> Option<plan::Resume> {
         self.resume
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1077,12 +1104,21 @@ fn translate_game_inner(
     };
     let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     let mut characters = characters::Index::new(g, (&src, &tgt), &scenes, &ex.name_box_names)?;
+    let resume = ctl.resume();
     let plan::CachePlan {
         stale,
         stale_sources,
         location_flags,
         flags,
-    } = plan::CachePlan::read(&cache, &ex, &unique, &scenes, &characters, &display_only);
+    } = plan::CachePlan::read(
+        &cache,
+        &ex,
+        &unique,
+        &scenes,
+        &characters,
+        &display_only,
+        resume.as_ref(),
+    );
     let usable_flags: Vec<bool> = flags.iter().map(|f| f.0).collect();
     let reviewed_flags: Vec<bool> = flags.iter().map(|f| f.1).collect();
     let cached_before = usable_flags.iter().filter(|u| **u).count();
@@ -1117,7 +1153,7 @@ fn translate_game_inner(
         reviewed_flags: &reviewed_flags,
         stale_sources: &stale_sources,
         priority: &priority,
-        resume: ctl.resume().as_ref(),
+        resume: resume.as_ref(),
     }
     .run(plan::askable_title(g), &cache);
     let no_answer = unique.len() - cached_before;
@@ -1721,20 +1757,21 @@ fn translate_game_inner(
             tokenizer_seconds: metrics.tokenizer_seconds,
         }
     };
-    if switching && done < order.len() {
-        stats.remaining = Some(
-            order[done..]
-                .iter()
-                .flat_map(|&index| batches[index].texts.iter().cloned())
-                .collect(),
-        );
-    }
     if stopped || switching {
         // Stop must never lose an answer: flush before returning, whatever the
         // periodic schedule had planned.
         translated += publish::checkpoint(g, &mut cache, &mut scene_edits, log)?;
         editor_outcomes.publish(&g.path, &src, &tgt)?;
         finish_queue(&cache, &kept_names)?;
+        if switching && done < order.len() {
+            let remaining = order[done..].iter().map(|&index| &batches[index]);
+            ctl.set_resume(Some(plan::Resume::for_batches(remaining.clone())));
+            stats.remaining = Some(
+                remaining
+                    .flat_map(|batch| batch.texts.iter().cloned())
+                    .collect(),
+            );
+        }
         llm.save_profile();
         telemetry::log_cache_event(
             "flush",

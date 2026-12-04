@@ -12,5 +12,96 @@
     "mid_gpu": "plamo-3-translate-2b",
     "large_gpu": "index-translate-9b",
     "large_gpu_above_gib": 8
+  },
+  "japanese:chinese-simplified": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "japanese:korean": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "japanese:spanish": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "japanese:russian": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "japanese:french": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "japanese:german": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:chinese-simplified": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:korean": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:spanish": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:portuguese": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:russian": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:french": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
+  },
+  "english:german": {
+    "cpu": "index-translate-2b",
+    "small_gpu": "hunyuan-hy-mt3-1-8b",
+    "mid_gpu": "hunyuan-hy-mt3-1-8b",
+    "large_gpu": "index-translate-9b",
+    "large_gpu_above_gib": 6
   }
 }

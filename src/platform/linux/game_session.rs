@@ -40,11 +40,13 @@ impl GameSession {
         nested: bool,
     ) -> Result<Self> {
         let copy = copy.canonicalize()?;
-        let lease = open_lease(&copy)?;
-        lease.try_lock().context(
-            "could not reserve this working copy for Play; close any game already running from it",
-        )?;
+        let lease = super::super::reserve_play(&copy)?;
 
+        if under_proton {
+            // Proton follows the pfx path below STEAM_COMPAT_DATA_PATH.
+            // A link there could make Play write into someone else's saves.
+            super::super::verify_write(&copy, Path::new(".proton/pfx"))?;
+        }
         let active = active_run_tokens()?;
         let stale = stale_runs(&crate::game_store::copy_path(
             copy.as_ref(),
@@ -78,16 +80,6 @@ impl GameSession {
     }
 }
 
-fn open_lease(copy: &Path) -> Result<File> {
-    let relative = Path::new(crate::game_store::PLAY_LOCK);
-    super::super::verify_write(copy, relative)?;
-    Ok(File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(copy.join(relative))?)
-}
-
 fn reap_siblings(copy: &Path, active: &HashSet<String>) -> Result<()> {
     if active.is_empty() {
         return Ok(());
@@ -110,7 +102,7 @@ fn reap_siblings(copy: &Path, active: &HashSet<String>) -> Result<()> {
             continue;
         };
         crate::workdir::guard_copy(&sibling, &source.original)?;
-        let lease = open_lease(&sibling)?;
+        let lease = super::super::open_play_lease(&sibling)?;
         match lease.try_lock() {
             Ok(()) => terminate(None, &stale, None)
                 .with_context(|| format!("cleaning earlier launches from {}", sibling.display()))?,
@@ -147,9 +139,9 @@ fn stale_runs(path: &Path) -> Result<HashSet<String>> {
     };
     let mut starts = HashSet::new();
     let mut stale = HashSet::new();
-    for line in BufReader::new(log).lines() {
+    for line in BufReader::new(log).split(b'\n') {
         let line = line?;
-        let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
             // An interrupted write can leave a partial line. Only act on
             // complete, versioned launch records.
             continue;

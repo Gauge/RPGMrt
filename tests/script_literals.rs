@@ -39,7 +39,10 @@ fn synthetic_game(root: &Path) {
     );
     write(&root.join("js/rmmz_core.js"), "// core\n");
     write(&root.join("js/rmmz_objects.js"), "// objects\n");
-    write(&root.join("Game.exe"), "MZ binary");
+    write(
+        &root.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     // One Script command holding a push('addText', …) — a stock display sink —
     // continued by a line that stores a state token in a variable, then a Show
     // Text line carrying that same token.
@@ -233,7 +236,10 @@ fn popup_setup(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf
     );
     write(&game.join("js/rmmz_core.js"), "// core\n");
     write(&game.join("js/rmmz_objects.js"), "// objects\n");
-    write(&game.join("Game.exe"), "MZ binary");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     let events = serde_json::json!([
         {
             "id": 1, "name": "popup", "trigger": 1, "list": [

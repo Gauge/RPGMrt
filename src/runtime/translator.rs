@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -172,18 +173,38 @@ impl ManagedSession {
         cpu_only: bool,
         progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Arc<ManagedModel>> {
+        self.ensure_cancellable(
+            home,
+            id,
+            hardware,
+            cpu_only,
+            &AtomicBool::new(false),
+            progress,
+        )
+    }
+
+    pub(crate) fn ensure_cancellable(
+        &self,
+        home: &Path,
+        id: &str,
+        hardware: &Hardware,
+        cpu_only: bool,
+        cancel: &AtomicBool,
+        progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+    ) -> Result<Arc<ManagedModel>> {
         let entry = catalogue_model(id)?;
         let (_, device, _) = entry.placement(hardware, cpu_only);
         self.ensure_model(
             entry,
             device,
+            cancel,
             |model| model.health(Duration::ZERO),
             || {
                 #[cfg(all(test, target_os = "linux"))]
                 if let Some(executable) = &self.fixture {
-                    return ManagedModel::start_fixture(home, entry, executable);
+                    return ManagedModel::start_fixture(home, entry, executable, cancel);
                 }
-                ManagedModel::start(home, entry, hardware, cpu_only, progress)
+                ManagedModel::start_cancellable(home, entry, hardware, cpu_only, cancel, progress)
             },
         )
     }
@@ -200,6 +221,7 @@ impl ManagedSession {
         &self,
         entry: &'static CatalogueEntry,
         device: super::Device,
+        cancel: &AtomicBool,
         health: impl Fn(&ManagedModel) -> Result<()>,
         start: impl FnOnce() -> Result<ManagedModel>,
     ) -> Result<Arc<ManagedModel>> {
@@ -233,15 +255,20 @@ impl ManagedSession {
             if reusable {
                 return Ok(observed.expect("a reusable model was observed").2);
             }
+            if cancel.load(Relaxed) {
+                return Err(crate::llm::TranslationStopped.into());
+            }
             state.starting = true;
             break (generation, state.model.take());
         };
-        let result = (|| {
-            if let Some((_, _, old)) = previous {
-                old.backend().stop()?;
+        if let Some((_, _, old)) = previous {
+            if let Err(error) = old.backend().stop() {
+                // The supervisor may be reporting an earlier crash. A new
+                // server still needs the runtime lock and orphan check.
+                eprintln!("Previous managed translator: {error:#}");
             }
-            start().map(Arc::new)
-        })();
+        }
+        let result = start().map(Arc::new);
         let mut state = self.state.lock().expect("managed session state");
         state.starting = false;
         let model = result?;
@@ -339,6 +366,7 @@ mod tests {
                 session.ensure_model(
                     entry,
                     hardware.select(true),
+                    &AtomicBool::new(false),
                     |_| {
                         started.send(()).unwrap();
                         finish.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -440,8 +468,8 @@ mod tests {
             for (pair, expected) in [
                 ("ja:en", japanese),
                 ("en:ja", default),
-                ("ja:fr", default),
-                ("en:de", default),
+                ("ja:pt", default),
+                ("ko:en", default),
             ] {
                 let pair = LanguagePair::parse(pair).unwrap();
                 let model = recommendation_for_pair(&pair, &hardware, cpu_only)
@@ -461,6 +489,29 @@ mod tests {
             let (recommended, fast) = recommendation(&hardware, cpu_only).unwrap();
             assert_eq!(recommended.unwrap().id, default, "{name}");
             assert_eq!(fast.unwrap().id, FAST, "{name}");
+        }
+    }
+
+    #[test]
+    fn small_gpus_get_hy_mt3_where_it_beat_index_2b() {
+        const HY_MT3: &str = "hunyuan-hy-mt3-1-8b";
+        for (name, hardware, cpu_only, _, default) in hardware_cases() {
+            let expected = match name {
+                "4 GiB" | "6 GiB" | "integrated" => HY_MT3,
+                _ => default,
+            };
+            for (source, targets) in [
+                ("ja", &["zh-hans", "ko", "es", "ru", "fr", "de"][..]),
+                ("en", &["zh-hans", "ko", "es", "pt", "ru", "fr", "de"][..]),
+            ] {
+                for target in targets {
+                    let pair = LanguagePair::parse(&format!("{source}:{target}")).unwrap();
+                    let model = recommendation_for_pair(&pair, &hardware, cpu_only)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(model.id, expected, "{name}, {pair}");
+                }
+            }
         }
     }
 
@@ -739,6 +790,7 @@ mod flow_tests {
                     launcher.clone(),
                     path.to_owned(),
                     config,
+                    &AtomicBool::new(false),
                 )?
                 .stop()
             },
@@ -856,6 +908,11 @@ mod flow_tests {
     }
 
     #[test]
+    fn a_choice_during_failed_startup_is_not_lost_when_translate_pauses() {
+        run_switch_child("replace-failed");
+    }
+
+    #[test]
     fn cancelling_a_model_switch_during_drain_keeps_the_old_batch_and_stops() {
         run_switch_child("cancel");
     }
@@ -913,8 +970,10 @@ mod flow_tests {
         let session = ManagedSession::with_fake_server(launcher);
         let hardware = Hardware::preview("cpu");
         let ctl = crate::pipeline::Ctl::silent();
-        let fail = scenario == "fail";
+        let replace_failed = scenario == "replace-failed";
+        let fail = scenario == "fail" || replace_failed;
         let cancel = scenario == "cancel";
+        let finished = std::sync::atomic::AtomicBool::new(false);
         let lines = std::sync::Mutex::new(Vec::<String>::new());
         let stats = std::thread::scope(|scope| {
             // The user: waits for a batch to be in flight on A, then picks B.
@@ -933,7 +992,15 @@ mod flow_tests {
                 ctl.request_switch(chosen.clone(), "Index-Translate 9B".into());
                 assert_eq!(ctl.snapshot().stage, "Switching to Index-Translate 9B…");
                 fs::write(home.join("fixture-switch-requested"), "").unwrap();
-                if fail {
+                if replace_failed {
+                    while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                        if matches!(ctl.switch(), crate::pipeline::Switch::Paused(_)) {
+                            ctl.cancel_trigger()();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                } else if fail {
                     // Paused: a clear message, and no server left running.
                     let started = std::time::Instant::now();
                     while !ctl.snapshot().stage.starts_with("Paused:") {
@@ -966,10 +1033,15 @@ mod flow_tests {
                     if cancel && line.contains("model switch requested") {
                         ctl.cancel_trigger()();
                     }
+                    if replace_failed && line.starts_with("Paused: ") {
+                        fs::remove_file(home.join("fixture-fail-start")).unwrap();
+                        ctl.request_switch(chosen.clone(), "Index-Translate 9B".into());
+                    }
                 },
                 &ctl,
                 Some((&session, &hardware)),
             );
+            finished.store(true, std::sync::atomic::Ordering::Relaxed);
             user.join().unwrap();
             stats.unwrap()
         });

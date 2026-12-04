@@ -6,14 +6,14 @@
 //! are labelled "Sample Title A", "B", … and the mapping to folders stays in
 //! the local `games.json` beside them.
 
-use super::issues::{Issue, KINDS};
+use super::issues::{self, Issue, KINDS};
 use super::{runlog, Driver, Mode};
 use crate::config::Settings;
 use crate::detect::Game;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn label(index: usize) -> String {
@@ -127,12 +127,19 @@ pub(crate) fn summary(
             let row = mechanisms
                 .entry(issue.fingerprint.clone())
                 .or_insert_with(|| {
+                    let mechanism = issues::batch_mechanism(&issue.mechanism);
+                    let fix = issues::fix_route(
+                        &issue.kind,
+                        mechanism["route"].as_str().unwrap_or(""),
+                        mechanism["stage"].as_str().unwrap_or(""),
+                        mechanism["site"]["window"].as_str().unwrap_or(""),
+                    );
                     json!({
                         "fingerprint": issue.fingerprint, "kind": issue.kind,
-                        "route": issue.mechanism["route"], "stage": issue.mechanism["stage"],
-                        "mechanism": issue.mechanism, "fix_route": issue.fix_route.component,
-                        "regression_test": issue.fix_route.test,
-                        "severity": issue.severity,
+                        "route": mechanism["route"], "stage": mechanism["stage"],
+                        "mechanism": mechanism, "fix_route": fix.component,
+                        "regression_test": fix.test,
+                        "severity": issues::severity(&issue.kind, &mechanism),
                         "games": {}, "releases": {}, "issues": 0, "sightings": 0,
                         "in_context": 0,
                     })
@@ -404,6 +411,43 @@ fn games(folder: &Path) -> Result<(Vec<Game>, usize)> {
     Ok((found, skipped))
 }
 
+/// Resolve the existing part before creating anything. A configured data
+/// directory may be relative or have an ancestor that is a symlink.
+fn batch_destination(path: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    for ancestor in absolute.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(parent) => {
+                let rest = absolute.strip_prefix(ancestor)?;
+                ensure!(
+                    rest.components()
+                        .all(|component| matches!(component, Component::Normal(_))),
+                    "Invalid path for diagnostics output."
+                );
+                return Ok(parent.join(rest));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("No accessible parent for diagnostics output.")
+}
+
+fn outside_originals(destination: &Path, originals: &[PathBuf]) -> Result<()> {
+    for original in originals {
+        match original.canonicalize() {
+            Ok(original) => ensure!(
+                !destination.starts_with(original),
+                "Cannot write batch diagnostics inside an original game."
+            ),
+            // A removed original cannot contain an existing destination.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn cli(
     folder: &Path,
     cfg: &Settings,
@@ -429,7 +473,11 @@ pub(crate) fn cli(
         chrono::Utc::now().format("%Y-%m-%d"),
         &id[..8]
     ));
-    std::fs::create_dir_all(&dir)?;
+    let dir = batch_destination(&dir)?;
+    let originals: Vec<_> = games.iter().map(|game| game.path.clone()).collect();
+    outside_originals(&dir, &originals)?;
+    std::fs::create_dir_all(dir.parent().context("batch needs a parent folder")?)?;
+    std::fs::create_dir(&dir)?;
     println!(
         "Batch: {} game(s), {} mode, {} driver, {} minute(s) each, {} job(s); results in {}",
         games.len(),
@@ -508,6 +556,25 @@ pub(crate) fn cli(
 
 type Entry = (String, PathBuf, Option<String>, String);
 
+/// A batch references only run IDs in its own diagnostics directory,
+/// including when the batch and its runs were moved together.
+fn batch_run_dir(batch: &Path, run: &str) -> Result<PathBuf> {
+    let path = Path::new(run);
+    ensure!(
+        matches!(path.components().next(), Some(Component::Normal(name)) if name == path.as_os_str()),
+        "Expected a run ID beside the diagnostic batch."
+    );
+    let expected = batch
+        .parent()
+        .context("batch needs a parent folder")?
+        .join(path);
+    ensure!(
+        expected.canonicalize()? == expected,
+        "A batch run must be a real folder beside the diagnostic batch."
+    );
+    Ok(expected)
+}
+
 /// Write batch.json, batch.md and the local games.json from finished runs.
 fn write_tables(
     dir: &Path,
@@ -528,7 +595,7 @@ fn write_tables(
         );
         let (info, issues) = match &run {
             Some(run) => {
-                let dir = runlog::find_run(run)?;
+                let dir = batch_run_dir(dir, run)?;
                 let (meta, info) = runlog::load_meta(&dir)?;
                 names.insert(meta.title.clone());
                 (info, runlog::load_issues(&dir)?)
@@ -577,14 +644,20 @@ fn write_tables(
 /// Reclassify every run of a batch from what it recorded, then rewrite
 /// the tables.
 pub(crate) fn rebuild(dir: &Path, cfg: &Settings) -> Result<()> {
-    let local = read_games(dir)?;
+    let dir = dir.canonicalize()?;
+    let local = read_games(&dir)?;
     let previous: Value = serde_json::from_slice(&std::fs::read(dir.join("batch.json"))?)?;
     runlog::check_v(&previous, "diagnostics batch.json")?;
     let mut entries = Vec::new();
+    let mut runs = Vec::new();
+    let mut originals = Vec::new();
     for (label, entry) in local {
         let run = entry["run"].as_str().map(str::to_owned);
         if let Some(run) = &run {
-            runlog::rebuild_run(run, cfg)?;
+            let run_dir = batch_run_dir(&dir, run)?;
+            let (meta, _) = runlog::load_meta(&run_dir)?;
+            originals.push(meta.game);
+            runs.push(run_dir);
         }
         let status = previous["games"]
             .as_array()
@@ -595,8 +668,20 @@ pub(crate) fn rebuild(dir: &Path, cfg: &Settings) -> Result<()> {
             .or(entry["status"].as_str())
             .unwrap_or("harness-error")
             .to_owned();
-        let path = PathBuf::from(entry["path"].as_str().unwrap_or_default());
+        let path = PathBuf::from(entry["path"].as_str().context("batch game has no path")?);
+        originals.push(path.clone());
         entries.push((label, path, run, status));
+    }
+    // Check every destination before rewriting any run or batch.
+    outside_originals(&dir, &originals)?;
+    for run in &runs {
+        outside_originals(run, &originals)?;
+    }
+    for run in &runs {
+        runlog::rebuild_run(
+            run.to_str().context("non-Unicode diagnostic run path")?,
+            cfg,
+        )?;
     }
     // Labels sort as A, B, …, Z, AA: by length, then by letters.
     entries.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
@@ -608,7 +693,7 @@ pub(crate) fn rebuild(dir: &Path, cfg: &Settings) -> Result<()> {
     // Batches from before play mode were sweeps.
     let driver = Driver::parse(previous["driver"].as_str().unwrap_or("sweep"))?;
     write_tables(
-        dir,
+        &dir,
         entries,
         mode,
         driver,
@@ -770,6 +855,137 @@ mod tests {
         assert_eq!(grouped["mechanisms"][0]["runs_affected"], 2);
         assert_eq!(grouped["games"][1]["variant_of"], "Sample Title A");
         assert_eq!(grouped["releases"], 1);
+    }
+
+    #[test]
+    fn batch_exports_filter_local_mechanisms_without_rekeying_them() {
+        let secret = "LocalOnlyCanary";
+        let mut issue = issue(
+            "2026-11-25-aaaaaaaaaaaa-0001",
+            "untranslated",
+            "f-common",
+            secret,
+        );
+        issue.mechanism["location"] = json!(format!("Map#.json /events/#/{secret}"));
+        issue.mechanism["plugin"] = json!({"plugin": format!("YEP_{secret}"),
+            "overrides": ["Window_Base.drawText", "Window_Base.LocalOnlyCanary"]});
+        issue.mechanism["reason"] = json!(secret);
+        issue.mechanism["extension"] = json!("canry");
+        let mismatch =
+            issues::load_time_mismatch("data/Actors.json", "/3/name", "set", true, "test-run", 0);
+        let mismatch_fingerprint = mismatch.fingerprint.clone();
+        let batch = summary(
+            &[GameResult {
+                label: label(0),
+                run: None,
+                status: "completed".into(),
+                info: Value::Null,
+                issues: vec![issue, mismatch],
+                release: None,
+            }],
+            Mode::Marker,
+            Driver::Play,
+            10,
+            1,
+            0,
+        );
+        let mechanisms = batch["mechanisms"].as_array().unwrap();
+        let entry = mechanisms
+            .iter()
+            .find(|row| row["fingerprint"] == "f-common")
+            .unwrap();
+        assert_eq!(entry["fingerprint"], "f-common");
+        assert_eq!(entry["mechanism"]["location"], "Map#.json /events/#/*");
+        assert_eq!(entry["mechanism"]["plugin"]["plugin"], "YEP_");
+        assert_eq!(
+            entry["mechanism"]["plugin"]["overrides"],
+            json!(["Window_Base.drawText"])
+        );
+        let mismatch = mechanisms
+            .iter()
+            .find(|row| row["fingerprint"] == mismatch_fingerprint)
+            .unwrap();
+        assert_eq!(mismatch["route"], "translation-file");
+        assert_eq!(mismatch["stage"], "live-answer");
+        assert_eq!(mismatch["mechanism"]["site"]["op"], "set");
+        for output in [batch.to_string(), markdown(&batch, 15)] {
+            assert!(!output.contains(secret), "{output}");
+            assert!(!output.contains("canry"), "{output}");
+        }
+    }
+
+    fn saved_batch(batch: &Path, game: &Path, run: Value) {
+        std::fs::create_dir_all(batch).unwrap();
+        std::fs::write(batch.join("batch.json"), r#"{"v":1,"mode":"real"}"#).unwrap();
+        std::fs::write(
+            batch.join("games.json"),
+            json!({"v": 1, "games": {"Sample Title A": {"path": game, "run": run}}}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn batch_rebuild_refuses_to_write_inside_a_recorded_original() {
+        let temp = crate::platform::tests::TestDir::new();
+        let game = temp.0.join("original");
+        let batch = game.join("batch");
+        saved_batch(&batch, &game, Value::Null);
+        let before = std::fs::read(batch.join("batch.json")).unwrap();
+        let error = rebuild(&batch, &Settings::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("inside an original game"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(batch.join("batch.json")).unwrap(), before);
+        assert!(!batch.join("batch.md").exists());
+    }
+
+    #[test]
+    fn batch_rebuild_uses_only_sibling_runs() {
+        let temp = crate::platform::tests::TestDir::new();
+        let archive = temp.0.join("archive");
+        let batch = archive.join("batch");
+        let game = temp.0.join("game");
+        let elsewhere = temp.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::create_dir_all(game.join("js")).unwrap();
+        std::fs::create_dir(game.join("data")).unwrap();
+        std::fs::write(game.join("js/rmmz_core.js"), "// fixture").unwrap();
+        std::fs::write(game.join("data/System.json"), "{}").unwrap();
+        let run = json!({"run": "run", "game": {"path": game, "title": "Fixture", "engine": "MZ"},
+            "mode": "real", "seed": 1, "minutes": 1, "source": null, "target": "English",
+            "translated": false, "visible": false, "repro_of": null, "focus_map": null,
+            "report": elsewhere.with_added_extension("json"), "started": "now"});
+        std::fs::write(elsewhere.join("run.json"), run.to_string()).unwrap();
+        std::fs::write(
+            elsewhere.join("outcome.json"),
+            r#"{"events":[],"status":"stopped"}"#,
+        )
+        .unwrap();
+        saved_batch(&batch, &game, json!(elsewhere));
+        let error = rebuild(&batch, &Settings::default()).unwrap_err();
+        assert!(error.to_string().contains("run ID beside"), "{error:#}");
+        assert!(!elsewhere.join("issues.jsonl").exists());
+        assert!(!batch.join("batch.md").exists());
+        #[cfg(unix)]
+        {
+            let linked = archive.join("linked");
+            std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+            saved_batch(&batch, &game, json!("linked"));
+            assert!(rebuild(&batch, &Settings::default())
+                .unwrap_err()
+                .to_string()
+                .contains("real folder"));
+        }
+
+        let sibling = archive.join("run");
+        std::fs::rename(&elsewhere, &sibling).unwrap();
+        saved_batch(&batch, &game, json!("run"));
+        rebuild(&batch, &Settings::default()).unwrap();
+        assert!(sibling.join("issues.jsonl").is_file());
+        assert!(archive.join("run.json").is_file());
+        assert!(batch.join("batch.md").is_file());
+        assert!(!elsewhere.with_added_extension("json").exists());
     }
 
     /// The diagnostics run files carry `"v"`. Files from before it

@@ -68,8 +68,10 @@ Other ways to translate:
   hasn't measured most such files, so test one before you rely on it. See
   [Bring your own model](local-hosting.md#bring-your-own-model).
 
-To test a model on your pair before you translate a game, use **Test** on its
-row, or `rpgmrt models test <id> --pair ja:en`.
+To test a model on your pair before you translate a game, run
+`rpgmrt models test <id> --pair ja:en`. Services under **Local** and
+**External** have a **Test** button, and **Your models** have it in their
+**⋯** menu.
 
 ## 4. Translate
 
@@ -191,7 +193,7 @@ more release. See [The translation file](translation-file.md).
   for up to 20 minutes and saves a report of how text escaped translation.
   The report holds no game text, and you choose whether to share it; a
   detailed issue log with the text stays on this PC. From the command line,
-  `rpgmrt diagnose <game> --driver play` plays from New Game like a player,
+  `rpgmrt diagnose <game>` does the same: it plays from New Game like a player,
   then sweeps the maps it never reached. See
   [Coverage diagnostic reports](diagnostic-reports.md).
 - [System check](platforms.md#system-check) and the

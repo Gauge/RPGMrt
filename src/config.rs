@@ -93,10 +93,11 @@ pub fn translator_identity(cfg: &Settings) -> (Value, String, String, String) {
 /// for a run that switches model part way. Everything else in `into` (the
 /// language pair the run settled, per-game options) stays as it was.
 pub fn apply_translator_selection(into: &mut Settings, from: &Settings) {
-    const KEYS: [&str; 8] = [
+    const KEYS: [&str; 9] = [
         TRANSLATOR_KEY,
         "managed_model",
         ACTIVE_CONNECTION,
+        CONNECTIONS,
         "api_url",
         "api_key",
         "model",

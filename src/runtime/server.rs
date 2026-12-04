@@ -249,7 +249,15 @@ impl Server {
         config: ServerConfig,
         progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Self> {
-        Self::start_sized(app_dir, model, device, config, None, progress)
+        Self::start_sized(
+            app_dir,
+            model,
+            device,
+            config,
+            None,
+            &AtomicBool::new(false),
+            progress,
+        )
     }
 
     pub(crate) fn start_sized(
@@ -258,6 +266,7 @@ impl Server {
         device: Device,
         config: ServerConfig,
         sizing: Option<SlotSizing>,
+        cancel: &AtomicBool,
         progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Self> {
         ensure!(
@@ -273,6 +282,7 @@ impl Server {
             device,
             config,
             sizing,
+            cancel,
         )
     }
 
@@ -284,6 +294,7 @@ impl Server {
         device: Device,
         config: ServerConfig,
         sizing: Option<SlotSizing>,
+        cancel: &AtomicBool,
         progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Self> {
         let session = SessionFiles::open(app_dir)?;
@@ -295,6 +306,7 @@ impl Server {
             device,
             config,
             sizing,
+            cancel,
         )
     }
 
@@ -304,17 +316,20 @@ impl Server {
         executable: PathBuf,
         model: PathBuf,
         config: ServerConfig,
+        cancel: &AtomicBool,
     ) -> Result<Self> {
-        Self::start_from_paths(
+        Self::start_from_paths_sized(
             SessionFiles::open(home)?,
             executable,
             model,
             super::Hardware::default().select(true),
             config,
+            None,
+            cancel,
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn start_from_paths(
         session: SessionFiles,
         executable: PathBuf,
@@ -322,7 +337,15 @@ impl Server {
         device: Device,
         config: ServerConfig,
     ) -> Result<Self> {
-        Self::start_from_paths_sized(session, executable, model, device, config, None)
+        Self::start_from_paths_sized(
+            session,
+            executable,
+            model,
+            device,
+            config,
+            None,
+            &AtomicBool::new(false),
+        )
     }
 
     fn start_from_paths_sized(
@@ -332,7 +355,11 @@ impl Server {
         device: Device,
         config: ServerConfig,
         sizing: Option<SlotSizing>,
+        cancel: &AtomicBool,
     ) -> Result<Self> {
+        if cancel.load(Relaxed) {
+            return Err(crate::llm::TranslationStopped.into());
+        }
         ensure!(
             config.context > 0
                 && config.parallel > 0
@@ -388,8 +415,8 @@ impl Server {
             capacity: Arc::clone(&capacity),
         };
         let supervise = move || {
-            let _session_lock = session_lock;
             let result = manager.run(&ready);
+            drop(session_lock);
             set_state(
                 &ready,
                 match &result {
@@ -410,19 +437,33 @@ impl Server {
             thread: Some(thread),
             capacity,
         };
-        server.endpoint(timeout.saturating_mul(attempts))?;
+        // On cancellation the guard drops here, stopping and reaping the
+        // supervisor's still-loading process before the call returns.
+        server.wait_for_endpoint(timeout.saturating_mul(attempts), Some(cancel))?;
         Ok(server)
     }
 
     /// Wait for the current process, including a restart, to pass /health.
     /// The initial random port remains stable once it has been reported ready.
     pub fn endpoint(&self, timeout: Duration) -> Result<String> {
+        self.wait_for_endpoint(timeout, None)
+    }
+
+    fn wait_for_endpoint(&self, timeout: Duration, cancel: Option<&AtomicBool>) -> Result<String> {
         let (lock, changed) = &*self.status;
-        let (state, _) = changed
-            .wait_timeout_while(lock.lock().expect("server state"), timeout, |s| {
-                matches!(s, State::Starting)
-            })
-            .expect("server state");
+        let started = Instant::now();
+        let mut state = lock.lock().expect("server state");
+        while matches!(*state, State::Starting) {
+            if cancel.is_some_and(|cancel| cancel.load(Relaxed)) {
+                return Err(crate::llm::TranslationStopped.into());
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            let wait = cancel.map_or(remaining, |_| remaining.min(POLL_INTERVAL));
+            (state, _) = changed.wait_timeout(state, wait).expect("server state");
+        }
         match &*state {
             State::Ready(port) => Ok(base_url(*port)),
             State::Starting => bail!("timed out waiting for managed llama-server"),
@@ -985,8 +1026,13 @@ mod tests {
             ..config()
         };
         let program = fake(&home, &cpu(), &config);
-        let managed = super::super::ManagedModel::start_fixture(home.path(), entry, &program)
-            .expect("managed Qwen starts with --no-context-shift");
+        let managed = super::super::ManagedModel::start_fixture(
+            home.path(),
+            entry,
+            &program,
+            &AtomicBool::new(false),
+        )
+        .expect("managed Qwen starts with --no-context-shift");
         assert!(managed.endpoint(Duration::ZERO).is_ok());
         let log = fs::read_to_string(home.path().join("runtime/llama-server.log")).unwrap();
         assert!(log.contains("--cache-ram 256 --no-context-shift"));
@@ -1177,6 +1223,72 @@ mod tests {
     }
 
     #[test]
+    fn a_session_can_start_again_after_the_server_exhausts_its_restarts() {
+        let home = TestHome::new();
+        let program = fake(&home, &cpu(), &config());
+        let session = super::super::ManagedSession::with_fake_server(program);
+        let hardware = super::super::Hardware::default();
+        let ensure = || {
+            session.ensure(home.path(), "index-translate-2b", &hardware, true, |_| {
+                ControlFlow::Continue(())
+            })
+        };
+        let first = ensure().unwrap();
+        fs::write(home.path().join("crash"), "").unwrap();
+        wait_until(|| {
+            first
+                .endpoint(Duration::ZERO)
+                .is_err_and(|error| error.to_string().contains("exhausted 0 restarts"))
+        });
+        let recovered = ensure().unwrap();
+        assert!(!Arc::ptr_eq(&first, &recovered));
+        assert!(recovered.endpoint(Duration::ZERO).is_ok());
+        session.stop().unwrap();
+        assert!(!journal(&home).exists());
+    }
+
+    #[test]
+    fn stopping_cold_start_reaps_the_server_and_ready_sessions_remain_reusable() {
+        let home = TestHome::new();
+        let hold = home.path().join("hold-startup");
+        fs::write(&hold, "").unwrap();
+        let program = fake(&home, &cpu(), &config());
+        let session = super::super::ManagedSession::with_fake_server(program);
+        let hardware = super::super::Hardware::default();
+        let cancel = AtomicBool::new(false);
+        let ensure = || {
+            session.ensure_cancellable(
+                home.path(),
+                "index-translate-2b",
+                &hardware,
+                true,
+                &cancel,
+                |_| ControlFlow::Continue(()),
+            )
+        };
+        let pid = thread::scope(|scope| {
+            let starting = scope.spawn(ensure);
+            wait_until(|| read_pid(&home).is_some());
+            let pid = read_pid(&home).unwrap();
+            cancel.store(true, Relaxed);
+            let error = starting.join().unwrap().err().expect("loading must stop");
+            assert!(crate::llm::stopped(&error), "{error:#}");
+            pid
+        });
+        assert!(platform::process_identity(pid).unwrap().is_none());
+        assert!(!journal(&home).exists());
+        assert!(session.active_model_id().is_none());
+
+        fs::remove_file(hold).unwrap();
+        cancel.store(false, Relaxed);
+        let ready = ensure().unwrap();
+        cancel.store(true, Relaxed);
+        let reused = ensure().unwrap();
+        assert!(Arc::ptr_eq(&ready, &reused));
+        session.stop().unwrap();
+    }
+
+    #[test]
     fn stops_an_orphan_only_when_its_process_identity_matches() {
         let home = TestHome::new();
         fs::create_dir(home.path().join("runtime")).unwrap();
@@ -1243,7 +1355,7 @@ mod tests {
             let mut line = String::new();
             assert!(BufReader::new(&stream).read_line(&mut line).unwrap() > 0);
             assert!(line.starts_with("GET /health "));
-            let (status, body) = if first {
+            let (status, body) = if first || home.join("hold-startup").exists() {
                 println!("health warming up");
                 first = false;
                 ("503 Service Unavailable", r#"{"status":"loading model"}"#)
@@ -1272,6 +1384,7 @@ mod windows_tests {
                 max_restarts: 1,
                 ..Default::default()
             },
+            &AtomicBool::new(false),
         )
         .err()
         .expect("a missing server must fail");

@@ -806,6 +806,185 @@ fn asset_mechanism(path: &str) -> Value {
         "non_ascii": !name.is_ascii()})
 }
 
+/// Export only fixed classifications from local issue records. Keep the
+/// original fingerprint for comparisons with existing runs.
+pub(super) fn batch_mechanism(local: &Value) -> Value {
+    const ROUTES: &[&str] = &[
+        "data",
+        "plugin-parameter",
+        "plugin-file",
+        "script-built",
+        "runtime-draw-only",
+        "comment-tag",
+        "csv",
+        "variable",
+        "window-title",
+        "window",
+        "bitmap",
+        "canvas",
+        "pixi-text",
+        "bitmap-font",
+        "dom",
+        "offscreen",
+        "translation-file",
+        "working-copy",
+        "textfit",
+        "asset",
+        "engine",
+        "explorer",
+    ];
+    const STAGES: &[&str] = &[
+        "not-in-data",
+        "not-extracted",
+        "no-translation",
+        "title",
+        "translated",
+        "drawn-raw",
+        "drawn-partly",
+        "short-match",
+        "answer-shown",
+        "not-injected",
+        "answer-arrived",
+        "live-answer",
+        "load",
+        "after-session",
+        "draw",
+    ];
+    const DATA_KEYS: &[&str] = &[
+        "#",
+        "*",
+        "events",
+        "pages",
+        "list",
+        "parameters",
+        "args",
+        "name",
+        "nickname",
+        "profile",
+        "description",
+        "message1",
+        "message2",
+        "message3",
+        "message4",
+        "note",
+        "displayName",
+        "gameTitle",
+        "terms",
+        "basic",
+        "commands",
+        "params",
+        "messages",
+        "elements",
+        "skillTypes",
+        "weaponTypes",
+        "armorTypes",
+        "equipTypes",
+        "variables",
+        "switches",
+    ];
+    let known = |key: &str, allowed: &[&str]| {
+        local[key]
+            .as_str()
+            .filter(|value| allowed.contains(value))
+            .map(str::to_owned)
+    };
+    let location = local["location"].as_str().and_then(|location| {
+        let (file, path) = location.split_once(" /")?;
+        let known_file = matches!(
+            file,
+            "Map#.json" | "plugins.js" | "csv file" | "plugin file" | "other data file"
+        ) || report::data_location(file).split_whitespace().next() == Some(file)
+            && report::data_location(file) != "database";
+        known_file.then(|| {
+            let path = path
+                .split('/')
+                .map(|part| if DATA_KEYS.contains(&part) { part } else { "*" })
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("{file} /{path}")
+        })
+    });
+    let window = |value: &Value| {
+        let name = value.as_str()?;
+        report::known(name, report::WINDOWS)
+            .or_else(|| report::known(name, &["custom-window", "none"]))
+    };
+    let method = |value: &Value| report::known(value.as_str()?, report::METHODS);
+    let plugin = local["plugin"]["plugin"].as_str().map(|name| {
+        let name = report::known(name, PLUGINS)
+            .or_else(|| {
+                PLUGIN_FAMILIES
+                    .iter()
+                    .copied()
+                    .find(|prefix| name.starts_with(prefix))
+            })
+            .unwrap_or("custom plugin");
+        let overrides: Vec<_> = local["plugin"]["overrides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let (class, method) = entry.as_str()?.split_once('.')?;
+                Some(format!(
+                    "{}.{}",
+                    report::known(class, report::WINDOWS)?,
+                    report::known(method, report::METHODS)?
+                ))
+            })
+            .collect();
+        json!({"plugin": name, "overrides": overrides})
+    });
+    let frames: Vec<_> = local["frames"].as_array().into_iter().flatten().filter_map(|frame| {
+        let file = frame["file"].as_str().filter(|file| report::frame_file(file))?;
+        Some(json!({"file": file, "window": window(&frame["window"]), "method": method(&frame["method"])}))
+    }).collect();
+    let codes: Vec<_> = local["codes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|code| ["C", "N", "V", "I", "P", "G", "FS", "PX", "PY", "{", "}"].contains(code))
+        .collect();
+    let reason = local["reason"].as_str().filter(|reason| {
+        STUCK_REASONS.contains(reason)
+            || [
+                "Event loop never waits",
+                "Game froze",
+                "Unexpected scene during content sweep",
+                "Engine resource stopped the map",
+                "Engine scene update failed",
+            ]
+            .contains(reason)
+    });
+    json!({
+        "kind": known("kind", KINDS), "route": known("route", ROUTES), "stage": known("stage", STAGES),
+        "location": location,
+        "command": local["command"].as_u64().filter(|command| report::SUPPORTED_COMMANDS.contains(command)),
+        "category": known("category", &["width_at_floor", "overflow_at_limits", "width",
+            "line_capacity", "left_edge", "right_edge", "vertical_edge", "cell_overlap", "other"]),
+        "site": {
+            "window": window(&local["site"]["window"]),
+            "draw": method(&local["site"]["draw"]).or_else(|| report::known(local["site"]["draw"].as_str()?, ROUTES)),
+            "op": report::known(local["site"]["op"].as_str().unwrap_or(""), &["set", "splice", "param", "cell"]),
+            "answers": local["site"]["answers"].as_u64(),
+            "locations": local["site"]["locations"].as_u64(),
+        },
+        "plugin": plugin, "frames": frames, "codes": codes, "reason": reason,
+        "operation": known("operation", &["event", "common", "battle", "menu", "transfer", "authored", "play", "sweep"]),
+        "error_type": known("error_type", &["Error", "TypeError", "SyntaxError", "RangeError",
+            "ReferenceError", "URIError", "EvalError"]),
+        "event": known("event", &["crash", "engine_error", "error", "node_exception", "wine_error",
+            "wine_exception", "console_error", "alert", "confirm", "prompt", "beforeunload", "resource"]),
+        "folder": known("folder", ASSET_FOLDERS),
+        "extension": known("extension", &["png", "jpg", "jpeg", "webp", "rpgmvp", "ogg",
+            "m4a", "wav", "rpgmvo", "rpgmvm", "webm", "mp4", "json", "js", "ttf", "otf", "woff", "woff2", "none"]),
+        "percent_encoded": local["percent_encoded"].as_bool(),
+        "non_ascii": local["non_ascii"].as_bool(),
+        "at_floor": local["at_floor"].as_bool(),
+        "ended_run": local["ended_run"].as_bool(),
+    })
+}
+
 fn engine_mechanism(event: &Value, plugins: &mut PluginIds) -> Value {
     let message = event["message"].as_str().unwrap_or_default();
     let error_type = message.split([':', '\n']).next().and_then(|name| {

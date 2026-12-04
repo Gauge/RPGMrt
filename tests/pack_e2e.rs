@@ -79,6 +79,34 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
+#[test]
+fn audit_refuses_vx_ace_pack_export() {
+    let fixture = Fixture::new();
+    let game = fixture.0.join("ExampleAce");
+    let home = fixture.0.join("home");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
+    write(
+        &game.join("Game.ini"),
+        "[Game]\nLibrary=System\\RGSS301.dll\n",
+    );
+    write(&game.join("Data/System.rvdata2"), b"\x04\x08o:\x06A\0");
+    write(
+        &home.join("config.json"),
+        r#"{"source_language":"Japanese","target_language":"English"}"#,
+    );
+    let pack = fixture.0.join("ace.rpgmrt");
+    let out = cli(&home, &["pack", "export"], &game, Some(&pack), "");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && error.contains("pack export requires MV or MZ"),
+        "{error}"
+    );
+    assert!(!pack.exists());
+}
+
 fn cli(home: &Path, action: &[&str], game: &Path, file: Option<&Path>, input: &str) -> Output {
     pin::copy_mode(home);
     let mut command = Command::new(env!("CARGO_BIN_EXE_rpgmrt"));

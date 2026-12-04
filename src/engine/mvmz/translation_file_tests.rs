@@ -97,7 +97,10 @@ fn write(path: &Path, text: &str) {
 fn game_fixture(root: &Path) {
     write(&root.join("js/rmmz_core.js"), "// core\n");
     write(&root.join("js/rmmz_objects.js"), "// objects\n");
-    write(&root.join("Game.exe"), "MZ binary");
+    write(
+        &root.join("Game.exe"),
+        include_str!("../../../tests/fixtures/windows_program.bin"),
+    );
     write(
         &root.join("js/plugins.js"),
         "var $plugins =\n[\n{\"name\":\"Core\",\"status\":true,\"description\":\"\",\"parameters\":{}}\n];\n",

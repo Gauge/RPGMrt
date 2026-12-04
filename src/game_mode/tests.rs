@@ -141,7 +141,8 @@ fn changes_outside_rpgmrt_are_told_from_what_inject_wrote_and_backed_up() {
     assert_eq!(changes.outside, ["data/Map002.json", "data/System.json"]);
     assert!(changes.unrecorded.is_empty());
 
-    let backup = back_up(&copy, &changes.outside).unwrap().unwrap();
+    let paths = outside_data_paths(&game, &copy).unwrap();
+    let backup = back_up(&copy, &paths.outside).unwrap().unwrap();
     assert!(backup.starts_with(crate::game_store::copy_path(copy.as_ref(), BACKUP_DIR)));
     assert!(backup
         .file_name()
@@ -154,13 +155,36 @@ fn changes_outside_rpgmrt_are_told_from_what_inject_wrote_and_backed_up() {
     );
     assert!(!backup.join("data/Map001.json").exists());
     // A second backup in the same second gets its own folder.
-    let again = back_up(&copy, &changes.outside).unwrap().unwrap();
+    let again = back_up(&copy, &paths.outside).unwrap().unwrap();
     assert_ne!(again, backup);
     assert_eq!(back_up(&copy, &[]).unwrap(), None);
 
     forget_written(&copy).unwrap();
     assert!(!crate::game_store::copy_path(copy.as_ref(), WRITTEN).exists());
     forget_written(&copy).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_mode_switch_backup_cannot_write_through_a_link() {
+    let dir = Scratch::new("backup-link");
+    let copy = dir.0.join("copy");
+    let original = dir.0.join("original");
+    std::fs::create_dir_all(copy.join("data")).unwrap();
+    std::fs::create_dir(&original).unwrap();
+    std::fs::write(copy.join("data/System.json"), "edited").unwrap();
+    std::os::unix::fs::symlink(&original, copy.join(BACKUP_DIR)).unwrap();
+
+    let error = back_up(&copy, &["data/System.json".into()]).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("refusing to write through a game link"),
+        "{error:#}"
+    );
+    assert!(std::fs::read_dir(original).unwrap().next().is_none());
+    assert_eq!(
+        std::fs::read_to_string(copy.join("data/System.json")).unwrap(),
+        "edited"
+    );
 }
 
 #[test]
@@ -195,4 +219,38 @@ fn a_game_can_be_translated_on_screen_only() {
     );
     assert_eq!(mode(&settings, &game), GameMode::LoadTime);
     assert!(GameMode::parse("thin").is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_mode_switch_preserves_native_data_names() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = Scratch::new("backup-native");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
+    let copy = dir.0.join("copy");
+    std::fs::create_dir_all(copy.join("data")).unwrap();
+    let paths = [b"file\\name.json".as_slice(), b"file\xff.json"]
+        .map(|name| Path::new("data").join(std::ffi::OsStr::from_bytes(name)));
+    for path in &paths {
+        std::fs::write(game.path.join(path), b"original").unwrap();
+        std::fs::write(copy.join(path), b"edited").unwrap();
+    }
+    let changes = outside_data_paths(&game, &copy).unwrap();
+    assert_eq!(changes.unrecorded, paths);
+    let backup = back_up(&copy, &changes.unrecorded).unwrap().unwrap();
+    for path in paths {
+        assert_eq!(std::fs::read(backup.join(path)).unwrap(), b"edited");
+    }
+}
+
+#[test]
+fn a_mode_switch_aborts_when_data_in_the_copy_cannot_be_read() {
+    let dir = Scratch::new("unreadable-data");
+    let game = game(&dir.0.join("Game"), crate::engine::EngineKind::Mz);
+    let copy = dir.0.join("copy");
+    std::fs::create_dir_all(copy.join("data/System.json")).unwrap();
+    std::fs::write(game.path.join("data/System.json"), "{}").unwrap();
+    assert!(outside_changes(&game, &copy).is_err());
+    assert!(record_written(&game, &copy, &BTreeSet::new()).is_err());
 }

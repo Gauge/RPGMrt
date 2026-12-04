@@ -190,36 +190,10 @@ other character one, and escape codes such as `\C[2]` none. This applies to plug
 (located as `js/plugins.js:<plugin><pointer>`) and to plugin text-file cells
 (`data/<file>:/<row>/<col>`). Anything longer is an operation.
 
-The limit is measured, on text whose kind is known: the database labels
-above and the database and event text that isn't a label, counting only
-one-line strings without sentence punctuation, which are the ones the limit
-decides. The study reads only lengths and kinds, never the text
-(`label_threshold_study` in `src/engine/mvmz/loadtime_plugins.rs`):
-
-Widths are in columns. The candidates are the one-line strings without
-sentence punctuation. "Prose" is the database's descriptions, profiles and
-messages together with event text (dialogue lines, choices, scrolling
-text).
-
-| Set | Games | Database labels (candidates) | Labels p50 / p90 / p99 | Width keeping 99% of labels | Labels above 32 | Prose at or under 32 |
-|---|---|---|---|---|---|---|
-| Both samples | 2 | 186 | 6 / 10 / 14 | 16 | 0% | 76.6% |
-| Library, full-width scripts | 32 | 16,158 | 12 / 21 / 30 | 30 | 0.6% | 83.2% |
-| Library, other scripts | 32 | 4,357 | 13 / 26 / 36 | 36 | 3.5% | 85.3% |
-| Library, all | 32 | 20,515 | 12 / 22 / 33 | 33 | 1.2% | 83.5% |
-
-Once a string is one line with no sentence punctuation, its length hardly
-separates labels from prose: at the best width (23 for the library) the two
-error rates still add up to about 80%. So the limit is set from the label
-side. The cost of a label translated in memory is the game's own logic
-breaking. The cost of prose kept original is only that it's swapped when
-drawn. 32 columns keeps 99.4% of the library's full-width labels, and all
-of the samples', original in memory.
-
-With that limit, 2,036 of the library's 3,411 translatable plugin parameters
-and 1,763 of its 6,340 plugin text-file strings would be labels. The samples
-have 4 translatable plugin parameters (all labels) and no plugin text files
-the injector writes.
+The limit comes from a [study of label lengths](records-2026-11.md#label-length-limit):
+32 columns keeps 99.4% of full-width labels original in memory. A label
+translated in memory can break the game's own logic, while prose kept original
+is only swapped when drawn.
 
 Names the game's own Script commands compare (the scan's backstop names) are
 never written in either mode. They're labels too, with the locations where
@@ -352,13 +326,8 @@ exactly what the engine returns. Windows keep the text the game gave them
 bitmap-font text that text fit substitutes still reads back, through `text`,
 what the game assigned.
 
-The draw hooks' cost was measured in the game on both samples on the
-laptop: a window repainted every frame with 24 database names through
-`drawText`, 24 descriptions with an actor name through `drawTextEx`, a
-`PIXI.Text` label and 24 direct `fillText` calls (169 swaps a frame). The
-hooks took 0.66 ms a frame on average (p95 0.77 ms, worst 1.45 ms), within
-a repaint of 12–13 ms. Menus redraw on change, not every frame, so a real
-scene costs far less.
+The draw hooks took 0.66 ms a frame on average in a heavy test
+([measurement](records-2026-11.md#draw-hook-cost)).
 
 A label is replaced where it's a whole source-language span. This means the
 characters beside it are outside the source scripts, or start another label.

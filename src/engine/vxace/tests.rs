@@ -289,7 +289,11 @@ fn extract(game: &Game) -> Vec<(String, Vec<Seg>, String)> {
 fn fixtures_round_trip_byte_for_byte() {
     for (name, bytes) in files() {
         if name.ends_with(".rvdata2") {
-            assert_eq!(Doc::parse(&bytes).unwrap().to_bytes(), bytes, "{name}");
+            assert_eq!(
+                Doc::parse(&bytes).unwrap().to_bytes().unwrap(),
+                bytes,
+                "{name}"
+            );
         }
     }
 }
@@ -331,7 +335,11 @@ fn detects_a_vx_ace_release_with_a_sibling_folder() {
     fs::write(release.join("Readme.txt"), "synthetic release").unwrap();
     fs::write(tools.join("Utility.exe"), "").unwrap();
     packed_game(&inner);
-    fs::write(inner.join("Game.exe"), "").unwrap();
+    fs::write(
+        inner.join("Game.exe"),
+        include_bytes!("../../../tests/fixtures/windows_program.bin"),
+    )
+    .unwrap();
 
     let game = Game::detect(selected).unwrap();
     assert_eq!(game.engine, EngineKind::VxAce);
@@ -340,7 +348,11 @@ fn detects_a_vx_ace_release_with_a_sibling_folder() {
     let second = release.join("Bonus Game");
     fs::create_dir(&second).unwrap();
     loose_game(&second);
-    fs::write(second.join("Game.exe"), "").unwrap();
+    fs::write(
+        second.join("Game.exe"),
+        include_bytes!("../../../tests/fixtures/windows_program.bin"),
+    )
+    .unwrap();
     let Err(error) = Game::detect(selected) else {
         panic!("a wrapper containing two games was accepted");
     };
@@ -544,6 +556,36 @@ fn game_from_copy(copy: &Path) -> Game {
 }
 
 #[test]
+fn vx_ace_inject_preserves_unedited_marshal_bytes() {
+    let dir = scratch("unedited-marshal");
+    let root = dir.0.join("Game");
+    let copy = dir.0.join("Copy");
+    let game = loose_game(&root);
+    fs::create_dir_all(copy.join("Data")).unwrap();
+    let existing = copy.join(format!("Data/.Items.rvdata2.rpgmrt-{}", std::process::id()));
+    fs::write(&existing, b"an unrelated file").unwrap();
+    // Ruby's long form for the integer 1 also decodes as 1.
+    let original = b"\x04\x08[\x06i\x01\x01";
+    fs::write(root.join("Data/Items.rvdata2"), original).unwrap();
+    let cache = TranslationCache::at(dir.0.join("cache.json"), "Japanese", "English").unwrap();
+    let edits = FileEdits {
+        locations: &[],
+        scripts: &[],
+        name_boxes: &[],
+        names: &Default::default(),
+        escape_scopes: &Default::default(),
+    };
+    assert_eq!(
+        ENGINE
+            .apply_file(&game, &copy, "Items.rvdata2", edits, &cache, &mut |_| {})
+            .unwrap(),
+        (0, 0, 0)
+    );
+    assert_eq!(fs::read(existing).unwrap(), b"an unrelated file");
+    assert_eq!(fs::read(copy.join("Data/Items.rvdata2")).unwrap(), original);
+}
+
+#[test]
 fn a_packed_copy_is_unpacked_and_loses_its_archive() {
     let dir = scratch("unpack");
     let copy = dir.0.join("Copy");
@@ -599,7 +641,7 @@ fn real_games_round_trip() {
             let bytes = read_data(&game.path, &name).unwrap();
             files += 1;
             match Doc::parse(&bytes) {
-                Ok(doc) if doc.to_bytes() == bytes => same += 1,
+                Ok(doc) if doc.to_bytes().is_ok_and(|out| out == bytes) => same += 1,
                 Ok(_) => eprintln!("  {name}: differs after writing"),
                 Err(error) => eprintln!("  {name}: {error:#}"),
             }

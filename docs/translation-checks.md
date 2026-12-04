@@ -9,7 +9,7 @@ and chatter before writing it to a working copy. Cache entries still use the SHA
 The request replaces each model-visible occurrence of an RPG Maker code
 with a numbered marker such as `§1§` or `§2§`. The model must return each
 number exactly once. Managed profiles can retain selected codes at the
-original line edges. See [managed prompt profiles](local-hosting.md#prompt-profiles).
+original line edges. See [managed prompt profiles](model-catalogue.md#prompt-profiles).
 It can reorder arguments such as `%N`, `\N[n]`, `\V[n]`, `\I[n]`, `\P[n]`,
 and `\G` to fit the translated sentence. Every other marker keeps its relative
 order. Color and font-size codes stay paired around the corresponding text.
@@ -141,24 +141,6 @@ whole values and distinctive fragments. Legacy caches have no batch history.
 A cached answer that exactly matches a different source in the current game
 is rechecked unless the answer passed the batch check or a reviewer approved it.
 
-## Language identifier comparison
-
-The 2026-11-21 comparison used 15 synthetic samples covering all 13 tested
-language variants, including short instructions and one longer English
-sentence. Both detectors were limited to the 12 candidate models for that
-set. Both assign the same language model to Simplified and Traditional Chinese.
-
-| Detector | License | Result on the synthetic samples | Stripped release probe growth |
-| --- | --- | --- | --- |
-| Whatlang 0.18.0 | MIT | 13 correct top guesses. Only 7 met its built-in reliability threshold and both French and Portuguese examples were misidentified as Spanish. | 296,856 bytes |
-| Lingua 1.8.0 | Apache-2.0 | 13 correct and 2 abstentions at a 0.15 relative distance. The abstentions were French and Portuguese. Lingua made a clear call on the English, Spanish and Indonesian commands. | 42,109,448 bytes |
-
-The file sizes compare stripped Linux release builds of the same probe using
-LTO. Lingua's short-string confidence behavior justified shipping the larger
-models. Both detectors build with Cargo alone. The final dependencies also
-include the Apache-2.0 ferrous-opencc dictionaries for variant checks and
-MIT OR Apache-2.0 unicode-script for Unicode Script properties.
-
-In the same Linux release build, the stripped RPGMrt executable grew from
-11,256,032 bytes to 54,147,304 bytes, an increase of 42,891,272 bytes including
-the Unicode and Chinese variant checks.
+The detector is Lingua, limited to the supported languages. Whatlang was compared
+and misread short French and Portuguese lines
+([comparison](records-2026-11.md#language-identifier-comparison)).

@@ -85,7 +85,7 @@ impl Request<'_> {
                     .enumerate()
                     .map(|(idx, masked)| {
                         if cancelled() {
-                            anyhow::bail!("translation cancelled");
+                            return Err(llm::TranslationStopped.into());
                         }
                         let header = &row_headers[idx];
                         let answers = llm.translate_scene(
@@ -107,20 +107,10 @@ impl Request<'_> {
                     .collect::<Vec<_>>()
             }
             Err(error) => {
-                let refused = error.is::<ServiceRefusal>();
-                let reason = error.to_string();
-                if !refused {
-                    failed(&reason);
+                if !error.is::<ServiceRefusal>() && !llm::stopped(&error) {
+                    failed(&error.to_string());
                 }
-                (0..batch.len())
-                    .map(|_| {
-                        if refused {
-                            Err(ServiceRefusal.into())
-                        } else {
-                            Err(anyhow::anyhow!("{reason}"))
-                        }
-                    })
-                    .collect()
+                llm::failed_rows(batch.len(), error).collect()
             }
         };
         RequestedBatch {
@@ -137,6 +127,112 @@ mod tests {
     use super::*;
     use crate::gui::test_server::{Reply, Script, CHAT};
     use serde_json::{json, Value};
+
+    fn recover(split: bool, stop: bool) {
+        let ctl = crate::pipeline::Ctl::silent();
+        let cancel = ctl.cancel_trigger();
+        let mut script = Script::default();
+        const FIRST: &str = "地下室の扉を開けてください。";
+        const SECOND: &str = "鍵を探してください。";
+        const HEAD: &str = "Please open the cellar door.";
+        let inputs = |request: &crate::gui::test_server::Request| {
+            serde_json::from_str::<Vec<String>>(request.user().lines().last().unwrap()).unwrap()
+        };
+        if split {
+            script.expect("POST", CHAT, move |request| {
+                assert_eq!(inputs(request), [FIRST, SECOND]);
+                Reply::raw(400, "context length exceeded")
+            });
+        }
+        script.expect("POST", CHAT, move |request| {
+            assert_eq!(
+                inputs(request),
+                if split {
+                    vec![FIRST]
+                } else {
+                    vec![FIRST, SECOND]
+                }
+            );
+            if stop {
+                cancel();
+            }
+            if split {
+                Reply::chat(&json!([HEAD]).to_string())
+            } else {
+                Reply::completion(&format!("[\"{HEAD}\", \"cut"), "length", None)
+            }
+        });
+        if !stop {
+            script.expect("POST", CHAT, move |request| {
+                assert_eq!(inputs(request), [SECOND]);
+                Reply::raw(400, "could not translate the tail")
+            });
+        }
+        let server = script.start();
+        let llm = Llm::from_backend(
+            &crate::config::defaults(),
+            crate::provider::Profile {
+                base: server.url(),
+                model: "fixture".into(),
+                ..Default::default()
+            },
+            None,
+            Box::new(crate::provider::EndpointBackend::default()),
+        )
+        .unwrap();
+        let batch = SceneBatch::unlocated(vec![FIRST.into(), SECOND.into()], None, false);
+        let prompt = BatchPrompt {
+            speakers: vec![None; 2],
+            shown: vec![None; 2],
+            header: Vec::new(),
+            row_headers: vec![Vec::new(); 2],
+            glossary: Vec::new(),
+        };
+        let _progress = llm::RateLimitProgress::install(&ctl);
+        let requested = (Request {
+            pair: ("Japanese", "English"),
+            escape_scopes: &EscapeScopes::default(),
+        })
+        .run(
+            &batch,
+            &llm,
+            &prompt,
+            || ctl.cancelled(),
+            |reason| panic!("{reason}"),
+        );
+        let verified = (super::super::verify::Verify {
+            pair: ("Japanese", "English"),
+            kept_names: &[],
+            runtime: &Default::default(),
+        })
+        .run(&batch, &llm, &prompt, requested, |_, reason, _| {
+            panic!("{reason}")
+        });
+        use super::super::CheckedAnswer;
+        assert!(matches!(&verified.answers[0].0, CheckedAnswer::Translated(text) if text == HEAD));
+        assert!(if stop {
+            matches!(verified.answers[1].0, CheckedAnswer::Stopped)
+        } else {
+            matches!(&verified.answers[1].0, CheckedAnswer::Failed(reason) if reason.contains("http 400"))
+        });
+        server.finish();
+    }
+
+    #[test]
+    fn stop_preserves_the_verified_prefix_of_a_cutoff_reply() {
+        recover(false, true);
+    }
+
+    #[test]
+    fn stop_preserves_the_first_half_of_a_split() {
+        recover(true, true);
+    }
+
+    #[test]
+    fn a_failed_second_request_preserves_the_first_answers() {
+        recover(false, false);
+        recover(true, false);
+    }
 
     #[test]
     fn sends_only_masked_sources_as_rows_and_preserves_reply_alignment() {

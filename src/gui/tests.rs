@@ -21,6 +21,7 @@ fn entry(name: &str, status: Status) -> Entry {
         started: false,
         last_started: None,
         package_nw: false,
+        native_linux: false,
     }
 }
 
@@ -590,6 +591,7 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
             .args([
                 "--exact",
                 "gui::tests::worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor",
+                "--nocapture",
             ])
             .env("RPGMRT_GUI_TEST_ROOT", &root)
             .env("RPGMRT_HOME", root.join("home"))
@@ -602,6 +604,9 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        // The monitor's lines reach the log after the launch job has ended.
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(log.contains("Closing line"), "{log}");
         return;
     };
 
@@ -612,7 +617,11 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
     fs::create_dir_all(game.join("js")).unwrap();
     fs::write(game.join("js/rmmz_core.js"), "// MZ").unwrap();
     fs::write(game.join("js/plugins.js"), "var $plugins = [];").unwrap();
-    fs::write(game.join("Game.exe"), "MZ stub").unwrap();
+    fs::write(
+        game.join("Game.exe"),
+        include_bytes!("../../tests/fixtures/windows_program.bin"),
+    )
+    .unwrap();
     fs::write(
         game.join("data/System.json"),
         r#"{"gameTitle":"テストゲーム"}"#,
@@ -687,6 +696,8 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
         .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label))
     };
     assert!(has_game_button(&mut app, "Translate"));
+    // The page reads the new copy's mode on a thread first.
+    wait(&mut app, &|app| !app.busy());
 
     app.translate_selected();
     wait(&mut app, &|app| !app.busy());
@@ -715,7 +726,10 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
     fs::write(&launcher, r#"#!/bin/sh
 printf '%s\n' '{"v":2,"tick":1,"playtime":67,"src":[{"k":"show_text","t":"Test line"}]}' > rpgmrt-observe.jsonl
 for unused in $(seq 50); do
-    test ! -f finish-game || exit 0
+    if test -f finish-game; then
+        printf '%s\n' '{"v":2,"tick":2,"playtime":68,"src":[{"k":"show_text","t":"Closing line"}]}' >> rpgmrt-observe.jsonl
+        exit 0
+    fi
     sleep 0.2
 done
 "#).unwrap();
@@ -785,7 +799,38 @@ done
     assert!(labels.contains(flow::LIVE_PENDING), "{labels}");
     assert!(labels.contains("4,372"), "{labels}");
 
+    // A game error log that is slow to read never holds a frame up: for three
+    // seconds it is a pipe with nothing in it.
+    let log = crate::game_store::copy_path(copy.as_ref(), crate::game_store::GAME_ERRORS);
+    let (pipe, kept) = (root.join("pipe"), root.join("kept"));
+    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: the name is a valid C string for the length of the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let writer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe)
+        .unwrap();
+    fs::hard_link(&log, &kept).unwrap();
+    fs::rename(&pipe, &log).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        drop(writer);
+    });
+    while !release.is_finished() {
+        let frame = Instant::now();
+        app.pump(&ctx);
+        assert!(frame.elapsed() < Duration::from_secs(1), "a frame waited");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::rename(kept, &log).unwrap();
+
     fs::write(copy.join("finish-game"), "").unwrap();
+    wait(&mut app, &|app| app.watch.is_none());
+    assert!(
+        app.copy_work.contains_key(&game),
+        "the monitor closes on a thread, and Inject waits for it"
+    );
     wait(&mut app, &|app| app.running.is_empty() && !app.busy());
     assert!(app.watch.is_none() && !app.playing_this());
     assert!(app.auto_fix.is_none() && app.auto_fix_last.contains_key(&game));
@@ -2079,6 +2124,332 @@ fn control_tooltips_explain_mouse_hover_and_touch_hold() {
     }
 }
 
+/// The outer reason reaches a control nested in a disabled group, whether the
+/// control has no reason of its own or a different one, by mouse and by touch.
+#[test]
+fn nested_disabled_controls_explain_themselves() {
+    const GROUP: &str = "Wait for Improve to finish.";
+    const OWN: &str = "Nothing to undo.";
+    let draw = |ctx: &egui::Context, time, events| {
+        ctx.run(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                ..screen()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    available_ui(ui, Some(GROUP), |ui| {
+                        assert!(!ui.button("Plain fixture").enabled());
+                        assert!(!available(ui, None, egui::Button::new("Ready fixture")).enabled());
+                        assert!(
+                            !available(ui, Some(OWN), egui::Button::new("Own fixture")).enabled()
+                        );
+                    });
+                });
+            },
+        )
+    };
+    for (label, reason) in [
+        ("Plain fixture", GROUP),
+        ("Ready fixture", GROUP),
+        ("Own fixture", OWN),
+    ] {
+        let mouse = egui::Context::default();
+        let point = text_center(&draw(&mouse, 0.0, vec![]), label);
+        draw(&mouse, 0.1, vec![egui::Event::PointerMoved(point)]);
+        draw(&mouse, 1.0, vec![]);
+        let text = said(&draw(&mouse, 2.0, vec![]));
+        assert!(text.contains(reason), "mouse over {label}: {text}");
+
+        let touch = egui::Context::default();
+        let point = text_center(&draw(&touch, 0.0, vec![]), label);
+        let press = vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase: egui::TouchPhase::Start,
+                pos: point,
+                force: None,
+            },
+        ];
+        draw(&touch, 0.1, press);
+        draw(&touch, 1.0, vec![]);
+        let text = said(&draw(&touch, 2.0, vec![]));
+        assert!(text.contains(reason), "touch on {label}: {text}");
+    }
+}
+
+/// Work on one game uses that game's mode, not the selected game's.
+#[test]
+fn ending_auto_fix_keeps_its_own_games_mode_when_another_is_selected() {
+    use crate::game_mode::GameMode;
+    let root = std::env::temp_dir().join(format!("rpgmrt-own-mode-{}", std::process::id()));
+    let mut app = App::default();
+    for (name, mode) in [
+        ("Playing", GameMode::GameCopy),
+        ("Selected", GameMode::ScreenOnly),
+    ] {
+        let mut game = entry(name, Status::NeedTranslate);
+        game.path = root.join(name);
+        std::fs::create_dir_all(&game.path).unwrap();
+        crate::game_mode::record_fixture(&mut app.cfg, &game.path, mode);
+        app.entries.push(game);
+    }
+    app.selected = Some(1);
+    let playing = app.entries[0].path.clone();
+    app.auto_fix = Some(AutoFixState {
+        session: crate::autofix::Session::preview(playing.clone(), 0, 3, 0),
+    });
+    // No library refresh: this game's folder is not a real game.
+    app.library_ctl = Some(Ctl::silent());
+    app.end_auto_fix();
+    assert_eq!(
+        app.pending_injections[&playing]
+            .cfg
+            .playing
+            .translation_mode,
+        Some(GameMode::GameCopy)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A switch that can't start goes back to the exact mode before it.
+#[test]
+fn a_failed_switch_keeps_translate_on_screen_only() {
+    use crate::game_mode::{recorded, GameMode};
+    if std::env::var_os("RPGMRT_GUI_FAILED_SWITCH").is_none() {
+        let root =
+            std::env::temp_dir().join(format!("rpgmrt-gui-failed-switch-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gui::tests::a_failed_switch_keeps_translate_on_screen_only",
+            ])
+            .env("RPGMRT_GUI_FAILED_SWITCH", "1")
+            .env("RPGMRT_HOME", &root)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        return;
+    }
+    config::ensure_dirs().unwrap();
+    let path = config::app_dir().join("Switch fixture");
+    std::fs::create_dir(&path).unwrap();
+    let mut game = entry("Switch fixture", Status::NeedTranslate);
+    game.path = path.clone();
+    let mut app = App {
+        entries: vec![game],
+        selected: Some(0),
+        ..App::default()
+    };
+    assert!(app.save_mode(&path, GameMode::ScreenOnly));
+    // Other work is running, so the switch job can't start.
+    app.job = Some(JobKind::Probe);
+    app.start_switch(path.clone(), true, true);
+    assert!(app.switching.is_empty() && app.game_jobs.is_empty());
+    assert_eq!(recorded(&app.cfg, &path), Some(GameMode::ScreenOnly));
+}
+
+/// "Play once to make a working copy first" looks for the copy in the game's
+/// own target language, not the default one.
+#[test]
+fn continue_looks_for_the_copy_of_the_games_own_target() {
+    use super::game_page::Action;
+    let app = App {
+        entries: vec![entry("Own target fixture", Status::NeedTranslate)],
+        selected: Some(0),
+        target: "French".into(),
+        ..App::default()
+    };
+    let copy = workdir::copy_path_for(&app.entries[0].path, "French");
+    std::fs::create_dir_all(&copy).unwrap();
+    let ready = app.action_available(Action::Continue);
+    std::fs::remove_dir_all(&copy).unwrap();
+    assert!(ready);
+    assert!(!app.action_available(Action::Continue));
+}
+
+/// Retry after a failed download fetches that model, not the selected one, and
+/// a retry that needs every game idle doesn't start beside another game's job.
+#[test]
+fn retry_repeats_the_failed_download_and_waits_for_other_games() {
+    let failed = crate::runtime::catalogue_model("plamo-3-translate-0-8b").unwrap();
+    let mut app = App::default();
+    app.translator.hardware = Some(crate::runtime::Hardware::preview("desktop").into());
+    app.translator.download = Some(failed);
+    app.job = Some(JobKind::Download);
+    app.tx
+        .send(Msg::Done(JobKind::Download, Err("connection lost".into())))
+        .unwrap();
+    app.pump(&egui::Context::default());
+    // The licence question comes before any download: it names the model.
+    app.retry(JobKind::Download);
+    assert_eq!(
+        app.licence_prompt.map(|request| request.model.id.as_str()),
+        Some(failed.id.as_str())
+    );
+
+    let (_tx, messages) = channel();
+    app.game_jobs.insert(
+        PathBuf::from("/games/Other"),
+        GameJob {
+            kind: JobKind::Translate,
+            ctl: Ctl::default(),
+            started: std::time::Instant::now(),
+            progress: progress::RunProgress::default(),
+            diagnostic: None,
+            messages,
+        },
+    );
+    app.translator.last_speed = Some(12);
+    app.retry(JobKind::AddModel);
+    assert_eq!(app.translator.last_speed, Some(12), "the session was reset");
+}
+
+/// A refresh that read the disk before Translate recorded its start doesn't
+/// take the game out of Translated while it runs.
+#[test]
+fn a_late_library_refresh_keeps_a_translating_game_started() {
+    let stale = entry("Started fixture", Status::NeedTranslate);
+    let now = std::time::SystemTime::now();
+    let mut shown = stale.clone();
+    (shown.started, shown.last_started) = (true, Some(now));
+    let (_tx, messages) = channel();
+    let mut app = App::default();
+    app.game_jobs.insert(
+        stale.path.clone(),
+        GameJob {
+            kind: JobKind::Translate,
+            ctl: Ctl::default(),
+            started: std::time::Instant::now(),
+            progress: progress::RunProgress::default(),
+            diagnostic: None,
+            messages,
+        },
+    );
+    app.entries = vec![shown];
+    for message in [
+        Msg::Library(vec![stale.clone()]),
+        Msg::EntryProgress(Box::new(stale)),
+    ] {
+        app.tx.send(message).unwrap();
+        app.pump(&egui::Context::default());
+        let row = &app.entries[0];
+        assert!(row.started && row.last_started == Some(now));
+    }
+}
+
+/// Clear translations takes the report on untranslated lines and the editor's
+/// undo steps of every game with that pair, and no other pair's.
+#[test]
+fn clearing_a_pair_drops_its_untranslated_lines_and_undo_steps() {
+    let game = std::env::temp_dir().join(format!("rpgmrt-clear-stale-{}", std::process::id()));
+    std::fs::create_dir(&game).unwrap();
+    let mut row = entry("Clear fixture", Status::NeedTranslate);
+    row.path = game.clone();
+    let mut app = App {
+        entries: vec![row],
+        selected: Some(0),
+        // No other test uses this pair.
+        source: "Icelandic".into(),
+        target: "Welsh".into(),
+        ..App::default()
+    };
+    let cleared = PairKey::new(game.clone(), "Icelandic", "Welsh");
+    let other = PairKey::new(game.clone(), "Icelandic", "French");
+    for key in [&cleared, &other] {
+        app.untranslated.insert(key.clone(), vec!["line".into()]);
+        app.editor_undo.insert(key.clone(), Default::default());
+    }
+    // No library refresh: this game's folder is not a real game.
+    app.library_ctl = Some(Ctl::silent());
+    app.clear_cache();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.busy() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.pump(&egui::Context::default());
+    }
+    std::fs::remove_dir(game).unwrap();
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(!app.untranslated.contains_key(&cleared) && !app.editor_undo.contains_key(&cleared));
+    assert!(app.untranslated.contains_key(&other) && app.editor_undo.contains_key(&other));
+}
+
+/// The default target is also the selected game's until it has its own pair,
+/// so Settings waits for that game and says why.
+#[test]
+fn settings_keeps_a_busy_games_target() {
+    let mut app = App {
+        tab: Tab::Settings,
+        entries: vec![entry("Busy fixture", Status::NeedTranslate)],
+        selected: Some(0),
+        ..App::default()
+    };
+    let path = app.entries[0].path.clone();
+    let reason = "Wait for the current operation to finish.";
+    let hover = |app: &mut App| {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let draw = |app: &mut App, time, events| {
+            ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..screen()
+                },
+                |ctx| app.draw(ctx),
+            )
+        };
+        let at = text_center(&draw(app, 0.0, vec![]), "English");
+        draw(app, 0.1, vec![egui::Event::PointerMoved(at)]);
+        said(&draw(app, 2.0, vec![]))
+    };
+    assert!(!hover(&mut app).contains(reason));
+    app.copy_work
+        .insert(path.clone(), std::thread::spawn(|| ()));
+    assert!(hover(&mut app).contains(reason));
+    // A game with its own pair doesn't follow the default.
+    app.pairs.insert(path, ("Japanese".into(), "French".into()));
+    assert!(!hover(&mut app).contains(reason));
+}
+
+/// A connection test that fails keeps the typed key, and saving clears it.
+#[test]
+fn a_failed_connection_test_keeps_the_typed_key() {
+    let mut app = App::default();
+    app.translator.connecting = true;
+    app.translator.draft_name = "Closed port".into();
+    app.api_url = "http://127.0.0.1:9".into();
+    app.api_key = "typed".into();
+    app.test_and_save();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.busy() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.pump(&egui::Context::default());
+    }
+    assert!(matches!(&app.error, Some((_, JobKind::Probe))));
+    assert_eq!(app.api_key, "typed");
+    app.tx.send(Msg::ConnectionSaved(Map::new())).unwrap();
+    app.pump(&egui::Context::default());
+    assert!(app.api_key.is_empty());
+}
+
 mod live_translation {
     use crate::config::Settings;
     use crate::detect::Game;
@@ -2953,7 +3324,11 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
         fs::create_dir_all(game.join("save")).unwrap();
         fs::write(game.join("js/rmmz_core.js"), "// MZ").unwrap();
         fs::write(game.join("js/plugins.js"), "var $plugins =\n[\n];\n").unwrap();
-        fs::write(game.join("Game.exe"), "MZ stub").unwrap();
+        fs::write(
+            game.join("Game.exe"),
+            include_bytes!("../../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
         fs::write(
             game.join("data/System.json"),
             r#"{"gameTitle":"テストゲーム"}"#,
@@ -3025,6 +3400,13 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
     app.selected = Some(at(&app, &older));
     assert_eq!(crate::game_mode::recorded(&app.cfg, &older), None);
     page(&mut app);
+    // Its data files are read on a thread, and nothing can start on the copy
+    // until its mode is known.
+    assert!(app.copy_work.contains_key(&older));
+    assert!(app.game_busy_reason().is_some());
+    app.translate_selected();
+    assert!(app.game_jobs.is_empty());
+    wait(&mut app, "read the older copy's mode");
     assert_eq!(
         crate::game_mode::recorded(&app.cfg, &older),
         Some(crate::game_mode::GameMode::GameCopy)
@@ -3045,6 +3427,8 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
     assert!(game
         .join("rpgmrt-translation.japanese-english.json")
         .is_file());
+    page(&mut app);
+    wait(&mut app, "read the new copy's mode");
     let text = page(&mut app);
     assert_eq!(
         crate::game_mode::recorded(&app.cfg, &game),
@@ -3086,6 +3470,10 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
     let by_hand = r#"{"gameTitle":"Changed by hand"}"#;
     fs::write(copy.join("data/System.json"), by_hand).unwrap();
     app.set_game_copy(&entry, false, true);
+    // The data files are compared on a thread, and the copy is left alone.
+    assert!(app.copy_work.contains_key(&game));
+    assert!(app.game_busy_reason().is_some());
+    wait(&mut app, "compare the data files");
     assert_eq!(
         app.confirm_switch,
         Some((game.clone(), vec!["data/System.json".to_owned()]))
@@ -3324,7 +3712,8 @@ fn the_on_screen_toggle_excludes_the_game_copy_and_says_why_it_cannot_change() {
 
     // Busy: the game's job reason, as for the game copy toggle.
     let mut app = fixture();
-    app.switching.insert(shown.path.clone(), false);
+    app.switching
+        .insert(shown.path.clone(), crate::game_mode::GameMode::LoadTime);
     assert!(menu_text(&mut app).contains("Translate on screen only"));
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -3369,7 +3758,11 @@ fn the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves() {
     fs::create_dir_all(game.join("save")).unwrap();
     fs::write(game.join("js/rmmz_core.js"), "// MZ").unwrap();
     fs::write(game.join("js/plugins.js"), "var $plugins =\n[\n];\n").unwrap();
-    fs::write(game.join("Game.exe"), "MZ stub").unwrap();
+    fs::write(
+        game.join("Game.exe"),
+        include_bytes!("../../tests/fixtures/windows_program.bin"),
+    )
+    .unwrap();
     fs::write(
         game.join("data/System.json"),
         r#"{"gameTitle":"テストゲーム"}"#,
@@ -3445,6 +3838,7 @@ fn the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves() {
     };
     let before = files();
 
+    wait(&mut app, "read the copy's mode");
     for on in [true, false, true] {
         app.set_draw_time(&entry, on, true);
         assert!(app.error.is_none(), "{:?}", app.error);
@@ -3453,6 +3847,11 @@ fn the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves() {
             "no job, no rebuild"
         );
         assert!(app.launching().is_none(), "Play shows no copying");
+        // The plugin list is written on a thread, and the copy is left alone.
+        assert!(app.copy_work.contains_key(&entry.path));
+        assert!(app.game_busy_reason().is_some());
+        wait(&mut app, "write the plugin list");
+        assert!(app.error.is_none(), "{:?}", app.error);
         assert_eq!(app.draw_time(&entry), on);
         assert_eq!(plugins().contains("\"draw_time\""), on, "{}", plugins());
         assert!(plugins().contains("RPGMrtLoadTime"));

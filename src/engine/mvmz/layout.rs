@@ -64,6 +64,10 @@ fn web_layout(p: &Path, prefixes: &[&str]) -> Option<Layout> {
     None
 }
 
+pub(super) fn has_launch_data(root: &Path) -> bool {
+    web_layout(root, &["", "www/", "package.nw/", "package.nw/www/"]).is_some()
+}
+
 fn bundle_layout(p: &Path, bundle: &str) -> Option<Layout> {
     let app = format!("{bundle}Contents/Resources/app.nw/");
     web_layout(p, &[&format!("{app}www/"), &app])
@@ -360,8 +364,8 @@ pub(super) fn detect(path: &str) -> Result<Game> {
         p.join("package.json"),
         p.join(format!("{prefix}package.json")),
     ] {
-        if let Ok(raw) = std::fs::read_to_string(package) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if let Ok(raw) = super::data::read_data_bytes(&package) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
                 title = json_str(&v, "title");
                 if !title.is_empty() {
                     break;
@@ -374,8 +378,8 @@ pub(super) fn detect(path: &str) -> Result<Game> {
         for part in data_base.split('/') {
             sys = sys.join(part);
         }
-        if let Ok(raw) = std::fs::read_to_string(sys.join("System.json")) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if let Ok(raw) = super::data::read_data_bytes(&sys.join("System.json")) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
                 title = json_str(&v, "gameTitle");
             }
         }

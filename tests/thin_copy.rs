@@ -61,7 +61,10 @@ fn game(root: &Path) {
     write(&root.join("js/rmmz_core.js"), &[b'c'; 32 * 1024]);
     write(&root.join("js/rmmz_objects.js"), &[b'o'; 32 * 1024]);
     write(&root.join("js/main.js"), b"// main\n");
-    write(&root.join("Game.exe"), b"MZ binary");
+    write(
+        &root.join("Game.exe"),
+        include_bytes!("fixtures/windows_program.bin"),
+    );
     write(
         &root.join("js/plugins.js"),
         b"var $plugins =\n[\n{\"name\":\"Core\",\"status\":true,\"description\":\"\",\"parameters\":{}}\n];\n",

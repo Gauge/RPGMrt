@@ -547,20 +547,16 @@ fn saved_session_picker_loads_large_history_in_pages_and_keeps_the_live_view() {
     assert!(drawer.entries.is_empty());
     assert!(!text(&selected).contains("9999"));
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Wait for the actual disk read before counting how much work each
+    // frame does. The worker reports a read error or disconnects on panic.
+    drawer.history.wait_for_load();
     let mut max_page = 0;
-    while drawer.entries.len() < crate::activity::CAPACITY {
+    for _ in 0..crate::activity::CAPACITY.div_ceil(PAGE_SIZE) {
         let before = drawer.entries.len();
         frame(&ctx, &mut drawer, &log, vec![]);
         max_page = max_page.max(drawer.entries.len() - before);
-        assert!(
-            Instant::now() < deadline,
-            "saved session did not finish loading"
-        );
-        if drawer.entries.is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
+    assert_eq!(drawer.entries.len(), crate::activity::CAPACITY);
     assert_eq!(max_page, PAGE_SIZE);
 
     drawer.filter.category = Some(Category::Problem);

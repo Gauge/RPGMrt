@@ -207,6 +207,10 @@ fn migrate_legacy(
         ));
     }
     save_paths(crate::engine::data_for(g), source)?;
+    #[cfg(target_os = "linux")]
+    let _lease = in_app
+        .then(|| crate::platform::reserve_play(source))
+        .transpose()?;
     if in_app {
         // Record the assignment first, so an interrupted rename can be retried
         // for the same target even if the user's configuration changes.
@@ -241,7 +245,13 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// because a suffix proves nothing about where a write lands once the copy has
 /// moved out of the game's own folder.
 pub(crate) fn guard_copy(wd: &Path, original: &Path) -> Result<()> {
-    guard_copy_in(wd, original, &copies_dir())
+    guard_copy_in(wd, original, &copies_dir())?;
+    anyhow::ensure!(
+        directory_at(wd)?,
+        "working copy does not exist: {}",
+        wd.display()
+    );
+    Ok(())
 }
 
 /// The guards, with the copies folder named rather than read from the app dir:
@@ -275,11 +285,12 @@ fn guard_copy_in(wd: &Path, original: &Path, copies: &Path) -> Result<()> {
             wd.display()
         ));
     }
-    if wd.is_dir() {
+    if directory_at(wd)? {
+        let owner = read_source(wd)?
+            .with_context(|| format!("working copy has no source marker: {}", wd.display()))?
+            .original;
         browser::managed_profile_exists(wd)?;
         save_directory_at(&wd.join(".proton"))?;
-    }
-    if let Some(owner) = read_source(wd)?.map(|s| s.original) {
         if !same_path(&owner, original) {
             return Err(anyhow!(
                 "{} was made from {}, not from this game — nothing is written there",
@@ -349,13 +360,13 @@ fn prepare(
         .with_context(|| format!("could not lock {}", lock_path.display()))?;
 
     let wd = copy_path_in(&copies, &original, Some(key));
-    guard_copy(&wd, &original)?;
+    guard_copy_in(&wd, &original, &copies)?;
     recover_rebuild(engine, &copies, &wd, &original, Some(key), log)?;
     let old = copy_path_in(&copies, &original, None);
     if key == canonical_lang_key(configured_target)
         || read_source(&old)?.is_some_and(|s| s.target.as_deref() == Some(key))
     {
-        guard_copy(&old, &original)?;
+        guard_copy_in(&old, &original, &copies)?;
         recover_rebuild(engine, &copies, &old, &original, None, log)?;
         migrate_legacy(g, &old, &wd, &original, key, log)?;
     }
@@ -548,7 +559,16 @@ fn save_paths(engine: &dyn DataAdapter, root: &Path) -> Result<Vec<PathBuf>> {
             let rel = Path::new(base).join(name);
             if engine.is_save_path(&rel) {
                 let path = root.join(&rel);
-                if save_directory_at(&path)? {
+                if engine.save_paths_are_files() {
+                    match metadata_at(&path)? {
+                        Some(meta) if crate::platform::is_link(&meta) => {
+                            return Err(linked_save_error(&path));
+                        }
+                        Some(meta) if meta.is_file() => saves.push(rel),
+                        None => {}
+                        _ => return Err(anyhow!("expected a real file at {}", path.display())),
+                    }
+                } else if save_directory_at(&path)? {
                     // A copied link could otherwise make the game write to the original.
                     check_save_tree(&path)?;
                     saves.push(rel);
@@ -711,6 +731,10 @@ fn recover_rebuild(
             instructions()
         ));
     }
+    #[cfg(target_os = "linux")]
+    let _lease = directory_at(wd)?
+        .then(|| crate::platform::reserve_play(wd))
+        .transpose()?;
     restore_rebuild(engine, stage, wd, original, target, log).with_context(instructions)
 }
 
@@ -873,6 +897,10 @@ fn rebuild(
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
     crate::platform::rebuilding_check(wd)?;
+    #[cfg(target_os = "linux")]
+    let _lease = crate::platform::reserve_play(wd)
+        .context("close the game first before rebuilding the working copy")?;
+    let _capture_edit = crate::observe::lock_capture_edit(wd)?;
     save_paths(engine, wd).context("could not inspect the working copy's saves")?;
     save_paths(engine, original).context("could not inspect the original's saves")?;
     let browser_seed = if mode == CopyMode::ReplaceSaves {
@@ -958,6 +986,14 @@ fn rebuild(
         }
         strip_injection_artifacts(&next, log);
         record_source(&next, original, target)?;
+        #[cfg(target_os = "linux")]
+        {
+            // Publish the same locked inode under the new copy. While the
+            // directory is staged away, a launch cannot open its lease.
+            // A failed rebuild need not recover the lock file itself.
+            let name = crate::game_store::PLAY_LOCK;
+            fs::rename(previous.join(name), next.join(name))?;
+        }
         move_path(&next, wd)?;
         if replace_saves && wd.join(&backup).is_dir() {
             log(&format!(
@@ -1418,6 +1454,7 @@ mod tests {
         // 3 · a copy whose marker names a different game.
         let mine = copies.join("Example.english");
         std::fs::create_dir_all(&mine).unwrap();
+        assert!(guard_copy_in(&mine, &original, &copies).is_err());
         let other_owner = touch(&root.join("other-library/Example"));
         std::fs::write(
             mine.join(SOURCE_MARKER),

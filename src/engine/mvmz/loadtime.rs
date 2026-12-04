@@ -589,7 +589,7 @@ pub(crate) fn file_entry(
 
 /// The first 16 hex digits of the SHA-256 of the original `System.json`.
 pub(crate) fn fingerprint(game: &Game) -> String {
-    std::fs::read(layout::data_path(game, "System.json"))
+    data::read_data_bytes(&layout::data_path(game, "System.json"))
         .map(|bytes| {
             use sha2::Digest;
             let digest = sha2::Sha256::digest(&bytes);
@@ -969,9 +969,9 @@ pub(crate) fn restore_data_files(game: &Game, copy: &Path) -> Result<usize> {
             continue;
         }
         let relative = format!("{}/{name}", game.data_base);
-        let original = std::fs::read(entry.path())?;
+        let original = data::read_data_bytes(&entry.path())?;
         let target = copy.join(&relative);
-        if std::fs::read(&target).ok().as_deref() != Some(original.as_slice()) {
+        if data::read_data_bytes(&target).ok().as_deref() != Some(original.as_slice()) {
             data::write_bytes(copy, &relative, &original)?;
             restored += 1;
         }

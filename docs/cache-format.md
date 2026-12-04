@@ -66,7 +66,7 @@ available. This operation affects every game that uses the selected pair.
 The **Auto fixed** tile reads `cache/autofixed/<pair>/<game>.json`: a JSON
 object with `version: 1` and `fixed`, the lines Auto fix has replaced for that
 game and pair. It is a tally, not a translation — nothing injects from it —
-and **Clear translations for this pair** retires it with the overrides, so the
+and **Clear translations** retires it with the overrides, so the
 tile counts from zero again.
 
 ## Upgrading v1
@@ -126,7 +126,7 @@ Packs carry translation answers, hashes, and translation settings. Game
 files, raw source fields, free-form policy evidence and unrelated cache
 entries stay on the originating machine.
 
-Use the game page’s **⋯** menu, or run:
+Packs are command line only:
 
 ```
 rpgmrt pack export <game> <file.rpgmrt> [--lang <source>] [--target <target>]

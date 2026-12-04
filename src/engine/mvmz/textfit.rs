@@ -8,8 +8,8 @@
 //! It is registered after the game's plugins so its wrappers can extend
 //! theirs. It is parameterised through plugins.js, so the script can be
 //! installed verbatim.
-//! Installation failures are reported and never abort an injection: a game
-//! with clipped text is still a translated game.
+//! Unsafe destinations stop injection. After the paths pass inspection, an
+//! installation failure is reported and the game keeps its original renderer.
 
 use super::{data::dump_plugins_js, plugins::split};
 use crate::config::Settings;
@@ -64,7 +64,7 @@ fn as_usize(v: Option<&Value>, default: usize) -> usize {
 }
 
 /// Translator config keys -> the plugin's parameters, with the reference
-/// tool's defaults (fit messages off, single/multi-line on, floor 12 px).
+/// tool's defaults (fit messages off, single/multi-line on, floor 8 px).
 pub fn params(cfg: &Settings) -> Value {
     let excluded: Vec<Value> = match cfg.extra("text_fit_excluded_windows") {
         Some(Value::String(s)) => s
@@ -1021,7 +1021,7 @@ mod tests {
         }
     }
 
-    /// The plugin is the only game JavaScript this tool authors itself, and a
+    /// This plugin is bundled JavaScript, and a
     /// syntax error in it is silent: the engine drops the file, every text-fit
     /// hook disappears, and the game just looks badly translated. The engine
     /// only ever sees these bytes, so they are compiled here.

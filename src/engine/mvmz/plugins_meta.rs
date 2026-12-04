@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path};
 use std::sync::{LazyLock, OnceLock};
 
+pub(super) const MAX_PLUGIN_PATH: usize = 64;
+
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(super) enum Kind {
     #[default]
@@ -19,19 +21,27 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    fn parse(ty: &str) -> Self {
-        if let Some(item) = ty.strip_suffix("[]") {
-            Self::Array(Box::new(Self::parse(item.trim_end())))
-        } else if let Some(name) = ty.strip_prefix("struct<").and_then(|s| s.strip_suffix('>')) {
-            Self::Struct(name.to_owned())
-        } else {
-            match ty {
-                "string" => Self::Text,
-                "multiline_string" => Self::Multiline,
-                "note" => Self::Note,
-                _ => Self::Token,
+    fn parse(mut ty: &str) -> Self {
+        let mut arrays = 0;
+        while let Some(item) = ty.strip_suffix("[]") {
+            if arrays == MAX_PLUGIN_PATH {
+                return Self::Token;
             }
+            arrays += 1;
+            ty = item.trim_end();
         }
+        let element =
+            if let Some(name) = ty.strip_prefix("struct<").and_then(|s| s.strip_suffix('>')) {
+                Self::Struct(name.to_owned())
+            } else {
+                match ty {
+                    "string" => Self::Text,
+                    "multiline_string" => Self::Multiline,
+                    "note" => Self::Note,
+                    _ => Self::Token,
+                }
+            };
+        (0..arrays).fold(element, |kind, _| Self::Array(Box::new(kind)))
     }
 }
 
@@ -1247,6 +1257,16 @@ pub(super) fn selected_paths(value: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overnested_types_are_refused_before_building_the_type_tree() {
+        let source = format!(
+            "/*:\n * @param Field\n * @type string{}\n */",
+            "[]".repeat(65)
+        );
+        let plugin = Plugin::fixture(&source);
+        assert!(matches!(plugin.meta.params["Field"].kind, Kind::Token));
+    }
 
     #[test]
     fn large_plugin_indexes_field_uses_once() {

@@ -72,7 +72,7 @@ while kill -0 "$install_pid" 2>/dev/null; do
     sleep 30
     qmp screendump "$VM_DIR/install-shots/latest.png" 2>/dev/null || true
     if ((SECONDS - started > 7200)); then
-        die "install did not finish in 2 h; see $VM_DIR/install-shots/latest.png (VNC 127.0.0.1:59$VNC_DISPLAY)"
+        die "install did not finish in 2 h; see $VM_DIR/install-shots/latest.png (VNC 127.0.0.1:$((5900 + VNC_DISPLAY)))"
     fi
 done
 rm -f "$PIDFILE"

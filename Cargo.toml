@@ -1,9 +1,9 @@
 [package]
 name = "rpgmrt"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 default-run = "rpgmrt"
-description = "Translate RPG Maker MV/MZ games with a language model into a playable translated copy, without modifying the original"
+description = "Translate RPG Maker MV, MZ and VX Ace games with a language model into a playable translated copy, without modifying the original"
 license = "MIT"
 repository = "https://github.com/Gauge/RPGMrt"
 homepage = "https://github.com/Gauge/RPGMrt"

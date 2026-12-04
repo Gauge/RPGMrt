@@ -78,14 +78,30 @@ impl History {
             }
         }
         if let Some(result) = receive(&mut self.loading) {
-            match result {
-                Ok((log, warning)) => {
-                    self.log = Some(log);
-                    self.load_notice = warning.map(str::to_owned);
-                }
-                Err(error) => self.load_notice = Some(error),
-            }
+            self.finish_load(result);
         }
+    }
+
+    fn finish_load(&mut self, result: Loaded) {
+        match result {
+            Ok((log, warning)) => {
+                self.log = Some(log);
+                self.load_notice = warning.map(str::to_owned);
+            }
+            Err(error) => self.load_notice = Some(error),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_load(&mut self) {
+        let result = self
+            .loading
+            .take()
+            .expect("a saved session load was started")
+            .recv()
+            .expect("the saved session worker sent a result");
+        self.finish_load(result);
+        assert!(self.log.is_some(), "{:?}", self.load_notice);
     }
 
     pub(super) fn picker(&mut self, ui: &mut egui::Ui) -> bool {

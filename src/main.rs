@@ -27,7 +27,7 @@ use rpgmrt::game_mode::GameMode;
 #[command(
     name = "rpgmrt",
     version = env!("RPGMRT_VERSION"),
-    about = "Translate RPG Maker MZ/MV games with an LLM and run them via Proton"
+    about = "Translate RPG Maker MV, MZ and VX Ace games and play them"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -1556,8 +1556,8 @@ fn switch_mode(
     let copy = workdir::copy_path_for(&game.path, &target);
     let switching = rpgmrt::game_mode::wants_copy(cfg, game) != to_copy
         && workdir::has_target_copy(&copy, &game.path, &target);
-    rpgmrt::game_mode::save_mode(&game.path, mode)?;
     if !switch || !switching {
+        rpgmrt::game_mode::save_mode(&game.path, mode)?;
         return Ok(false);
     }
     let source = flow::game_source_language(cfg, lang, &game.path)?;
@@ -1571,6 +1571,7 @@ fn switch_mode(
         &mut |line: &str| println!("{line}"),
         &pipeline::Ctl::silent(),
     )?;
+    rpgmrt::game_mode::save_mode(&game.path, mode)?;
     println!();
     if let Some(backup) = &done.backup {
         println!(

@@ -230,9 +230,7 @@ fn write_loop(
             let result = store.save(&record);
             pending = lock.lock().unwrap_or_else(|error| error.into_inner());
             pending.writing = false;
-            if let Err(error) = result {
-                pending.error = Some(error);
-            }
+            pending.error = result.err();
             wake.notify_all();
             continue;
         }
@@ -277,8 +275,25 @@ impl Drop for Background {
             pending.closed = true;
             wake.notify_all();
         }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let error = match self.worker.take().map(std::thread::JoinHandle::join) {
+            Some(Err(_)) => Some(anyhow::anyhow!("the seen-list writer stopped unexpectedly")),
+            _ => self
+                .state
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .error
+                .take(),
+        };
+        if let Some(error) = error {
+            let detail = format!("Auto fix: could not save the seen list: {error:#}");
+            eprintln!("{detail}");
+            crate::activity::problem(
+                None,
+                crate::activity::Severity::Warning,
+                &detail,
+                "Some lines may be missing when Auto fix resumes.",
+            );
         }
     }
 }

@@ -127,6 +127,7 @@ pub(crate) struct Feed {
     path: PathBuf,
     offset: u64,
     tail: Vec<u8>,
+    discarding: bool,
 }
 
 impl Feed {
@@ -135,6 +136,7 @@ impl Feed {
             path: crate::game_store::copy_path(copy, EVENTS_FILE),
             offset: 0,
             tail: Vec::new(),
+            discarding: false,
         }
     }
 
@@ -145,17 +147,20 @@ impl Feed {
             return Vec::new();
         };
         let mut events = Vec::new();
-        let mut rows = bytes.split(|byte| *byte == b'\n').peekable();
-        while let Some(row) = rows.next() {
-            if rows.peek().is_none() {
+        for row in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let Some(whole) = row.strip_suffix(b"\n") else {
                 // Hold an incomplete row until the plugin finishes it.
-                self.tail = row.to_vec();
-                if self.tail.len() as u64 > READ_LIMIT {
-                    self.tail.clear();
+                if self.discarding || row.len() as u64 > READ_LIMIT {
+                    // A later chunk may start with a valid-looking suffix.
+                    self.discarding = true;
+                } else {
+                    self.tail = row.to_vec();
                 }
                 break;
+            };
+            if !std::mem::take(&mut self.discarding) && whole.len() as u64 <= READ_LIMIT {
+                events.extend(parse(whole));
             }
-            events.extend(parse(row));
         }
         events
     }
@@ -170,6 +175,7 @@ impl Feed {
             // A new session replaced the file: start over.
             self.offset = 0;
             self.tail.clear();
+            self.discarding = false;
         }
         if meta.len() == self.offset {
             return Ok(None);
@@ -505,6 +511,21 @@ mod tests {
         assert!(feed.read().is_empty());
         fs::create_dir(&path).unwrap();
         assert!(feed.read().is_empty());
+    }
+
+    #[test]
+    fn the_feed_skips_oversized_rows_through_their_newline() {
+        let dir = crate::platform::tests::TestDir::new();
+        for mut bytes in [
+            vec![b' '; READ_LIMIT as usize],
+            vec![b'x'; 2 * READ_LIMIT as usize],
+        ] {
+            let mut feed = Feed::new(&dir.0);
+            bytes.extend(b"{\"v\":1,\"map\":2}\n{\"v\":1,\"map\":4}\n");
+            fs::write(dir.0.join(EVENTS_FILE), bytes).unwrap();
+            let events: Vec<_> = (0..4).flat_map(|_| feed.read()).collect();
+            assert_eq!(events, [Event::Map(4)]);
+        }
     }
 
     fn batch<'a>(map: Option<usize>, scene: Option<usize>, texts: &'a [String]) -> Batch<'a> {

@@ -42,7 +42,13 @@ THIRD-PARTY-LICENSES
   ships with. It is not kept in the source tree, because a checked-in copy
   would drift from Cargo.lock.
 
+CTranslate2 and SentencePiece
+  rpgmrt-ct2, the CPU translation engine in each release archive, is built
+  from CTranslate2 4.9.1 (MIT) and SentencePiece 0.2.1 (Apache-2.0) with the
+  third-party code they vendor. THIRD-PARTY-LICENSES has the licence texts.
+
 Models and runtimes downloaded at run time
   Managed models and the llama.cpp server are not part of this repository or
   the release archives. They are downloaded from pinned addresses when the
   user chooses them; each catalogue entry records the model's licence.
+  On Windows, Self Host also downloads Microsoft's Visual C++ runtime files.

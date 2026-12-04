@@ -316,6 +316,33 @@ impl<'a> SceneBatch<'a> {
     }
 }
 
+/// The unfinished shared answers and scene overrides when a switch drains.
+#[derive(Clone, Default)]
+pub(super) struct Resume {
+    shared: HashSet<String>,
+    scenes: HashMap<String, String>,
+}
+
+impl Resume {
+    pub fn for_batches<'a, 'scene>(batches: impl Iterator<Item = &'a SceneBatch<'scene>>) -> Self
+    where
+        'scene: 'a,
+    {
+        let mut resume = Self::default();
+        for batch in batches {
+            for (index, source) in batch.texts.iter().enumerate() {
+                if batch.local[index] {
+                    let line = batch.lines[index].expect("scene line");
+                    resume.scenes.insert(line.key.clone(), source.clone());
+                } else {
+                    resume.shared.insert(source.clone());
+                }
+            }
+        }
+        resume
+    }
+}
+
 /// The largest batch that shares a request with its neighbours. A
 /// conversation of four or more lines topped up with unrelated lines scored
 /// about one MetricX point worse in the reference check; one- to
@@ -892,6 +919,7 @@ impl<'a> CachePlan<'a> {
         scenes: &'a [Scene<'_>],
         characters: &characters::Index,
         display_only: &BTreeSet<String>,
+        resume: Option<&Resume>,
     ) -> Self {
         let initial_keep_terms = characters.kept_names();
         let mut first_speakers = HashMap::new();
@@ -907,6 +935,14 @@ impl<'a> CachePlan<'a> {
                     && speaker.is_some_and(|name| {
                         *first_speakers.entry(line.source).or_insert(name) != name
                     });
+                if resume.is_some_and(|resume| {
+                    resume
+                        .scenes
+                        .get(&line.key)
+                        .is_none_or(|source| source != line.source)
+                }) {
+                    return false;
+                }
                 needs_character_refresh(
                     cache,
                     line,
@@ -1009,7 +1045,7 @@ pub(super) struct Selection<'a, 'src> {
     pub reviewed_flags: &'a [bool],
     pub stale_sources: &'a HashSet<&'src str>,
     pub priority: &'a HashSet<&'src str>,
-    pub resume: Option<&'a HashSet<String>>,
+    pub resume: Option<&'a Resume>,
 }
 
 pub(super) struct Selected<'a> {
@@ -1034,6 +1070,11 @@ impl<'a, 'src> Selection<'a, 'src> {
         let only = scope.selected();
         let again = scope.again();
         let mut chosen = select_pending(usable_flags, reviewed_flags, again);
+        if let Some(resume) = resume {
+            // A scene override can still be pending after the shared answer
+            // for identical text has finished on the old model.
+            chosen.retain(|i| resume.shared.contains(unique[*i].as_str()));
+        }
         let ordinary: HashSet<_> = chosen.iter().map(|i| unique[*i].as_str()).collect();
         chosen.extend(unique.iter().enumerate().filter_map(|(i, text)| {
             (stale_sources.contains(text.as_str()) && !reviewed_flags[i]).then_some(i)
@@ -1047,33 +1088,29 @@ impl<'a, 'src> Selection<'a, 'src> {
                 !usable_flags[*i] && !reviewed_flags[*i] && only.contains(unique[*i].as_str())
             });
         }
-        // After a model switch the new model asks only what the old one had not
-        // reached, so no finished line is asked twice.
-        if let Some(resume) = resume {
-            chosen.retain(|i| resume.contains(unique[*i].as_str()));
-        }
         let mut pending: Vec<String> = chosen.iter().map(|i| unique[*i].clone()).collect();
         pending.sort_by_key(|text| !priority.contains(text.as_str()));
         // The game title is the first request of a run, so the
         // Library can show it while the rest is translated. It goes through the
         // same checks and is cached like any line. A title that is not extracted
         // (a `package.json` title) is asked only while it has no usable answer.
-        let mut title = title.and_then(|title| {
-            if let Some(at) = pending.iter().position(|text| text == title) {
-                let text = pending.remove(at);
-                pending.insert(0, text);
-                return Some(title.to_owned());
-            }
-            let extra = !again
-                && only.is_none()
-                && resume.is_none_or(|resume| resume.contains(title))
-                && !unique.iter().any(|text| text.as_str() == title)
-                && !assess(cache.get_with_meta(title), title).0;
-            extra.then(|| {
-                pending.insert(0, title.to_owned());
-                title.to_owned()
-            })
-        });
+        let mut title = title
+            .filter(|title| resume.is_none_or(|resume| resume.shared.contains(*title)))
+            .and_then(|title| {
+                if let Some(at) = pending.iter().position(|text| text == title) {
+                    let text = pending.remove(at);
+                    pending.insert(0, text);
+                    return Some(title.to_owned());
+                }
+                let extra = !again
+                    && only.is_none()
+                    && !unique.iter().any(|text| text.as_str() == title)
+                    && !assess(cache.get_with_meta(title), title).0;
+                extra.then(|| {
+                    pending.insert(0, title.to_owned());
+                    title.to_owned()
+                })
+            });
         // The again numbers are read off the flags, before `limit` trims the run:
         // they describe what the cache holds, and a trial run must not look like a
         // cache that is nearly empty.
@@ -1127,7 +1164,10 @@ mod tests {
             .filter(|(i, _)| *i != 3)
             .map(|(_, s)| s.clone())
             .collect();
-        let resume = sources[..4].iter().cloned().collect();
+        let resume = Resume {
+            shared: sources[..4].iter().cloned().collect(),
+            ..Resume::default()
+        };
         let picked = Selection {
             scope: Scope::Live(&offered),
             unique: &unique,
@@ -1140,5 +1180,72 @@ mod tests {
         .run(Some("standalone title"), &cache);
         assert_eq!(picked.pending, ["available"]);
         assert_eq!(picked.title, None);
+    }
+
+    #[test]
+    fn switching_with_a_pending_scene_does_not_reask_its_finished_shared_answer() {
+        let home = TestHome::new();
+        let mut cache =
+            TranslationCache::at(home.path().join("pair.json"), "Japanese", "English").unwrap();
+        let source = "見つけた。".to_owned();
+        cache.put(&source, "I found it.");
+        let line = |key: &str| Line {
+            source: &source,
+            file: "Map001.json",
+            path: &[],
+            offset: None,
+            key: key.into(),
+            command: None,
+            speaker: None,
+            name: false,
+            page: None,
+        };
+        let scenes = [Scene {
+            kind: "Conversation".into(),
+            context: Default::default(),
+            lines: vec![line("shared"), line("scene")],
+        }];
+        let unique = [&source];
+        let stale = HashSet::from(["scene"]);
+        let priority = HashSet::new();
+        let scope = Scope::Translate {
+            again: true,
+            limit: None,
+        };
+        let selection = Selection {
+            scope,
+            unique: &unique,
+            usable_flags: &[true],
+            reviewed_flags: &[false],
+            stale_sources: &HashSet::from([source.as_str()]),
+            priority: &priority,
+            resume: None,
+        };
+        let requests = |picked: &Selected<'_>| {
+            scene_batches(
+                &scenes,
+                &picked.pending,
+                &stale,
+                &picked.ordinary,
+                &priority,
+                (1, 100),
+                false,
+            )
+        };
+        let initial = requests(&selection.run(None, &cache));
+        assert_eq!(initial.len(), 2);
+        assert_eq!(initial[0].local, [false]);
+        assert_eq!(initial[1].local, [true]);
+        let resume = Resume::for_batches(initial[1..].iter());
+        assert_eq!(resume.scenes["scene"], source);
+        let selected_again = Selection {
+            resume: Some(&resume),
+            ..selection
+        }
+        .run(None, &cache);
+        let resumed = requests(&selected_again);
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].lines[0].unwrap().key, "scene");
+        assert_eq!(resumed[0].local, [true]);
     }
 }

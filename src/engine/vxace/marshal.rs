@@ -9,7 +9,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) type Id = usize;
 
@@ -69,10 +69,12 @@ pub(crate) struct Doc {
     nodes: Vec<Node>,
     /// Instance variables stored with `I`, by the node they follow.
     ivars: HashMap<Id, Vec<(Id, Id)>>,
+    shared: HashSet<Id>,
     root: Id,
 }
 
 const MAX_DEPTH: usize = 128;
+const MAX_JSON_ARRAY_INDEX: usize = 100_000;
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -168,10 +170,12 @@ impl<'a> Reader<'a> {
             }
             b'@' => {
                 let index = self.length()?;
-                *self
+                let id = *self
                     .objects
                     .get(index)
-                    .context("invalid Marshal object link")?
+                    .context("invalid Marshal object link")?;
+                self.doc.shared.insert(id);
+                id
             }
             b'I' => {
                 let id = self.node(child)?;
@@ -290,47 +294,54 @@ struct Writer<'d> {
 }
 
 impl Writer<'_> {
-    fn emit(&mut self, id: Id) {
+    fn emit(&mut self, id: Id, depth: usize) -> Result<()> {
+        ensure!(depth < MAX_DEPTH, "Marshal nesting limit exceeded");
         let doc = self.doc;
         let node = &doc.nodes[id];
         match node {
-            Node::Nil => return self.out.push(b'0'),
-            Node::True => return self.out.push(b'T'),
-            Node::False => return self.out.push(b'F'),
+            Node::Nil => return self.scalar(b'0'),
+            Node::True => return self.scalar(b'T'),
+            Node::False => return self.scalar(b'F'),
             Node::Int(n) => {
                 self.out.push(b'i');
-                return write_int(&mut self.out, *n);
+                write_int(&mut self.out, *n);
+                return Ok(());
             }
             Node::Sym(name) => {
                 if let Some(&index) = self.symbols.get(&id) {
                     self.out.push(b';');
-                    return write_int(&mut self.out, index as i32);
+                    write_int(&mut self.out, index as i32);
+                    return Ok(());
                 }
                 let next = self.symbols.len();
                 self.symbols.insert(id, next);
                 let ivars = doc.ivars.get(&id);
                 if ivars.is_some() {
+                    ensure!(depth + 1 < MAX_DEPTH, "Marshal nesting limit exceeded");
                     self.out.push(b'I');
                 }
                 self.out.push(b':');
                 write_bytes(&mut self.out, name);
                 if let Some(ivars) = ivars {
-                    self.pairs(ivars);
+                    self.pairs(ivars, depth + 1)?;
                 }
-                return;
+                return Ok(());
             }
             Node::Decorated { .. } => {}
             _ => {
                 if let Some(&index) = self.objects.get(&id) {
                     self.out.push(b'@');
-                    return write_int(&mut self.out, index as i32);
+                    write_int(&mut self.out, index as i32);
+                    return Ok(());
                 }
                 let next = self.objects.len();
                 self.objects.insert(id, next);
             }
         }
         let ivars = doc.ivars.get(&id);
+        let child = depth + 1 + usize::from(ivars.is_some());
         if ivars.is_some() {
+            ensure!(depth + 1 < MAX_DEPTH, "Marshal nesting limit exceeded");
             self.out.push(b'I');
         }
         match node {
@@ -357,30 +368,30 @@ impl Writer<'_> {
                 self.out.push(b'[');
                 write_int(&mut self.out, items.len() as i32);
                 for &item in items {
-                    self.emit(item);
+                    self.emit(item, child)?;
                 }
             }
             Node::Hash { pairs, default } => {
                 self.out.push(if default.is_some() { b'}' } else { b'{' });
-                self.pairs(pairs);
+                self.pairs(pairs, child)?;
                 if let Some(default) = default {
-                    self.emit(*default);
+                    self.emit(*default, child)?;
                 }
             }
             Node::Object { tag, class, fields } => {
                 self.out.push(*tag);
-                self.emit(*class);
-                self.pairs(fields);
+                self.emit(*class, child)?;
+                self.pairs(fields, child)?;
             }
             Node::UserDump { class, bytes } => {
                 self.out.push(b'u');
-                self.emit(*class);
+                self.emit(*class, child)?;
                 write_bytes(&mut self.out, bytes);
             }
             Node::Wrapped { tag, class, value } | Node::Decorated { tag, class, value } => {
                 self.out.push(*tag);
-                self.emit(*class);
-                self.emit(*value);
+                self.emit(*class, child)?;
+                self.emit(*value, child)?;
             }
             Node::ClassRef { tag, name } => {
                 self.out.push(*tag);
@@ -389,16 +400,23 @@ impl Writer<'_> {
             Node::Nil | Node::True | Node::False | Node::Int(_) | Node::Sym(_) => unreachable!(),
         }
         if let Some(ivars) = ivars {
-            self.pairs(ivars);
+            self.pairs(ivars, depth + 1)?;
         }
+        Ok(())
     }
 
-    fn pairs(&mut self, pairs: &[(Id, Id)]) {
+    fn scalar(&mut self, tag: u8) -> Result<()> {
+        self.out.push(tag);
+        Ok(())
+    }
+
+    fn pairs(&mut self, pairs: &[(Id, Id)], depth: usize) -> Result<()> {
         write_int(&mut self.out, pairs.len() as i32);
         for &(key, value) in pairs {
-            self.emit(key);
-            self.emit(value);
+            self.emit(key, depth)?;
+            self.emit(value, depth)?;
         }
+        Ok(())
     }
 }
 
@@ -413,6 +431,7 @@ impl Doc {
             doc: Doc {
                 nodes: Vec::new(),
                 ivars: HashMap::new(),
+                shared: HashSet::new(),
                 root: 0,
             },
             objects: Vec::new(),
@@ -425,15 +444,15 @@ impl Doc {
         Ok(reader.doc)
     }
 
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut writer = Writer {
             doc: self,
             out: vec![4, 8],
             objects: HashMap::new(),
             symbols: HashMap::new(),
         };
-        writer.emit(self.root);
-        writer.out
+        writer.emit(self.root, 0)?;
+        Ok(writer.out)
     }
 
     pub(crate) fn root(&self) -> Id {
@@ -527,7 +546,15 @@ impl Doc {
         let Some((last, parent_path)) = path.split_last() else {
             return false;
         };
-        let Some(parent) = self.at(parent_path) else {
+        // Detaching a string cannot isolate the edit if any containing object
+        // is also reachable through an alias elsewhere in the game data.
+        let parent = parent_path.iter().try_fold(self.root, |id, seg| {
+            if self.shared.contains(&id) {
+                return None;
+            }
+            self.step(id, seg)
+        });
+        let Some(parent) = parent.filter(|id| !self.shared.contains(id)) else {
             return false;
         };
         let Some(id) = self.step(parent, last) else {
@@ -606,7 +633,7 @@ impl Doc {
     /// their fields (without `@`), integer-keyed hashes become arrays indexed
     /// by key (a map's `events`), and values with no JSON meaning are null.
     pub(crate) fn to_json(&self) -> Result<Value> {
-        let mut fuel = self.nodes.len().saturating_mul(8).max(1 << 16);
+        let mut fuel = self.nodes.len().saturating_mul(8).max(1 << 17);
         self.json(self.root, &mut Vec::new(), &mut fuel)
     }
 
@@ -643,8 +670,16 @@ impl Doc {
                     .map(|&(key, _)| usize::try_from(self.int(key)?).ok())
                     .collect();
                 match keys {
-                    Some(keys) if !pairs.is_empty() && keys.iter().all(|&k| k <= 100_000) => {
-                        let mut items = vec![Value::Null; keys.iter().max().map_or(0, |m| m + 1)];
+                    Some(keys)
+                        if !keys.is_empty() && keys.iter().all(|&k| k <= MAX_JSON_ARRAY_INDEX) =>
+                    {
+                        let slots = keys.iter().max().map_or(0, |m| m + 1);
+                        // A sparse hash materializes even its missing entries.
+                        // Charge those slots before allocating the expanded array.
+                        *fuel = fuel
+                            .checked_sub(slots)
+                            .context("Marshal expansion limit exceeded")?;
+                        let mut items = vec![Value::Null; slots];
                         for (&key, &(_, value)) in keys.iter().zip(pairs) {
                             items[key] = self.json(value, stack, fuel)?;
                         }
@@ -747,6 +782,7 @@ pub(crate) mod tests {
                 doc: Doc {
                     nodes: Vec::new(),
                     ivars: HashMap::new(),
+                    shared: HashSet::new(),
                     root: 0,
                 },
                 objects: Vec::new(),
@@ -795,7 +831,23 @@ pub(crate) mod tests {
     fn an_unchanged_tree_writes_the_same_bytes() {
         let bytes = sample();
         let doc = Doc::parse(&bytes).unwrap();
-        assert_eq!(doc.to_bytes(), bytes);
+        assert_eq!(doc.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn audit_marshal_writer_checks_depth_of_inserted_encoding_wrapper() {
+        let mut bytes = vec![4, 8];
+        for _ in 1..MAX_DEPTH {
+            bytes.extend([b'[', small(1)]);
+        }
+        bytes.extend([b'"', small(1), b'a']);
+        let mut doc = Doc::parse(&bytes).unwrap();
+        assert!(doc.replace_str(&vec![Seg::Idx(0); MAX_DEPTH - 1], "a", "é"));
+        let error = doc.to_bytes().unwrap_err();
+        assert!(
+            error.to_string().contains("Marshal nesting limit exceeded"),
+            "{error:#}"
+        );
     }
 
     #[test]
@@ -805,7 +857,7 @@ pub(crate) mod tests {
         let path = [Seg::Idx(8), Seg::Key("name".into())];
         assert!(!doc.replace_str(&path, "wrong", "Lamp"));
         assert!(doc.replace_str(&path, "lamp", "Lantern"));
-        let written = doc.to_bytes();
+        let written = doc.to_bytes().unwrap();
         let again = Doc::parse(&written).unwrap();
         let name = again.at(&path).unwrap();
         assert_eq!(again.str(name), Some("Lantern"));
@@ -814,7 +866,7 @@ pub(crate) mod tests {
         assert_eq!(again.str(again.at(&[Seg::Idx(1)]).unwrap()), Some("gate"));
         // The later reference now holds the original string itself.
         assert!(written.len() > bytes.len() + 3);
-        assert_eq!(again.to_bytes(), written);
+        assert_eq!(again.to_bytes().unwrap(), written);
     }
 
     /// `[a, b, c]`: `:E => false`, no ivars, and `:encoding` plus another ivar.
@@ -840,14 +892,14 @@ pub(crate) mod tests {
     #[test]
     fn non_ascii_replacements_are_marked_utf8() {
         let bytes = encodings();
-        assert_eq!(Doc::parse(&bytes).unwrap().to_bytes(), bytes);
+        assert_eq!(Doc::parse(&bytes).unwrap().to_bytes().unwrap(), bytes);
         let mut doc = Doc::parse(&bytes).unwrap();
         for (index, old) in ["abc", "def", "ghi"].iter().enumerate() {
             assert!(doc.replace_str(&[Seg::Idx(index)], old, "日本語"));
         }
-        let written = doc.to_bytes();
+        let written = doc.to_bytes().unwrap();
         let again = Doc::parse(&written).unwrap();
-        assert_eq!(again.to_bytes(), written);
+        assert_eq!(again.to_bytes().unwrap(), written);
         for index in 0..3 {
             let id = again.at(&[Seg::Idx(index)]).unwrap();
             assert_eq!(again.str(id), Some("日本語"));
@@ -862,11 +914,23 @@ pub(crate) mod tests {
         // ASCII text keeps the original flag.
         let mut doc = Doc::parse(&bytes).unwrap();
         assert!(doc.replace_str(&[Seg::Idx(0)], "abc", "Yes"));
-        let again = Doc::parse(&doc.to_bytes()).unwrap();
+        let again = Doc::parse(&doc.to_bytes().unwrap()).unwrap();
         assert_eq!(
             again.utf8_flag(again.at(&[Seg::Idx(0)]).unwrap()),
             Some(false)
         );
+    }
+
+    #[test]
+    fn replacing_text_does_not_mutate_a_shared_container() {
+        // Two locations point to the same array. Only the first is a display slot.
+        let mut bytes = vec![4, 8, b'[', small(2), b'[', small(1)];
+        bytes.extend(text("gate", None));
+        bytes.extend([b'@', small(1)]);
+        let mut doc = Doc::parse(&bytes).unwrap();
+
+        assert!(!doc.replace_str(&[Seg::Idx(0), Seg::Idx(0)], "gate", "door"));
+        assert_eq!(doc.to_bytes().unwrap(), bytes);
     }
 
     #[test]
@@ -877,6 +941,22 @@ pub(crate) mod tests {
         assert_eq!(view[5], 1.5);
         assert_eq!(view[7], json!([null, true]));
         assert_eq!(view[8], json!({"name": "lamp"}));
+    }
+
+    #[test]
+    fn json_view_limits_combined_sparse_array_slots() {
+        let mut record = vec![b'{', small(1), b'i'];
+        write_int(&mut record, 90_000);
+        record.push(b'T');
+        let mut standalone = vec![4, 8];
+        standalone.extend_from_slice(&record);
+        let standalone = Doc::parse(&standalone).unwrap().to_json().unwrap();
+        assert_eq!(standalone[90_000], true);
+
+        let mut repeated = vec![4, 8, b'[', small(3)];
+        repeated.extend_from_slice(&record);
+        repeated.extend([b'@', small(1), b'@', small(1)]);
+        assert!(Doc::parse(&repeated).unwrap().to_json().is_err());
     }
 
     #[test]

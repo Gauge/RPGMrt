@@ -118,9 +118,9 @@ impl PlayDisplay {
 }
 
 pub fn require_playable(dir: &Path) -> Result<String> {
-    if let Some(native) = crate::platform::native_linux_executable(dir) {
-        return Ok(native);
-    }
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::launch_executable(dir).map(|exe| exe.name);
+    #[cfg(target_os = "windows")]
     crate::platform::choose_exe(dir).map_err(|error| match error {
         crate::platform::ExeChoiceError::Missing => anyhow!(
             "Play requires a Windows .exe or a native Linux build. No playable executable found in {}.{}",
@@ -315,11 +315,6 @@ fn launch_game_inner(
     let source = crate::workdir::read_source(wd)?
         .context("Play requires a working copy with a source marker. Run rpgmrt inject first.")?;
     crate::workdir::guard_copy(wd, &source.original)?;
-    // The diagnostics copy is aliased before its sandbox starts, where the
-    // original is still visible; every other copy is checked here.
-    if !opts.diagnostic {
-        crate::workdir::alias_launch_copy(wd, &source.original, log)?;
-    }
     let run = format!(
         "{}-{}",
         std::process::id(),
@@ -328,6 +323,18 @@ fn launch_game_inner(
     let nested = opts.gamescope || opts.headless;
     let session =
         crate::platform::GameSession::start(wd, &run, &exe, prefix.is_some(), wineserver, nested)?;
+    #[cfg(target_os = "linux")]
+    if prefix.is_none() {
+        crate::platform::linux::make_executable(wd, Path::new(&exe))?;
+    }
+    // The diagnostics copy is aliased before its sandbox starts, where the
+    // original is still visible; every other copy is checked here.
+    if !opts.diagnostic {
+        crate::workdir::alias_launch_copy(wd, &source.original, log)?;
+    }
+    // The previous monitor may be stopping after its game released Play.
+    // Serialize plugin-list and token edits before starting the process.
+    let capture_edit = crate::observe::lock_capture_edit(wd)?;
     let mut has_boot_guard = false;
     let activity_game = if source.original.is_dir() {
         let game = crate::detect::Game::detect(&source.original.to_string_lossy())?;
@@ -353,15 +360,18 @@ fn launch_game_inner(
             path: source.original,
         }
     };
+    if let Some(capture) = capture {
+        capture.activate(wd)?;
+    } else {
+        crate::observe::disable_stale_plugin(wd, log);
+    }
+    drop(capture_edit);
     if nw_storage {
         crate::platform::browser::initialize_existing(wd, log)?;
         crate::platform::browser::isolate_manifest(wd)?;
     }
     if fontconfig {
         crate::platform::install_font_config(wd, log)?;
-    }
-    if capture.is_none() {
-        crate::observe::disable_stale_plugin(wd, log);
     }
     if let Some(prefix) = &prefix {
         std::fs::create_dir_all(prefix)?;
@@ -383,10 +393,6 @@ fn launch_game_inner(
 
     crate::platform::verify_write(wd, Path::new(GAME_ERRORS))?;
     let error_path = crate::game_store::copy_path(wd, GAME_ERRORS);
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&error_path)?;
     append_event(
         &error_path,
         &run,
@@ -608,10 +614,7 @@ fn launch_game_inner(
     log(&format!("Launched {exe} with {} (pid {pid})", label));
     log(&format!("Game log: {}", log_path.display()));
     if let Some(prefix) = prefix {
-        log(&format!(
-            "Wine prefix: {} (saves live here)",
-            prefix.display()
-        ));
+        log(&format!("Proton data directory: {}", prefix.display()));
     }
     crate::game_store::resume_live(wd);
     Ok(RunningGame {
@@ -736,6 +739,14 @@ impl BootReport {
                 .any(|entry| entry.notice.kind.is_error())
     }
 
+    fn has_blocking_error(&self) -> bool {
+        !self.problems.is_empty()
+            || self.notices.iter().any(|entry| {
+                let kind = entry.notice.kind;
+                kind.is_error() && kind != GameNoticeKind::ConsoleError
+            })
+    }
+
     pub(crate) fn summary(&self) -> String {
         let errors = self.problems.len()
             + self
@@ -772,10 +783,22 @@ fn append_event(path: &Path, run: &str, kind: &str, fields: serde_json::Value) -
     fields.insert("at".into(), chrono::Utc::now().to_rfc3339().into());
     let mut line = serde_json::to_vec(&fields)?;
     line.push(b'\n');
-    OpenOptions::new()
+    let mut log = OpenOptions::new()
+        .read(kind == "start")
+        .create(kind == "start")
         .append(true)
-        .open(path)?
-        .write_all(&line)?;
+        .open(path)?;
+    if kind == "start" && log.metadata()?.len() > 0 {
+        // This launch holds the copy lease. Keep an interrupted record intact
+        // and put the new run on its own line before starting any writers.
+        log.seek(std::io::SeekFrom::End(-1))?;
+        let mut last = [0];
+        log.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            line.insert(0, b'\n');
+        }
+    }
+    log.write_all(&line)?;
     Ok(())
 }
 
@@ -819,17 +842,20 @@ fn report(path: &Path, run: &str, finished: bool) -> Result<BootReport> {
     let mut dialogs = HashMap::new();
     let file = std::fs::File::open(path)
         .with_context(|| format!("reading the game error log {}", path.display()))?;
-    for line in BufReader::new(file).lines() {
+    let mut current = false;
+    for line in BufReader::new(file).split(b'\n') {
         let line = line?;
-        let entry: GameEvent = match serde_json::from_str(&line) {
+        let entry: GameEvent = match serde_json::from_slice(&line) {
             Ok(entry) => entry,
-            // A concurrent reader can see a partial last record.
-            Err(_) if !finished => continue,
+            // A concurrent writer can have a partial last record, and a
+            // past run may have left a torn record before this run began.
+            Err(_) if !finished || !current || ended => continue,
             Err(error) => return Err(error).context("invalid game error log entry"),
         };
         if entry.run != run {
             continue;
         }
+        current = true;
         anyhow::ensure!(entry.v == 1, "unsupported game error record v{}", entry.v);
         ended |= matches!(entry.kind.as_str(), "exit" | "crash");
         if entry.kind == "boot" {
@@ -993,7 +1019,10 @@ impl RunningGame {
                     return Err(error);
                 }
             };
-            if current.has_errors() {
+            // A plugin can catch an error, log it, and continue the game.
+            // Keep recording it, but let the scene checks establish whether
+            // startup actually failed.
+            if current.has_blocking_error() {
                 self.process.stop();
                 break;
             }
@@ -1267,6 +1296,29 @@ mod tests {
         );
         assert_eq!(small.resolutions, [(1024, 600)]);
         assert_eq!(small.size, (1024, 600));
+    }
+
+    #[test]
+    fn a_new_run_survives_an_interrupted_game_log_record() {
+        let path = std::env::temp_dir().join(format!(
+            "rpgmrt-interrupted-game-log-{}",
+            std::process::id()
+        ));
+        let torn = b"{\"v\":1,\"run\":\"older\",\"message\":\"\xe3";
+        std::fs::write(&path, torn).unwrap();
+        append_event(&path, "test", "start", json!({})).unwrap();
+        append_event(&path, "test", "boot", json!({})).unwrap();
+        append_event(&path, "test", "exit", json!({})).unwrap();
+        let boot = report(&path, "test", true);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        assert_eq!(&bytes[..torn.len()], torn);
+        assert_eq!(bytes[torn.len()], b'\n');
+        let boot = boot.unwrap();
+        assert!(boot.title_started && !boot.has_errors());
+        let rows = explore::read_log_records(bytes.as_slice(), "test").unwrap();
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]

@@ -66,15 +66,37 @@ pub(crate) struct GameStore {
 static DIRS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
 
 impl GameStore {
-    pub(crate) fn new(game: &Game, source: &str, target: &str) -> Self {
+    pub(crate) fn remember_translation_dir(game: &Game) {
         let dir = translation_dir(game);
         DIRS.lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .insert(game.path.clone(), dir.clone());
+            .insert(game.path.clone(), dir);
+    }
+
+    pub(crate) fn new(game: &Game, source: &str, target: &str) -> Self {
+        let dir = translation_dir(game);
+        Self::remember_translation_dir(game);
         Self {
             game: game.path.clone(),
             dir,
             copy: crate::workdir::copy_path_for(&game.path, target),
+            name: file_name(source, target),
+        }
+    }
+
+    /// The Library supplies the executable directory on its worker. A
+    /// display lookup must remain cheap even before that entry is available.
+    pub(crate) fn for_display(game: &Path, source: &str, target: &str) -> Self {
+        let dir = DIRS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(game)
+            .cloned()
+            .unwrap_or_else(|| game.to_path_buf());
+        Self {
+            game: game.to_path_buf(),
+            dir,
+            copy: crate::workdir::copy_path_for(game, target),
             name: file_name(source, target),
         }
     }
@@ -467,6 +489,8 @@ pub(crate) fn written_by_rpgmrt(name: &str) -> bool {
             FEED_FILE,
             DIAG_FILE,
             CAPTURE_FILE,
+            // Earlier development builds wrote this lock in the copy.
+            ".rpgmrt-observe.lock",
             LOG_FILE,
             EVENTS_FILE,
             REPORTED,
@@ -546,9 +570,21 @@ pub(crate) fn daily_feed(dir: &Path, day: &str) -> PathBuf {
 
 pub(crate) fn append_jsonl(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut stream = fs::OpenOptions::new()
+        .read(true)
         .create(true)
         .append(true)
         .open(path)?;
+    // Serialize the boundary check and append. Preserve a torn record for
+    // readers to handle as before, but keep it from swallowing the new row.
+    stream.lock()?;
+    if stream.metadata()?.len() > 0 {
+        stream.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        stream.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            stream.write_all(b"\n")?;
+        }
+    }
     stream.write_all(bytes)?;
     Ok(())
 }
@@ -991,12 +1027,28 @@ mod tests {
     }
 
     #[test]
+    fn jsonl_appends_a_new_record_after_a_torn_record() {
+        let dir = TestDir::new();
+        let path = dir.0.join("issues.jsonl");
+        let before = b"{\"v\":1,\"text\":\"first\"}\n{\"v\":1,\"text\":\"torn";
+        fs::write(&path, before).unwrap();
+        let next = b"{\"v\":1,\"text\":\"next\"}\n";
+        append_jsonl(&path, next).unwrap();
+        append_jsonl(&path, next).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            [&before[..], b"\n", next, next].concat()
+        );
+    }
+
+    #[test]
     fn owned_files_are_distinguished_from_game_and_user_inputs() {
         for name in [
             LIVE_TABLE,
             FEED_FILE,
             DIAG_FILE,
             CAPTURE_FILE,
+            ".rpgmrt-observe.lock",
             LOG_FILE,
             EVENTS_FILE,
             REPORTED,
@@ -1067,7 +1119,12 @@ mod tests {
         fs::write(&feed, b"one\ntwo\nth").unwrap();
         let mut cursor = MonitorRead::default();
         assert_eq!(cursor.read(&feed).unwrap(), b"one\ntwo\n");
-        append_jsonl(&feed, b"ree\n").unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&feed)
+            .unwrap()
+            .write_all(b"ree\n")
+            .unwrap();
         assert_eq!(cursor.read(&feed).unwrap(), b"three\n");
         config::atomic_write(&feed, b"two\nthree\nfour\nfive\n").unwrap();
         assert_eq!(cursor.read(&feed).unwrap(), b"four\nfive\n");
@@ -1093,7 +1150,12 @@ mod tests {
         assert_eq!(cursor.read(&feed).unwrap(), b"longer\n");
         config::atomic_write(&feed, b"a partial row").unwrap();
         assert!(cursor.read(&feed).unwrap().is_empty());
-        append_jsonl(&feed, b" completed\n").unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&feed)
+            .unwrap()
+            .write_all(b" completed\n")
+            .unwrap();
         assert_eq!(cursor.read(&feed).unwrap(), b"a partial row completed\n");
     }
 

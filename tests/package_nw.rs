@@ -48,7 +48,10 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn package_nw_game(library: &Path) -> PathBuf {
     let game = library.join("NwFixture");
     let web = game.join("package.nw");
-    write(&game.join("Game.exe"), "NW.js stub");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(
         &web.join("package.json"),
         &json!({"name": "nw-fixture", "main": "index.html"}).to_string(),

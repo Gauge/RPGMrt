@@ -57,21 +57,27 @@ const mapOps = [
 function makeEngine(files, kind) {
     const g = {};
     class XMLHttpRequest {
-        open(method, url) { this._url = url; this.readyState = 1; }
+        open(method, url) { this._url = url; this.readyState = 1; this._json = null; }
         overrideMimeType() {}
         send() {
             this.readyState = 4;
             const file = this._url.split("?")[0];
             this.status = files[file] === undefined ? 404 : 200;
             this._text = files[file];
+            if (this.responseType === "json") {
+                try { this._json = JSON.parse(this._text); } catch (_) { /* Invalid JSON returns null. */ }
+            }
             if (this.onload) { this.onload(); }
         }
     }
     Object.defineProperty(XMLHttpRequest.prototype, "responseText", {
-        configurable: true, get() { return this._text; },
+        configurable: true, get() {
+            if (this.responseType && this.responseType !== "text") throw new Error("InvalidStateError");
+            return this._text;
+        },
     });
     Object.defineProperty(XMLHttpRequest.prototype, "response", {
-        configurable: true, get() { return this._text; },
+        configurable: true, get() { return this.responseType === "json" ? this._json : this._text; },
     });
     g.XMLHttpRequest = XMLHttpRequest;
     const loaded = [];
@@ -172,10 +178,24 @@ for (const kind of ["MV", "MZ"]) {
     xhr.send();
     assert.equal(JSON.parse(xhr.responseText)[1].description, "Restores health.");
     assert.equal(JSON.parse(xhr.response)[1].description, "Restores health.");
+    dataFiles["data/Untranslated.json"] = '{"description":"Original description"}';
+    xhr.open("GET", "data/Untranslated.json");
+    xhr.send();
+    assert.deepEqual(JSON.parse(xhr.responseText), { description: "Original description" });
+    assert.equal(xhr.response, xhr.responseText);
+    delete dataFiles["data/Untranslated.json"];
     const plain = new g.XMLHttpRequest();
     plain.open("GET", "data/Map001.json?x=1");
     plain.send();
     assert.equal(JSON.parse(plain.responseText).events[1].pages[0].list[1].parameters[0], "ONE");
+    const json = new g.XMLHttpRequest();
+    json.open("GET", "data/Items.json");
+    json.responseType = "json";
+    assert.equal(json.response, null);
+    json.send();
+    assert.equal(json.response[1].description, "Restores health.");
+    assert.equal(json.response, json.response, "the same parsed response object is retained");
+    assert.throws(() => json.responseText, /InvalidStateError/);
     g.fetch("data/Items.json").then((response) => response.json()).then((data) => {
         assert.equal(data[1].description, "Restores health.");
         console.log("fetch hook ok");

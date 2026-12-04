@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -1372,9 +1373,8 @@ pub fn prompt_profile(id: &str) -> Result<&'static PromptProfile> {
 ///   answers pass silently. Glossary and names stay in their own labelled
 ///   blocks in the system prompt, and accepted translations are left out
 ///   because examples hurt.
-/// - The schema stays: lesson 6 found models that drift out of format without
-///   it. It fixes the answer's shape, not its length, so a row shift shows as
-///   a count mismatch; an HTTP 400 demotes it for the job as for any profile.
+/// - The schema fixes both the array shape and the reply count. Lesson 6
+///   found models that drift out of format when the schema is absent.
 /// - The minimal English prompt already shipped for the small catalogue models
 ///   (lessons 4 and 7), with the numbered `§N§` markers (lesson 8).
 /// - Thinking off (lesson 7: no gain, double the run time).
@@ -1691,6 +1691,24 @@ impl ManagedModel {
         entry: &'static CatalogueEntry,
         hardware: &Hardware,
         cpu_only: bool,
+        progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+    ) -> Result<Self> {
+        Self::start_cancellable(
+            app_dir,
+            entry,
+            hardware,
+            cpu_only,
+            &AtomicBool::new(false),
+            progress,
+        )
+    }
+
+    pub(super) fn start_cancellable(
+        app_dir: &Path,
+        entry: &'static CatalogueEntry,
+        hardware: &Hardware,
+        cpu_only: bool,
+        cancel: &AtomicBool,
         mut progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<Self> {
         ensure!(
@@ -1726,7 +1744,7 @@ impl ManagedModel {
         };
         if profile.layout.server == RequestServer::Ctranslate2 {
             let model = model.context("CTranslate2 requires a managed model bundle")?;
-            let sidecar = super::ct2::Sidecar::start(&model)?;
+            let sidecar = super::ct2::Sidecar::start(&model, cancel)?;
             return Ok(Self {
                 entry,
                 profile,
@@ -1743,11 +1761,11 @@ impl ManagedModel {
         };
         let server = match (model, &entry.user) {
             (Some(model), _) => {
-                Server::start_sized(app_dir, model, selected, config, sizing, progress)?
+                Server::start_sized(app_dir, model, selected, config, sizing, cancel, progress)?
             }
-            (None, Some(user)) => {
-                Server::start_user_sized(app_dir, &user.path, selected, config, sizing, progress)?
-            }
+            (None, Some(user)) => Server::start_user_sized(
+                app_dir, &user.path, selected, config, sizing, cancel, progress,
+            )?,
             (None, None) => unreachable!("catalogue models are downloaded above"),
         };
         Ok(Self {
@@ -1763,11 +1781,12 @@ impl ManagedModel {
         home: &Path,
         entry: &'static CatalogueEntry,
         executable: &Path,
+        cancel: &AtomicBool,
     ) -> Result<Self> {
         let profile = prompt_profile(&entry.prompt_profile)?;
         if profile.layout.server == RequestServer::Ctranslate2 {
             let sidecar = super::ct2::Sidecar::new(executable.to_owned(), home.to_owned());
-            sidecar.start_process()?;
+            sidecar.start_process(cancel)?;
             return Ok(Self {
                 entry,
                 profile,
@@ -1788,6 +1807,7 @@ impl ManagedModel {
                 max_restarts: 0,
                 ..ServerConfig::default()
             },
+            cancel,
         )?;
         Ok(Self {
             entry,

@@ -141,9 +141,7 @@ pub fn log_api_call(
         }
         m.api_seconds += duration_seconds;
         m.api_retries += retry_count as u64;
-        if let Some(Value::Number(n)) = tok("total_tokens") {
-            m.tokens += n.as_u64().unwrap_or(0);
-        }
+        m.add_tokens(usage.and_then(|usage| usage.get("total_tokens")));
     });
     append_jsonl("api_calls.jsonl", ev);
 }
@@ -263,6 +261,14 @@ pub struct Metrics {
     pub cache_misses: u64,
 }
 
+impl Metrics {
+    fn add_tokens(&mut self, total: Option<&Value>) {
+        self.tokens = self
+            .tokens
+            .saturating_add(total.and_then(Value::as_u64).unwrap_or(0));
+    }
+}
+
 fn metrics<F: FnOnce(&mut Metrics)>(f: F) {
     METRICS.get_or_init(|| Mutex::new(Metrics::default()));
     let m = METRICS.get().unwrap();
@@ -280,6 +286,14 @@ pub fn snapshot() -> Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_reported_tokens_saturate_the_process_total() {
+        let mut m = Metrics::default();
+        m.add_tokens(Some(&json!(u64::MAX)));
+        m.add_tokens(Some(&json!(1)));
+        assert_eq!(m.tokens, u64::MAX);
+    }
 
     #[test]
     fn telemetry_records_support_legacy_and_current_but_refuse_future_versions() {

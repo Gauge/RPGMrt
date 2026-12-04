@@ -120,6 +120,17 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
     cmd.current_dir(wd);
     let nw_storage = super::browser::uses_nw(wd)?;
     if nw_storage {
+        let path = Path::new(&exe);
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            if let Some(app) =
+                super::browser::app_path(&wd.join(parent)).or_else(|| super::browser::app_path(wd))
+            {
+                cmd.arg(super::shown_path(&app));
+            }
+        }
         cmd.arg(super::browser::profile_argument(
             &crate::game_store::copy_path(wd, super::browser::PROFILE),
         ));
@@ -154,19 +165,24 @@ pub(super) fn spawn_game(
     game_job::spawn(cmd, check)
 }
 
-/// Windows keeps no per-copy session state; the job tracks the processes.
-pub(crate) struct GameSession;
+/// The job tracks the processes. Hold the lease until the waiter finishes
+/// recording the exit, so a second Play cannot change the copy mid-session.
+pub(crate) struct GameSession {
+    _lease: fs::File,
+}
 
 impl GameSession {
     pub(crate) fn start(
-        _copy: &Path,
+        copy: &Path,
         _run: &str,
         _exe: &str,
         _under_proton: bool,
         _wineserver: Option<PathBuf>,
         _nested: bool,
     ) -> Result<Self> {
-        Ok(Self)
+        Ok(Self {
+            _lease: super::reserve_play(copy)?,
+        })
     }
 }
 
@@ -492,10 +508,14 @@ mod tests {
         fs::create_dir_all(&deep).unwrap();
         let source = deep.join("source");
         fs::create_dir(&source).unwrap();
-        fs::write(source.join("Game.exe"), "synthetic").unwrap();
+        let executable = include_bytes!("../../tests/fixtures/windows_program.bin");
+        fs::write(source.join("Game.exe"), executable).unwrap();
         let copy = deep.join("copy");
         copy_tree(&source, &copy).unwrap();
-        assert_eq!(fs::read(copy.join("Game.exe")).unwrap(), b"synthetic");
+        assert_eq!(
+            fs::read(copy.join("Game.exe")).unwrap(),
+            executable.as_slice()
+        );
         let command = launch_command(&copy, &LaunchOptions::default()).unwrap();
         let program = command.cmd.get_program().to_string_lossy();
         assert!(program.starts_with(r"\\?\"), "{program}");
@@ -544,6 +564,16 @@ mod tests {
             .to_string()
             .contains("case-insensitive name collision"));
         assert_eq!(fs::read(dir.0.join("Map.json")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn play_sessions_reserve_the_copy_until_the_waiter_releases_it() {
+        let copy = crate::platform::tests::TestDir::new();
+        let launch = || GameSession::start(&copy.0, "run", "Game.exe", false, None, false);
+        let first = launch().unwrap();
+        assert!(launch().is_err());
+        drop(first);
+        assert!(launch().is_ok());
     }
 
     #[test]

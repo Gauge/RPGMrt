@@ -179,17 +179,6 @@ pub(super) fn buttons(
 pub(super) const PLAY_WIDTH: f32 = 142.0;
 const SPLIT_WIDTH: f32 = 120.0;
 
-/// The words the Play button says while a launch job runs. The panel
-/// that used to report this is gone, so the button names the half of the start
-/// the job is in — and the percent only when the pipeline counts something to
-/// take a percent from, because a bar that invents one is worse than a label
-/// that admits it does not know yet.
-///
-/// The word has to be short: the button is `PLAY_WIDTH` wide whatever it says,
-/// and a label that does not fit loses its end to an ellipsis — which is
-/// exactly the digit the user is watching. The test
-/// `the_play_button_never_cuts_the_percentage` keeps the longest thing this can
-/// return inside the button.
 /// The tooltip of the ⋯ menu's "Write translations into a game copy".
 const GAME_COPY_HELP: &str = "Off: the game is translated as it loads, from the translation file \
      beside Game.exe, using a thin working copy.\nOn: a full working copy with edited data \
@@ -202,6 +191,17 @@ const DRAW_TIME_HELP: &str = "On: nothing in the game's memory is translated. Me
      file. Text a plugin builds from pieces may stay untranslated; Auto fix catches it on \
      screen.\nOff: translated as it loads (the default).";
 
+/// The words the Play button says while a launch job runs. The panel
+/// that used to report this is gone, so the button names the half of the start
+/// the job is in — and the percent only when the pipeline counts something to
+/// take a percent from, because a bar that invents one is worse than a label
+/// that admits it does not know yet.
+///
+/// The word has to be short: the button is `PLAY_WIDTH` wide whatever it says,
+/// and a label that does not fit loses its end to an ellipsis — which is
+/// exactly the digit the user is watching. The test
+/// `the_play_button_never_cuts_the_percentage` keeps the longest thing this can
+/// return inside the button.
 pub(super) fn launch_label(snapshot: &pipeline::Snapshot) -> String {
     if snapshot.stage == flow::STARTING_GAME {
         return "Starting…".into();
@@ -473,7 +473,7 @@ impl App {
                 .map(|source| self.translation_file_path(&entry.path, source, &target));
             egui::Grid::new("game_details").num_columns(2).spacing([22.0, 9.0]).show(ui, |ui| {
                 ui.label(dim("Play runs"));
-                if crate::platform::native_linux_executable(&entry.path).is_some() {
+                if entry.native_linux {
                     ui.label(format!("{play} (native Linux build)"));
                 } else {
                     ui.label(play);
@@ -576,6 +576,14 @@ impl App {
             .or_else(|| entry.source.clone())
     }
 
+    /// Why the selected game's language pair can't change.
+    pub(super) fn pair_reason(&self) -> Option<&'static str> {
+        self.game_busy_reason().or_else(|| {
+            self.playing_this()
+                .then_some("Close the game to change the language pair.")
+        })
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, entry: &Entry, progress: Option<&library::Progress>) {
         ui.horizontal(|ui| {
             avatar(ui, original_title(entry), 64.0);
@@ -615,11 +623,7 @@ impl App {
                     )));
                 },
             );
-            let reason = self.game_busy_reason().or_else(|| {
-                self.playing_this()
-                    .then_some("Close the game to change the language pair.")
-            });
-            available_ui(ui, reason, |ui| {
+            available_ui(ui, self.pair_reason(), |ui| {
                 ui.horizontal(|ui| {
                     let before = (self.source.clone(), self.target.clone());
                     language_combo(ui, "game_source", &mut self.source, true);
@@ -892,7 +896,7 @@ impl App {
                 if self.editor_working() {
                     return Some("Wait for the editor to finish.".into());
                 }
-                let target = flow::target_language(&self.cfg);
+                let target = flow::target_language(&self.cfg_form());
                 #[cfg(all(debug_assertions, not(test)))]
                 let preview = self.screenshot_scene("autofix-later");
                 #[cfg(not(all(debug_assertions, not(test))))]
@@ -991,7 +995,12 @@ impl App {
             Action::Stop => self.stop(),
             Action::Continue => self.continue_auto_fix(),
             Action::ForgetSeen => self.confirm_forget = true,
-            Action::Play if self.switching_to().is_some() => {
+            Action::Play
+                if self.switching_to().is_some()
+                    || self
+                        .selected_entry()
+                        .is_some_and(|entry| self.copy_work.contains_key(&entry.path)) =>
+            {
                 if let Some(entry) = self.selected_entry() {
                     self.play_after_switch.insert(entry.path.clone());
                 }
@@ -1096,7 +1105,7 @@ impl App {
     /// executable, or in the working copy's root when the game folder can't
     /// be written.
     fn translation_file_path(&self, game: &Path, source: &str, target: &str) -> PathBuf {
-        let place = crate::engine::mvmz::translation_file::Place::for_path(game, source, target);
+        let place = crate::engine::mvmz::translation_file::Place::for_display(game, source, target);
         #[cfg(all(debug_assertions, not(test)))]
         if self.screenshot_scene("mode-read-only") {
             return place.copy.join(&place.name);
@@ -1109,41 +1118,34 @@ impl App {
     /// Record the game's mode the first time this version sees its working
     /// copy: a copy an earlier version wrote translations into stays a game
     /// copy, so nothing changes under a player mid-game, and a translated
-    /// game keeps its mode when the Settings default changes later.
+    /// game keeps its mode when the Settings default changes later. The copy's
+    /// data files are read on a thread; nothing else uses the copy meanwhile.
     fn remember_mode(&mut self, entry: &Entry, target: &str, translated: bool) {
         if !entry.engine.caps().load_time
             || crate::game_mode::recorded(&self.cfg, &entry.path).is_some()
+            || self.copy_work.contains_key(&entry.path)
             || !self.mode_checked.insert(entry.path.clone())
         {
             return;
         }
-        let Ok(game) = crate::detect::Game::detect(&entry.path.to_string_lossy()) else {
-            return;
-        };
-        let choice = crate::game_mode::existing_mode(&game, target)
-            .or_else(|| translated.then(|| self.game_copy(entry)));
-        if let Some(copy) = choice {
-            self.save_game_copy(&entry.path, copy);
-        }
+        let current = translated.then(|| self.game_copy(entry));
+        let (path, target, tx) = (entry.path.clone(), target.to_owned(), self.tx.clone());
+        let work = std::thread::spawn(move || {
+            let Ok(game) = crate::detect::Game::detect(&path.to_string_lossy()) else {
+                return;
+            };
+            if let Some(copy) = crate::game_mode::existing_mode(&game, &target).or(current) {
+                let _ = tx.send(Msg::ExistingMode(path, copy));
+            }
+        });
+        self.copy_work.insert(entry.path.clone(), work);
     }
 
     pub(super) fn save_game_copy(&mut self, game: &Path, copy: bool) -> bool {
         self.save_mode(game, crate::game_mode::copy_choice(copy))
     }
 
-    fn save_draw_time(&mut self, game: &Path, on: bool) -> bool {
-        use crate::game_mode::GameMode;
-        self.save_mode(
-            game,
-            if on {
-                GameMode::ScreenOnly
-            } else {
-                GameMode::LoadTime
-            },
-        )
-    }
-
-    fn save_mode(&mut self, game: &Path, mode: crate::game_mode::GameMode) -> bool {
+    pub(super) fn save_mode(&mut self, game: &Path, mode: crate::game_mode::GameMode) -> bool {
         match crate::game_mode::save_mode(game, mode) {
             Ok((key, settings)) => {
                 self.cfg
@@ -1180,41 +1182,40 @@ impl App {
 
     /// The ⋯ menu's "Translate on screen only". Between the two thin modes
     /// only the plugin's mode in the working copy's plugin list changes:
-    /// nothing is copied or rebuilt, and saves are untouched.
+    /// nothing is copied or rebuilt, and saves are untouched. The plugin list
+    /// is written on a thread.
     pub(super) fn set_draw_time(&mut self, entry: &Entry, on: bool, has_copy: bool) {
         if self.draw_time(entry) == on || self.draw_time_reason(entry).is_some() {
             return;
         }
-        if !self.save_draw_time(&entry.path, on) {
-            return;
-        }
-        if !has_copy {
-            return;
-        }
-        let mut cfg = self.cfg_form();
-        cfg.playing.translation_mode = Some(if on {
+        let before = self.selected_mode(entry);
+        let mode = if on {
             crate::game_mode::GameMode::ScreenOnly
         } else {
             crate::game_mode::GameMode::LoadTime
-        });
+        };
+        if !self.save_mode(&entry.path, mode) || !has_copy {
+            return;
+        }
+        let mut cfg = self.cfg_form();
+        cfg.playing.translation_mode = Some(mode);
         let target = flow::target_language(&cfg);
-        let switched =
-            crate::detect::Game::detect(&entry.path.to_string_lossy()).and_then(|game| {
-                let copy = workdir::copy_path_for(&entry.path, &target);
+        let path = entry.path.clone();
+        let tx = self.tx.clone();
+        let work = std::thread::spawn(move || {
+            let switched = crate::detect::Game::detect(&path.to_string_lossy()).and_then(|game| {
+                let copy = workdir::copy_path_for(&path, &target);
                 let source = flow::game_source_language(&cfg, None, &game.path)?;
                 let runtime = crate::engine::runtime_for(&game).ok_or_else(|| {
                     anyhow::anyhow!("This engine is always translated in a game copy.")
                 })?;
                 runtime.install_translation_for_play(&game, &copy, &cfg, source.as_deref(), &target)
             });
-        if let Err(error) = switched {
-            // The toggle goes back.
-            self.save_draw_time(&entry.path, !on);
-            self.report_problem(
-                Some(entry),
-                &format!("could not switch the working copy's translation mode: {error:#}"),
-            );
-        }
+            if let Err(error) = switched {
+                let _ = tx.send(Msg::ModeKept(path, before, format!("{error:#}")));
+            }
+        });
+        self.copy_work.insert(entry.path.clone(), work);
     }
 
     /// Why the ⋯ menu's "Write translations into a game copy" can't change.
@@ -1239,26 +1240,46 @@ impl App {
         if self.game_copy(entry) == on || self.game_copy_reason(entry).is_some() {
             return;
         }
-        let target = flow::target_language(&self.cfg_form());
-        if has_copy && !on {
-            let game = crate::detect::Game::detect(&entry.path.to_string_lossy());
-            let copy = workdir::copy_path_for(&entry.path, &target);
-            match game.and_then(|game| crate::game_mode::outside_changes(&game, &copy)) {
-                Ok(changes) if !changes.outside.is_empty() => {
-                    self.confirm_switch = Some((entry.path.clone(), changes.outside));
-                    return;
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    self.report_problem(
-                        Some(entry),
-                        &format!("could not check the working copy's data files: {error:#}"),
-                    );
-                    return;
-                }
+        if !has_copy || on {
+            self.start_switch(entry.path.clone(), on, has_copy);
+            return;
+        }
+        // Comparing every data file takes a while in a large game.
+        let copy = workdir::copy_path_for(&entry.path, &flow::target_language(&self.cfg_form()));
+        let path = entry.path.clone();
+        let tx = self.tx.clone();
+        let work = std::thread::spawn(move || {
+            let changes = crate::detect::Game::detect(&path.to_string_lossy())
+                .and_then(|game| crate::game_mode::outside_changes(&game, &copy))
+                .map(|changes| changes.outside)
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(Msg::OutsideChanges(path, changes));
+        });
+        self.copy_work.insert(entry.path.clone(), work);
+    }
+
+    /// The data files were compared: switch to load-time translation, or ask
+    /// first. Choosing another game meanwhile leaves this one as it was, as it
+    /// does for the question.
+    pub(super) fn outside_changes(&mut self, path: PathBuf, changes: Result<Vec<String>, String>) {
+        // The comparison has sent its answer and is done with the copy.
+        self.copy_work.remove(&path);
+        let entry = self.entries.iter().find(|entry| entry.path == path);
+        match changes {
+            Err(error) => {
+                self.report_problem(
+                    entry,
+                    &format!("could not check the working copy's data files: {error}"),
+                );
+                self.play_after_switch.remove(&path);
+            }
+            _ if self.selected_entry().is_none_or(|entry| entry.path != path) => {}
+            Ok(files) if files.is_empty() => self.start_switch(path, false, true),
+            Ok(files) => {
+                self.play_after_switch.remove(&path);
+                self.confirm_switch = Some((path, files));
             }
         }
-        self.start_switch(entry.path.clone(), on, has_copy);
     }
 
     /// Record the new choice (the toggle shows it straight away) and, for a
@@ -1268,8 +1289,8 @@ impl App {
             .entries
             .iter()
             .find(|entry| entry.path == game)
-            .map(|entry| self.game_copy(entry))
-            .unwrap_or(!on);
+            .map(|entry| self.selected_mode(entry))
+            .unwrap_or(crate::game_mode::copy_choice(!on));
         if !self.save_game_copy(&game, on) {
             return;
         }
@@ -1638,11 +1659,7 @@ impl App {
         #[cfg(not(all(debug_assertions, not(test))))]
         let open_more = false;
         popup_menu(ui, egui::Button::new("⋯"), open_more, 295.0, |ui| {
-            if let Some(running) = self
-                .running
-                .iter()
-                .find(|game| game.path == entry.path && game.process.is_running())
-            {
+            if let Some(running) = self.running.iter().find(|game| game.path == entry.path) {
                 if ui
                     .add(egui::Button::new("Stop game").min_size(egui::vec2(0.0, TOUCH)))
                     .clicked()
@@ -2133,9 +2150,20 @@ impl App {
                         title.to_owned()
                     };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if available(ui, self.game_busy_reason(), egui::Button::new("Retry"))
-                            .clicked()
-                        {
+                        // These need every game's jobs to be done, not only
+                        // this game's.
+                        let reason = if matches!(
+                            kind,
+                            JobKind::ClearCache
+                                | JobKind::Probe
+                                | JobKind::Download
+                                | JobKind::AddModel
+                        ) {
+                            self.busy_reason()
+                        } else {
+                            self.game_busy_reason()
+                        };
+                        if available(ui, reason, egui::Button::new("Retry")).clicked() {
                             self.retry(kind);
                         }
                         if ui.button("Details").clicked() {
@@ -2369,8 +2397,10 @@ fn queued_banner(ui: &mut egui::Ui, count: usize) {
                 ui.colored_label(
                     WARN,
                     format!(
-                        "{} lines seen while playing are queued for the next Translate",
-                        format_count(count)
+                        "{} {} seen while playing {} queued for the next Translate",
+                        format_count(count),
+                        if count == 1 { "line" } else { "lines" },
+                        if count == 1 { "is" } else { "are" }
                     ),
                 );
             });

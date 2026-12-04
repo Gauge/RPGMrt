@@ -130,7 +130,7 @@ impl DownloadStore {
     fn download_catalogue_model(
         &self,
         entry: &'static super::CatalogueEntry,
-        mut progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+        progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
     ) -> Result<VerifiedDownload> {
         let already_downloaded = self.model_state(entry)? == ModelState::Downloaded;
         if !already_downloaded {
@@ -140,17 +140,35 @@ impl DownloadStore {
         let storage = entry
             .bundle_id()
             .map_or(Storage::Models, Storage::ModelBundle);
-        if storage == Storage::Models {
-            return self.download(storage, entry.download.download(), progress);
-        }
         let dir = managed_directory(&self.app_dir, storage)?;
         let _lock = lock(&dir.join(".downloads.lock"))?;
+        self.download_catalogue_locked(entry, &dir, storage, already_downloaded, progress)
+    }
+
+    fn download_catalogue_locked(
+        &self,
+        entry: &'static super::CatalogueEntry,
+        dir: &Path,
+        storage: Storage,
+        already_downloaded: bool,
+        mut progress: impl FnMut(DownloadProgress) -> ControlFlow<()>,
+    ) -> Result<VerifiedDownload> {
         // A concurrent removal can turn verification into a fresh download.
         if already_downloaded && self.model_state(entry)? != ModelState::Downloaded {
             ensure_offered(entry)?;
             self.ensure_licence_accepted(entry)?;
         }
-        Self::download_bundle(entry, &dir, storage, &mut progress, platform::free_space)
+        if storage == Storage::Models {
+            Self::download_in(
+                dir,
+                storage,
+                entry.download.download(),
+                progress,
+                Some(platform::free_space),
+            )
+        } else {
+            Self::download_bundle(entry, dir, storage, &mut progress, platform::free_space)
+        }
     }
 
     fn download_bundle(
@@ -796,6 +814,30 @@ mod tests {
             .set_len(entry.download.bytes)
             .unwrap();
         assert!(store.offered(entry));
+    }
+
+    #[test]
+    fn a_removed_standalone_model_must_still_be_eligible_for_a_new_download() {
+        let home = TestHome::new();
+        let store = DownloadStore::new(home.path());
+        let entry = crate::runtime::catalogue_model("hunyuan-hy-mt2-1-8b").unwrap();
+        let dir = managed_directory(home.path(), Storage::Models).unwrap();
+        let path = dir.join(&entry.download.file_name);
+        File::create(&path)
+            .unwrap()
+            .set_len(entry.download.bytes)
+            .unwrap();
+        let already_downloaded = store.model_state(entry).unwrap() == ModelState::Downloaded;
+        assert!(already_downloaded);
+        store.remove_model(&entry.download.file_name).unwrap();
+
+        let _lock = lock(&dir.join(".downloads.lock")).unwrap();
+        let error = store
+            .download_catalogue_locked(entry, &dir, Storage::Models, already_downloaded, |_| {
+                panic!("a replacement download must be refused before it starts")
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer offered"), "{error}");
     }
 
     #[test]

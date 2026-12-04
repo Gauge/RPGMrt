@@ -33,18 +33,19 @@ look for problems:
   and are never written to `config.json` or to logs.
 - **Network.** RPGMrt only connects to the translator you chose, the standard
   local AI ports on this computer, a private-network scan when you press
-  **Scan network**, and pinned download addresses for catalogue models and
-  the llama.cpp server. There are no update checks and no telemetry uploads.
+  **Scan network**, and pinned download addresses for catalogue models,
+  the llama.cpp server and, on Windows, Microsoft's Visual C++ runtime files. There are no update checks and no telemetry uploads.
   The managed llama.cpp server binds to `127.0.0.1` on a random port.
 - **Model output is untrusted.** Answers from any model are validated as plain
   display strings before they are written into a game's working copy. A
   model answer that could change game code or data structure is a bug.
-- **Translation packs** (`.rpgmrt` files) from other people are untrusted
-  input, parsed and validated on import.
+- **Translation files** and **translation packs** (`.rpgmrt` files) from other
+  people are untrusted input, parsed and validated before use.
 - **Running games.** RPGMrt runs game executables you chose (natively, or
   through Proton on Linux), from a working copy in its data folder. Games run
-  with your user's permissions; RPGMrt does not sandbox normal play. Original
-  game folders are only ever read.
+  with your user's permissions; RPGMrt does not sandbox normal play. In the
+  original game's folder it writes only its
+  [translation file](docs/translation-file.md).
 - **Diagnostics.** **Run Diagnostics** plays a disposable copy of the game. On
   Linux it runs inside Bubblewrap with private network, mount, PID and IPC
   namespaces and a read-only view of the host. A way for a game to escape that

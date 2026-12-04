@@ -241,6 +241,22 @@ fn focus_maps(game: &Game, scratch: &Path, copy: &Path, map: Option<u64>) -> Res
     config::atomic_write(&path, &serde_json::to_vec(&infos)?)
 }
 
+fn selected_proton(wanted: Option<&str>, found: &[PathBuf]) -> Result<Option<PathBuf>> {
+    // The diagnostic worker runs from the copy and needs the same install as
+    // the sandbox overlay, resolved from the requesting process.
+    if let Some(path) = wanted.filter(|wanted| wanted.contains(['/', '\\'])) {
+        return Ok(Some(std::path::absolute(path)?));
+    }
+    Ok(wanted
+        .and_then(|wanted| {
+            found
+                .iter()
+                .find(|path| platform::proton_name(path) == wanted)
+        })
+        .or_else(|| found.first())
+        .cloned())
+}
+
 fn drive(
     request: &Request,
     home: &Path,
@@ -248,21 +264,7 @@ fn drive(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Stage),
 ) -> Result<super::GameRun> {
-    let found = platform::find_protons();
-    let proton = request
-        .proton
-        .as_ref()
-        .and_then(|wanted| {
-            if wanted.contains('/') || wanted.contains('\\') {
-                Some(PathBuf::from(wanted))
-            } else {
-                found
-                    .iter()
-                    .find(|path| platform::proton_name(path) == *wanted)
-                    .cloned()
-            }
-        })
-        .or_else(|| found.first().cloned());
+    let proton = selected_proton(request.proton.as_deref(), &platform::find_protons())?;
     // Only a launch through Proton needs its install inside the sandbox.
     let sandboxed = proton
         .as_deref()
@@ -471,6 +473,41 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_relative_proton_install_runs_from_the_disposable_copy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // The lab sources are read-only during tests, so use a relative path
+        // anchored at cwd through a parent, to a private fixture outside it.
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("rpgmrt-diag-proton-{}", std::process::id())),
+        );
+        let install = dir.0.join("Proton Harness");
+        let script = install.join("proton");
+        write(&script, "#!/bin/sh\nprintf '%s\\n' \"$PWD\"\n");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let copy = dir.0.join("copy");
+        fs::create_dir(&copy).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = cwd
+            .components()
+            .skip(1)
+            .fold(PathBuf::new(), |p, _| p.join(".."))
+            .join(install.strip_prefix("/").unwrap());
+        let proton = selected_proton(relative.to_str(), &[]).unwrap().unwrap();
+        assert!(proton.is_absolute());
+        let output = std::process::Command::new(proton.join("proton"))
+            .current_dir(&copy)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            copy.display().to_string()
+        );
     }
 
     /// The disposable copy is the tree the diagnostics game starts from, so the

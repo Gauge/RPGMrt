@@ -1824,6 +1824,21 @@
                     (scope.source === null || scope.source === text)) {
                     scope.used = true;
                     if (scope.prepared !== null) { return scope.prepared; }
+                    var rows = scope.message && scope.message._texts;
+                    if (richLive && Array.isArray(rows) && text === rows.join("\n")) {
+                        // Use the authored 401 keys at the conversion boundary.
+                        // A startMessage alias can also read allText for its own backlog.
+                        var display = rows.map(substituteRaw);
+                        if (display.some(function(row, i) { return row !== rows[i]; })) {
+                            scope.rawMessageLines = [];
+                            display.forEach(function(row, i) {
+                                row.split("\n").forEach(function() {
+                                    scope.rawMessageLines.push(row !== rows[i]);
+                                });
+                            });
+                            arguments[0] = display.join("\n");
+                        }
+                    }
                     var converted = convert.apply(this, arguments);
                     if (!scope.rawMessageLines) { return substituteRich(converted); }
                     var lines = converted.split("\n");
@@ -3256,28 +3271,6 @@
     }
 
     if (typeof Game_Message !== "undefined" && Game_Message.prototype.allText) {
-        var allMessageText = Game_Message.prototype.allText;
-        Game_Message.prototype.allText = function() {
-            var text = allMessageText.apply(this, arguments);
-            var scope = activeConversion;
-            var rows = this._texts;
-            if (!richLive || !scope || scope.message !== this || !Array.isArray(rows) ||
-                rows.join("\n") !== text) { return text; }
-            // Match the same authored 401 parameter the injector replaces.
-            // A four-line page contains four keys, one per queued string.
-            var display = rows.map(substituteRaw);
-            if (!display.some(function(row, i) { return row !== rows[i]; })) { return text; }
-            scope.rawMessageLines = [];
-            display.forEach(function(row, i) {
-                row.split("\n").forEach(function() {
-                    scope.rawMessageLines.push(row !== rows[i]);
-                });
-            });
-            return display.join("\n");
-        };
-    }
-
-    if (typeof Game_Message !== "undefined" && Game_Message.prototype.allText) {
         var reportedText = Game_Message.prototype.allText;
         Game_Message.prototype.allText = function() {
             var text = reportedText.apply(this, arguments);
@@ -3371,11 +3364,12 @@
                 message: typeof $gameMessage !== "undefined" ? $gameMessage : null
             };
             this._ttfScale = null;
-            drawWithConversion(this, scope, _startMessage, arguments);
+            var result = drawWithConversion(this, scope, _startMessage, arguments);
             var state = this._textState;
-            if (!this.contents || !state || typeof state.text !== "string") { return; }
+            if (!this.contents || !state || typeof state.text !== "string") { return result; }
             fitMessageState(this, scope, state);
             noteMessage(this, state._ttfUnwrapped);
+            return result;
         };
         // Wrap and fit a converted message text state: the engine's start,
         // and a live redraw on the open window.

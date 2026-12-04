@@ -322,7 +322,8 @@ fn prefer_gamescope_gpu(args: &mut Vec<OsString>, model: Option<&str>) {
 }
 
 pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<LaunchCommand> {
-    let nw_storage = browser::uses_nw(wd)?;
+    let Executable { name: exe, backend } = launch_executable(wd)?;
+    let nw_storage = matches!(backend, Backend::Native(_)) || browser::has_nw_app(wd)?;
     let gpu = if opts.game_gpu.is_some_and(|id| id != "auto") || opts.translating_gpu.is_some() {
         let hardware = crate::runtime::Hardware::detect();
         let light = crate::detect::Game::detect(&wd.to_string_lossy())
@@ -346,84 +347,62 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
         .zip(gpu.as_ref())
         .filter(|(id, gpu)| *id != "auto" && gpu.matches_identity(id))
         .map(|(_, gpu)| gpu.name.clone());
-    let mut fallback = None;
-    if let Some(exe) = native_linux_executable(wd) {
-        use execstack::Compatibility;
-        let compatibility = execstack::for_bundle(wd).context("checking the bundled libnode.so")?;
-        if compatibility == Compatibility::Unavailable {
-            fallback = Some(
-                "the bundled libnode.so requires an executable stack that glibc 2.41 cannot enable",
-            );
-        } else {
-            let mut argv = Vec::new();
-            if let Some(app) = native_app_path(wd) {
-                argv.push(app.into_os_string());
-            }
-            argv.push(browser::profile_argument(&crate::game_store::copy_path(
-                wd,
-                browser::PROFILE,
-            )));
-            if opts.headless || opts.diagnostic {
-                argv.push("--mute-audio".into());
-            }
-            let mut cmd = Command::new(game_program(
-                wd.join(&exe),
-                opts,
-                gamescope_model.as_deref(),
-                &mut argv,
-            )?);
-            cmd.current_dir(wd).process_group(0).args(argv);
-            // Native NW.js already fills gamescope; only Wine draws a caption.
-            cmd.env_remove(GAMESCOPE_FILL_ENV);
-            if let Some(gpu) = &gpu {
-                apply_game_gpu(&mut cmd, gpu);
-            }
-            if opts.headless || opts.diagnostic {
-                mute_test_audio(&mut cmd);
-            }
-            // An old bundled fontconfig cannot read this system's
-            // configuration; a setting of the person's own is kept. The file
-            // itself is written by the launcher after the copy is checked.
-            let fonts = std::env::var_os(fontconfig::ENV).is_none() && fontconfig::needed(wd);
-            if fonts {
-                cmd.env(fontconfig::ENV, fontconfig::file(wd));
-            }
-            if compatibility == Compatibility::Enable {
-                cmd.env(
-                    "GLIBC_TUNABLES",
-                    execstack::tunables(std::env::var_os("GLIBC_TUNABLES").as_deref()),
-                );
-            }
-            return Ok(LaunchCommand {
-                cmd,
-                exe,
-                label: game_gpu_label("native Linux build".into(), gpu.as_ref()),
-                manual_game_gpu,
-                prefix: None,
-                proton: None,
-                nw_storage,
-                wineserver: None,
-                fontconfig: fonts,
-            });
+    if let Backend::Native(compatibility) = backend {
+        let executable = wd.join(&exe);
+        let bin_dir = executable.parent().unwrap_or(wd);
+        let mut argv = Vec::new();
+        if let Some(app) = browser::app_path(bin_dir).or_else(|| browser::app_path(wd)) {
+            argv.push(app.into_os_string());
         }
+        argv.push(browser::profile_argument(&crate::game_store::copy_path(
+            wd,
+            browser::PROFILE,
+        )));
+        if opts.headless || opts.diagnostic {
+            argv.push("--mute-audio".into());
+        }
+        let mut cmd = Command::new(game_program(
+            executable.clone(),
+            opts,
+            gamescope_model.as_deref(),
+            &mut argv,
+        )?);
+        cmd.current_dir(wd).process_group(0).args(argv);
+        // Native NW.js already fills gamescope; only Wine draws a caption.
+        cmd.env_remove(GAMESCOPE_FILL_ENV);
+        if let Some(gpu) = &gpu {
+            apply_game_gpu(&mut cmd, gpu);
+        }
+        if opts.headless || opts.diagnostic {
+            mute_test_audio(&mut cmd);
+        }
+        // An old bundled fontconfig cannot read this system's
+        // configuration; a setting of the person's own is kept. The file
+        // itself is written by the launcher after the copy is checked.
+        let fonts =
+            std::env::var_os(fontconfig::ENV).is_none() && fontconfig::needed(wd, &executable);
+        if fonts {
+            cmd.env(fontconfig::ENV, fontconfig::file(wd));
+        }
+        if compatibility == execstack::Compatibility::Enable {
+            cmd.env(
+                "GLIBC_TUNABLES",
+                execstack::tunables(std::env::var_os("GLIBC_TUNABLES").as_deref()),
+            );
+        }
+        return Ok(LaunchCommand {
+            cmd,
+            exe,
+            label: game_gpu_label("native Linux build".into(), gpu.as_ref()),
+            manual_game_gpu,
+            prefix: None,
+            proton: None,
+            nw_storage,
+            wineserver: None,
+            fontconfig: fonts,
+        });
     }
 
-    let exe = if let Some(reason) = fallback {
-        fs::read_dir(wd)?
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .find(|name| name.eq_ignore_ascii_case("Game.exe") && wd.join(name).is_file())
-            .with_context(|| format!("Cannot launch the native build because {reason}. This release has no Game.exe for Proton."))?
-    } else {
-        super::choose_exe(wd).map_err(|error| match error {
-            super::ExeChoiceError::Missing => anyhow!(
-                "Play requires a Windows .exe or a native Linux build. No playable executable found in {}.{}",
-                wd.display(),
-                super::macos_release_note(wd)
-            ),
-            ambiguous => anyhow!("Cannot start the game in {}: {ambiguous}", wd.display()),
-        })?
-    };
     let protons = find_protons();
     if protons.is_empty() && opts.proton.is_none() {
         return Err(anyhow!(crate::requirements::NO_PROTON));
@@ -452,16 +431,27 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
                 "Proton's Z: drive must point to / to use the working copy's NW.js profile"
             );
         }
+        let wine_path = |path: &Path| -> Result<PathBuf> {
+            let path = path
+                .to_str()
+                .context("NW.js cannot use a non-Unicode path under Proton")?;
+            anyhow::ensure!(
+                !path.contains('\\'),
+                "NW.js cannot use a folder with a backslash in its name under Proton"
+            );
+            Ok(PathBuf::from(format!("Z:{}", path.replace('/', "\\"))))
+        };
+        if let Some(parent) = Path::new(&exe)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            if let Some(app) = browser::app_path(&wd.join(parent)).or_else(|| browser::app_path(wd))
+            {
+                argv.push(wine_path(&app)?.into_os_string());
+            }
+        }
         let profile = crate::game_store::copy_path(wd, browser::PROFILE);
-        let path = profile
-            .to_str()
-            .context("NW.js cannot use a non-Unicode path under Proton")?;
-        anyhow::ensure!(
-            !path.contains('\\'),
-            "NW.js cannot use a folder with a backslash in its name under Proton"
-        );
-        let mapped = PathBuf::from(format!("Z:{}", path.replace('/', "\\")));
-        argv.push(browser::profile_argument(&mapped));
+        argv.push(browser::profile_argument(&wine_path(&profile)?));
         if opts.headless || opts.diagnostic {
             argv.push("--mute-audio".into());
         }
@@ -512,12 +502,7 @@ pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<Launch
         cmd,
         exe,
         proton: Some(label.clone()),
-        label: game_gpu_label(
-            fallback.map_or(label.clone(), |reason| {
-                format!("{label} (Windows build because {reason})")
-            }),
-            gpu.as_ref(),
-        ),
+        label: game_gpu_label(backend.proton_label(&label), gpu.as_ref()),
         manual_game_gpu,
         prefix: Some(compat),
         nw_storage,
@@ -670,37 +655,127 @@ fn game_program(
     Ok(gamescope)
 }
 
-/// The app argument for a native NW.js build. Started without one, older
-/// NW.js finds its package beside the executable and shows nothing when that
-/// folder's path contains a space, so name the package it would have found:
-/// the folder with `package.json`, or a `package.nw` folder.
-fn native_app_path(dir: &Path) -> Option<PathBuf> {
-    if dir.join("package.json").is_file() {
-        Some(dir.to_path_buf())
-    } else {
-        let packed = dir.join("package.nw");
-        packed.is_dir().then_some(packed)
-    }
-}
-
 pub(crate) fn install_font_config(copy: &Path, log: &mut dyn FnMut(&str)) -> Result<()> {
     fontconfig::install(copy, log).context("writing the game's font configuration")
 }
 
-pub(super) fn native_linux_executable(dir: &Path) -> Option<String> {
+pub(crate) fn make_executable(copy: &Path, relative: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let nw = fs::metadata(dir.join("nw")).ok()?;
-    (dir.join("Game.desktop").is_file() && nw.is_file() && nw.permissions().mode() & 0o111 != 0)
-        .then(|| "nw".into())
+    let path = copy.join(relative);
+    let mode = path.metadata()?.permissions().mode();
+    if mode & 0o100 == 0 {
+        super::verify_write(copy, relative)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o100))?;
+    }
+    Ok(())
 }
 
-/// Whether `game_command` launches this copy through Proton: it has no
-/// native Linux build, or the bundled one cannot run on this glibc.
+const EXECSTACK_UNAVAILABLE: &str =
+    "the bundled libnode.so requires an executable stack that glibc 2.41 cannot enable";
+
+enum Backend {
+    Native(execstack::Compatibility),
+    Proton { execstack_fallback: bool },
+}
+
+impl Backend {
+    fn proton_label(&self, label: &str) -> String {
+        if matches!(
+            self,
+            Self::Proton {
+                execstack_fallback: true
+            }
+        ) {
+            format!("{label} (Windows build because {EXECSTACK_UNAVAILABLE})")
+        } else {
+            label.to_owned()
+        }
+    }
+}
+
+pub(crate) struct Executable {
+    pub(crate) name: String,
+    backend: Backend,
+}
+
+pub(crate) fn launch_executable(dir: &Path) -> Result<Executable> {
+    executable_for(dir, execstack::for_bundle)
+}
+
+fn executable_for(
+    dir: &Path,
+    compatibility: impl FnOnce(&Path, &Path) -> std::io::Result<execstack::Compatibility>,
+) -> Result<Executable> {
+    use super::{
+        exe::{self, Format, Inventory},
+        ExeChoiceError,
+    };
+    let inventory = std::cell::OnceCell::new();
+    let select = |format| {
+        inventory
+            .get_or_init(|| Inventory::read(dir))
+            .as_ref()
+            .map_err(Clone::clone)?
+            .select(format)
+    };
+    let native = if dir
+        .canonicalize()
+        .is_ok_and(|root| exe::legacy_native(&root))
+    {
+        Ok("nw".to_owned())
+    } else {
+        select(Format::Linux)
+    };
+    let mut blocked = false;
+    if let Ok(name) = &native {
+        let path = dir.join(name);
+        let bundle = path.parent().unwrap_or(dir);
+        let compatibility =
+            compatibility(bundle, dir).context("checking the bundled libnode.so")?;
+        blocked = compatibility == execstack::Compatibility::Unavailable;
+        if !blocked {
+            return Ok(Executable {
+                name: name.clone(),
+                backend: Backend::Native(compatibility),
+            });
+        }
+    }
+    match select(Format::Windows) {
+        Ok(name) => Ok(Executable {
+            name,
+            backend: Backend::Proton {
+                execstack_fallback: blocked,
+            },
+        }),
+        Err(error) => {
+            if let Err(tie @ ExeChoiceError::NativeAmbiguous(_)) = native {
+                return Err(anyhow!("Cannot start the game in {}: {tie}", dir.display()));
+            }
+            if blocked {
+                return Err(anyhow!("Cannot launch the native build because {EXECSTACK_UNAVAILABLE}. Windows fallback: {error}"));
+            }
+            if error == ExeChoiceError::Missing {
+                return Err(anyhow!(
+                    "Play requires a Windows .exe or a native Linux build. No playable executable found in {}.{}",
+                    dir.display(), super::macos_release_note(dir)
+                ));
+            }
+            Err(anyhow!(
+                "Cannot start the game in {}: {error}",
+                dir.display()
+            ))
+        }
+    }
+}
+
+pub(super) fn native_linux_executable(dir: &Path) -> Option<String> {
+    let executable = launch_executable(dir).ok()?;
+    matches!(executable.backend, Backend::Native(_)).then_some(executable.name)
+}
+
+/// Whether this copy uses Proton, including the glibc fallback.
 pub(super) fn launches_with_proton(dir: &Path) -> bool {
-    native_linux_executable(dir).is_none()
-        || execstack::for_bundle(dir).map_or(true, |compatibility| {
-            compatibility == execstack::Compatibility::Unavailable
-        })
+    launch_executable(dir).is_ok_and(|exe| matches!(exe.backend, Backend::Proton { .. }))
 }
 
 pub(super) fn app_dir() -> PathBuf {
@@ -849,6 +924,8 @@ fn which(prog: &str) -> Option<PathBuf> {
     std::env::split_paths(&path)
         .map(|d| d.join(prog))
         .find(|p| p.is_file())
+        // The child starts in the copy, while PATH was checked here.
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 fn steam_roots(home: &Path) -> Vec<PathBuf> {
@@ -1119,6 +1196,143 @@ mod tests {
                 "Proton 11.0 Beta",
                 "Proton Experimental"
             ]
+        );
+    }
+
+    #[test]
+    fn renamed_nw_launchers_use_evidence_and_share_an_app_only_when_it_matches() {
+        let root = TestDir::new();
+        let dir = &root.0;
+        fs::create_dir(dir.join("lib")).unwrap();
+        fs::write(dir.join("lib/libnw.so"), b"fixture runtime").unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"fixture","main":"index.html"}"#,
+        )
+        .unwrap();
+        // An ELF64 PIE with a .dynamic section linked to a dynamic string table.
+        let executable = |name, dependency: &[u8]| {
+            let mut bytes = vec![0; 376];
+            bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            bytes[16..20].copy_from_slice(&[3, 0, 62, 0]);
+            bytes[24] = 1;
+            bytes[32..40].copy_from_slice(&320u64.to_le_bytes());
+            bytes[40] = 64;
+            bytes[52] = 64;
+            bytes[54] = 56;
+            bytes[56] = 1;
+            bytes[58] = 64;
+            bytes[60] = 3;
+            bytes[132] = 6; // SHT_DYNAMIC
+            bytes[152..160].copy_from_slice(&256u64.to_le_bytes());
+            bytes[160] = 32;
+            bytes[168] = 2; // String-table section index.
+            bytes[196] = 3; // SHT_STRTAB
+            bytes[216..224].copy_from_slice(&288u64.to_le_bytes());
+            bytes[224] = 32;
+            bytes[256] = 1; // DT_NEEDED
+            bytes[264] = 1;
+            bytes[289..289 + dependency.len()].copy_from_slice(dependency);
+            bytes[320] = 3; // PT_INTERP
+            fs::write(dir.join(name), bytes).unwrap();
+            fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        executable("crashpad_handler", b"libnw.so");
+        executable("unrelated", b"libc.so.6");
+        executable("Asset.json", b"libnw.so");
+        assert!(native_linux_executable(dir).is_none());
+        executable("Game Settings", b"libnw.so");
+        assert_eq!(
+            crate::runner::require_playable(dir).unwrap(),
+            "Game Settings"
+        );
+        fs::remove_file(dir.join("Game Settings")).unwrap();
+        executable("Sample Launcher", b"libnw.so");
+        let launcher = dir.join("Sample Launcher");
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            crate::runner::require_playable(dir).unwrap(),
+            "Sample Launcher"
+        );
+        assert_eq!(
+            launcher.metadata().unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let linked = dir.join("fixture-linked-original");
+        fs::hard_link(&launcher, &linked).unwrap();
+        make_executable(dir, Path::new("Sample Launcher")).unwrap();
+        assert_eq!(
+            linked.metadata().unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            launcher.metadata().unwrap().permissions().mode() & 0o777,
+            0o744
+        );
+        fs::remove_file(linked).unwrap();
+        assert!(!launches_with_proton(dir));
+        let launch = super::super::launch_command(dir, &LaunchOptions::default()).unwrap();
+        assert_eq!(launch.cmd.get_program(), dir.join("Sample Launcher"));
+        assert!(launch.proton.is_none());
+        executable("Second Launcher", b"libnw.so");
+        assert_eq!(
+            crate::runner::require_playable(dir).unwrap(),
+            "Sample Launcher"
+        );
+        fs::write(
+            dir.join("Launch.desktop"),
+            "[Desktop Entry]\nExec=\"./Second Launcher\"",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::runner::require_playable(dir).unwrap(),
+            "Second Launcher"
+        );
+        fs::remove_file(dir.join("Launch.desktop")).unwrap();
+        for (folder, name) in [("One", "Sample Launcher"), ("Two", "Second Launcher")] {
+            fs::create_dir(dir.join(folder)).unwrap();
+            fs::rename(dir.join(name), dir.join(folder).join(name)).unwrap();
+            fs::copy(
+                dir.join("package.json"),
+                dir.join(folder).join("package.json"),
+            )
+            .unwrap();
+        }
+        let error = crate::runner::require_playable(dir)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("several programs")
+                && error.contains("One/Sample Launcher, Two/Second Launcher"),
+            "{error}"
+        );
+        fs::write(
+            dir.join("Game.exe"),
+            include_bytes!("../../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
+        assert_eq!(crate::runner::require_playable(dir).unwrap(), "Game.exe");
+        assert!(launches_with_proton(dir));
+    }
+
+    #[test]
+    fn proton_label_explains_execstack_fallback() {
+        let root = TestDir::new();
+        let dir = &root.0;
+        fs::write(dir.join("Game.desktop"), b"[Desktop Entry]").unwrap();
+        fs::write(dir.join("nw"), b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(dir.join("nw"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            dir.join("Game.exe"),
+            include_bytes!("../../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
+        let selected =
+            executable_for(dir, |_, _| Ok(execstack::Compatibility::Unavailable)).unwrap();
+        assert_eq!(selected.name, "Game.exe");
+        assert_eq!(
+            selected.backend.proton_label("Proton"),
+            format!("Proton (Windows build because {EXECSTACK_UNAVAILABLE})")
         );
     }
 

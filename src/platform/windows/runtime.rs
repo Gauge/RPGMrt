@@ -7,7 +7,6 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::ptr;
@@ -21,13 +20,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     FILE_FLAG_OPEN_REPARSE_POINT,
 };
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-};
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+    GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 
@@ -83,9 +77,7 @@ pub(crate) fn remove_file_in(dir: &Path, name: &str) -> Result<()> {
     }
 }
 
-pub(crate) struct ServerJob {
-    _handle: OwnedHandle,
-}
+pub(crate) type ServerJob = super::game_job::GameJob;
 
 pub(crate) type SidecarJob = super::game_job::GameJob;
 
@@ -98,44 +90,18 @@ pub(crate) fn spawn_server(
     command: &mut Command,
     _library_dir: &Path,
 ) -> Result<(Child, ServerJob)> {
-    // A non-inheritable job ends the server if the supervisor process exits.
-    let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error()).context("creating the managed server job");
-    }
-    // The successful call transferred ownership of this handle.
-    let job = OwnedHandle::from_raw_handle_checked(raw)?;
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if unsafe {
-        SetInformationJobObject(
-            raw,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error()).context("setting managed server job limits");
-    }
-    let mut child = command
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(server_start_error)?;
-    // Both handles are live for the call and the job survives for this session.
-    if unsafe { AssignProcessToJobObject(raw, child.as_raw_handle()) } == 0 {
-        let error = io::Error::last_os_error();
-        if child.try_wait()?.is_none() {
-            child
-                .kill()
-                .context("stopping a server that could not join its job")?;
-            child
-                .wait()
-                .context("reaping a server that could not join its job")?;
-        }
-        return Err(error).context("could not attach llama-server.exe to its Windows job");
-    }
-    Ok((child, ServerJob { _handle: job }))
+    spawn_server_with(command, |command| {
+        command.spawn().map_err(server_start_error)
+    })
+}
+
+fn spawn_server_with(
+    command: &mut Command,
+    spawn: impl FnOnce(&mut Command) -> Result<Child>,
+) -> Result<(Child, ServerJob)> {
+    let (child, job) =
+        super::game_job::spawn_in_job_with(command, true, "llama-server.exe", spawn)?;
+    Ok((child, job.expect("a kill-on-close job is mandatory")))
 }
 
 trait CheckedHandle {
@@ -390,6 +356,43 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_server_cannot_run_before_it_is_assigned_to_its_job() {
+        use std::time::{Duration, Instant};
+
+        const CHILD: &str = "RPGMRT_SERVER_JOB_TEST_CHILD";
+        const EXIT_CODE: i32 = 23;
+        if std::env::var_os(CHILD).is_some() {
+            std::process::exit(EXIT_CODE);
+        }
+
+        // Re-run this test as the child so the exit code is independent of
+        // how the host's command interpreter handles its command line.
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "platform::windows::runtime::tests::a_server_cannot_run_before_it_is_assigned_to_its_job",
+            ])
+            .env(CHILD, "1");
+        let (mut child, _job) = spawn_server_with(&mut command, |command| {
+            let mut child = command.spawn().map_err(server_start_error)?;
+            // A runnable fixture exits immediately. Keep the assignment
+            // pending long enough to see it run if suspension is missing.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                assert!(
+                    child.try_wait()?.is_none(),
+                    "server ran before job assignment"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(child)
+        })
+        .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(EXIT_CODE));
     }
 
     #[test]

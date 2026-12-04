@@ -305,6 +305,7 @@ fn stage_system(app: &mut App, scene: &str) {
                 started: false,
                 last_started: None,
                 package_nw: false,
+                native_linux: false,
             }];
             app.selected = Some(0);
         }
@@ -898,6 +899,7 @@ fn stage(app: &mut App, scene: &str, keep: &mut Vec<Sender<Msg>>) {
                 started: false,
                 last_started: None,
                 package_nw: false,
+                native_linux: false,
             }];
             app.selected = Some(0);
         }
@@ -1045,6 +1047,7 @@ fn stage_activity(app: &mut App, scene: &str, seeded: &mut bool) {
         started: false,
         last_started: None,
         package_nw: false,
+        native_linux: false,
     };
     app.entries = vec![
         sample("Lumière du Lac", Some("Lake Light"), "Sample A", 1264),
@@ -1279,6 +1282,7 @@ fn stage_library(app: &mut App, scene: &str) {
         started: started.is_some(),
         last_started: started.and_then(minutes),
         package_nw: false,
+        native_linux: false,
     };
     let folder = |name: &str, engine, note: &str| Entry {
         path: PathBuf::from("synthetic").join(name),
@@ -1296,6 +1300,7 @@ fn stage_library(app: &mut App, scene: &str) {
         started: false,
         last_started: None,
         package_nw: false,
+        native_linux: false,
     };
     app.entries = vec![
         game(

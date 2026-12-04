@@ -449,6 +449,7 @@ fn scan(
 
 pub fn export(game: &Path, path: &Path, cfg: &Settings, source: &str, target: &str) -> Result<()> {
     let game = game_from_original(game)?;
+    ensure!(game.engine.is_mv_mz(), "pack export requires MV or MZ");
     validate_pair(source, target)?;
     validate_pack_path(path)?;
     let parent = path

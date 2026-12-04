@@ -1,7 +1,7 @@
 //! Desktop-specific launch, filesystem and process integration.
 
 use anyhow::{Context, Result};
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::process::{Command, Stdio};
@@ -79,7 +79,25 @@ pub fn proton_name(path: &Path) -> String {
 /// The game executable in a folder, when one can be chosen safely. See
 /// [`exe::choose_exe`] for the rules and the reason when none is chosen.
 pub fn find_exe(dir: &Path) -> Option<String> {
-    exe::choose_exe(dir).ok()
+    crate::runner::require_playable(dir).ok()
+}
+
+fn open_play_lease(copy: &Path) -> Result<File> {
+    let relative = Path::new(crate::game_store::PLAY_LOCK);
+    verify_write(copy, relative)?;
+    Ok(File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(copy.join(relative))?)
+}
+
+pub(crate) fn reserve_play(copy: &Path) -> Result<File> {
+    let lease = open_play_lease(copy)?;
+    lease.try_lock().context(
+        "could not reserve this working copy for Play; close any game already running from it",
+    )?;
+    Ok(lease)
 }
 
 /// A detached game whose child is reaped independently of its caller.
@@ -178,6 +196,19 @@ pub(crate) fn launch_command(
 
 pub fn native_linux_executable(dir: &Path) -> Option<String> {
     os::native_linux_executable(dir)
+}
+
+/// Classify the executable already chosen by detection without another search.
+#[cfg(target_os = "linux")]
+pub(crate) fn selected_program_is_native(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0; 2];
+    File::open(path).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok() && magic != *b"MZ")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn selected_program_is_native(_path: &Path) -> bool {
+    false
 }
 
 /// Whether `gamescope` is on PATH. Windows has no gamescope.
@@ -764,10 +795,22 @@ pub(crate) mod tests {
     fn game_executable_is_absent_in_an_empty_directory_and_skips_helpers() {
         let dir = TestDir::new();
         assert_eq!(find_exe(&dir.0), None);
-        fs::write(dir.0.join("notification_helper.exe"), b"MZ").unwrap();
+        fs::write(
+            dir.0.join("notification_helper.exe"),
+            include_bytes!("../../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
         assert_eq!(find_exe(&dir.0), None);
-        fs::write(dir.0.join("Launcher.exe"), b"MZ").unwrap();
-        fs::write(dir.0.join("Game.EXE"), b"MZ").unwrap();
+        fs::write(
+            dir.0.join("Launcher.exe"),
+            include_bytes!("../../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("Game.EXE"),
+            include_bytes!("../../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
         assert_eq!(find_exe(&dir.0).as_deref(), Some("Game.EXE"));
     }
 

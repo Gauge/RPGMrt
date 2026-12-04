@@ -29,7 +29,7 @@ use std::path::Path;
 use unicode_normalization::{is_nfc, is_nfd, UnicodeNormalization};
 
 /// Web-root folders that RPGMrt writes or manages.
-const SKIPPED: &[&str] = &["data", "js", "save"];
+const SKIPPED: &[&str] = &["data", "js", "save", "savedata"];
 
 /// The other Unicode form of `name`, when it differs.
 fn other_form(name: &OsStr) -> Option<String> {
@@ -53,9 +53,19 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+fn entry_type(entry: &fs::DirEntry) -> std::io::Result<Option<fs::FileType>> {
+    #[cfg(windows)]
+    if crate::platform::is_link(&entry.metadata()?) {
+        return Ok(None);
+    }
+    let kind = entry.file_type()?;
+    Ok((!kind.is_symlink()).then_some(kind))
+}
+
 /// Make every asset name under the copy's web root available in both forms.
 /// `web_root` is relative to both trees. Returns the number of names added.
 pub(super) fn alias(copy: &Path, original: &Path, web_root: &Path) -> Result<usize> {
+    crate::platform::verify_write(copy, web_root)?;
     let root = copy.join(web_root);
     if !root.is_dir() {
         return Ok(0);
@@ -69,7 +79,10 @@ pub(super) fn alias(copy: &Path, original: &Path, web_root: &Path) -> Result<usi
         let skip = name.to_str().is_some_and(|n| {
             n.starts_with('.') || SKIPPED.iter().any(|s| n.eq_ignore_ascii_case(s))
         });
-        if skip || !entry.file_type()?.is_dir() || is_our_alias(copy, original, web_root, &name) {
+        if skip
+            || !entry_type(&entry)?.is_some_and(|kind| kind.is_dir())
+            || is_our_alias(copy, original, web_root, &name)
+        {
             continue;
         }
         let rel = web_root.join(&name);
@@ -85,7 +98,9 @@ fn alias_dir(copy: &Path, original: &Path, rel: &Path) -> Result<usize> {
     let mut names = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("could not read {}", dir.display()))? {
         let entry = entry?;
-        names.push((entry.file_name(), entry.file_type()?.is_dir()));
+        if let Some(kind) = entry_type(&entry)? {
+            names.push((entry.file_name(), kind.is_dir()));
+        }
     }
     let mut added = 0;
     for (name, is_dir) in &names {
@@ -121,13 +136,19 @@ fn alias_entry(copy: &Path, original: &Path, rel: &Path, name: &OsStr) -> Result
     let from = copy.join(rel).join(name);
     let to = copy.join(rel).join(&other);
     let meta = fs::symlink_metadata(&from)?;
+    if crate::platform::is_link(&meta) {
+        return Ok(0);
+    }
     if exists(&to) {
         // Both forms are the original's own: leave them alone. Otherwise the
         // folder alias is ours; top up what an interrupted pass left out.
         let original_has_both =
             exists(&original.join(rel).join(name)) && exists(&original.join(rel).join(&other));
-        if meta.is_dir() && !original_has_both && fs::symlink_metadata(&to)?.is_dir() {
-            mirror(&from, &to)?;
+        if meta.is_dir() && !original_has_both {
+            let dest = fs::symlink_metadata(&to)?;
+            if dest.is_dir() && !crate::platform::is_link(&dest) {
+                mirror(&from, &to)?;
+            }
         }
         return Ok(0);
     }
@@ -148,10 +169,12 @@ fn mirror(from: &Path, to: &Path) -> Result<()> {
         let entry = entry?;
         let source = entry.path();
         let target = to.join(entry.file_name());
-        let kind = entry.file_type()?;
+        let Some(kind) = entry_type(&entry)? else {
+            continue;
+        };
         if kind.is_dir() {
             match fs::symlink_metadata(&target) {
-                Ok(m) if m.is_dir() => {}
+                Ok(m) if m.is_dir() && !crate::platform::is_link(&m) => {}
                 Ok(_) => continue,
                 Err(_) => fs::create_dir(&target)
                     .with_context(|| format!("could not create {}", target.display()))?,
@@ -221,6 +244,20 @@ mod tests {
 
     fn copy_of(original: &Path, copy: &Path) {
         crate::platform::copy_tree(original, copy).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_refuses_to_alias_assets_below_a_linked_web_root() {
+        let root = scratch("linked-web-root");
+        let copy = root.join("copy");
+        let original = root.join("original");
+        write(&original.join("www/img/pictures").join(NFC), "asset");
+        fs::create_dir(&copy).unwrap();
+        std::os::unix::fs::symlink(original.join("www"), copy.join("www")).unwrap();
+        assert!(alias(&copy, &original, Path::new("www")).is_err());
+        assert!(!original.join("www/img/pictures").join(NFD).exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn run(tag: &str, build: impl Fn(&Path)) -> (PathBuf, PathBuf, usize) {
@@ -317,6 +354,18 @@ mod tests {
         assert_eq!(added, 0);
         assert!(!copy.join("data").join(NFD).exists());
         assert!(!copy.join("js/plugins").join(NFD).exists());
+    }
+
+    #[test]
+    fn save_directories_are_excluded() {
+        let (_, copy, added) = run("saves-excluded", |o| {
+            write(&o.join("save").join(NFC), "one save");
+            write(&o.join("SaveData").join(NFC), "another save");
+        });
+        assert_eq!(added, 0);
+        for dir in ["save", "SaveData"] {
+            assert!(!copy.join(dir).join(NFD).exists());
+        }
     }
 
     #[test]

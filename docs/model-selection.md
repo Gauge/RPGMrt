@@ -89,7 +89,7 @@ language and select **Test** for a model. The result appears in the table
 for the model and pair, with chrF2, acceptance, completeness, code
 integrity and speed on hover. A test uses the aligned synthetic examples
 and the same reference-calibrated completeness and
-[rating thresholds](local-hosting.md#language-pair-ratings) as the
+[rating thresholds](model-catalogue.md#language-pair-ratings) as the
 managed catalogue. Results stay in the current app session.
 
 An Internet or network endpoint receives synthetic test text only. The

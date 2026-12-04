@@ -653,7 +653,14 @@ var RPGMrtLoadTime = (function () {
             var descriptor = Object.getOwnPropertyDescriptor(proto, key);
             if (!descriptor || typeof descriptor.value !== "function" || !descriptor.writable ||
                 descriptor.value.__rpgmrtDisplay) { return; }
-            proto[key] = inContext(context, descriptor.value, converts);
+            var method = descriptor.value;
+            if (key === "createTextState" && state.messageText) {
+                method = function (text) {
+                    arguments[0] = state.messageText(this, text);
+                    return descriptor.value.apply(this, arguments);
+                };
+            }
+            proto[key] = inContext(context, method, converts);
         }
         var Window_Base = global.Window_Base;
         if (!Window_Base || !Window_Base.prototype) { return; }
@@ -937,13 +944,19 @@ var RPGMrtLoadTime = (function () {
             proto.__rpgmrtLoadTime = true;
             var textGetter = (Object.getOwnPropertyDescriptor(proto, "responseText") || {}).get;
             var responseGetter = (Object.getOwnPropertyDescriptor(proto, "response") || {}).get;
+            var resetResponse = new WeakMap();
             var open = proto.open;
             proto.open = function (method, url) {
+                var reset = resetResponse.get(this);
+                if (reset) {
+                    reset();
+                    resetResponse.delete(this);
+                }
                 var key = state.fileKey(String(url));
                 var text = key !== null && state.isText(key);
                 if (key && !text && state.inDataManager) { key = null; }
                 if (key && state.hasOps(key) && textGetter) {
-                    var xhr = this, cached = null, cachedBytes = null;
+                    var xhr = this, cached = null, cachedBytes = null, patchedJson = false;
                     var patched = function () {
                         if (cached === null) {
                             var body = textGetter.call(xhr);
@@ -953,28 +966,42 @@ var RPGMrtLoadTime = (function () {
                         }
                         return cached;
                     };
-                    Object.defineProperty(xhr, "responseText", { configurable: true, get: patched });
-                    Object.defineProperty(xhr, "response", {
-                        configurable: true,
-                        get: function () {
-                            var type = xhr.responseType;
-                            if (!type || type === "text") { return patched(); }
-                            var raw = responseGetter ? responseGetter.call(xhr) : undefined;
-                            if (type === "json" && !text) {
-                                var body = patched();
-                                return typeof body === "string" ? JSON.parse(body) : raw;
-                            }
-                            if (type === "arraybuffer" && raw && xhr.readyState === 4) {
-                                if (cachedBytes === null) {
-                                    try {
-                                        var out = state.patchBytes(key, new Uint8Array(raw));
-                                        cachedBytes = out.buffer.slice(out.byteOffset, out.byteOffset + out.length);
-                                    } catch (e) { cachedBytes = raw; }
-                                }
-                                return cachedBytes;
-                            }
-                            return raw;
+                    var response = function () {
+                        var type = xhr.responseType;
+                        if (!type || type === "text") { return patched(); }
+                        var raw = responseGetter ? responseGetter.call(xhr) : undefined;
+                        if (type === "json" && !text && raw && xhr.readyState === 4 && !patchedJson) {
+                            // Native XHR exposes only its parsed response in JSON mode.
+                            patchedJson = true;
+                            try { state.patch(key, raw); }
+                            catch (e) { /* Keep the native response. */ }
                         }
+                        if (type === "arraybuffer" && raw && xhr.readyState === 4) {
+                            if (cachedBytes === null) {
+                                try {
+                                    var out = state.patchBytes(key, new Uint8Array(raw));
+                                    cachedBytes = out.buffer.slice(out.byteOffset, out.byteOffset + out.length);
+                                } catch (e) { cachedBytes = raw; }
+                            }
+                            return cachedBytes;
+                        }
+                        return raw;
+                    };
+                    var getters = { responseText: patched, response: response };
+                    var previous = {};
+                    Object.keys(getters).forEach(function (name) {
+                        previous[name] = Object.getOwnPropertyDescriptor(xhr, name);
+                        Object.defineProperty(xhr, name, { configurable: true, get: getters[name] });
+                    });
+                    // open() also starts a new request on a reused XHR.
+                    // Remove only the previous request's own translation hooks.
+                    resetResponse.set(xhr, function () {
+                        Object.keys(getters).forEach(function (name) {
+                            var descriptor = Object.getOwnPropertyDescriptor(xhr, name);
+                            if (!descriptor || descriptor.get !== getters[name]) { return; }
+                            if (previous[name]) { Object.defineProperty(xhr, name, previous[name]); }
+                            else { delete xhr[name]; }
+                        });
                     });
                 }
                 return open.apply(this, arguments);
@@ -1019,7 +1046,6 @@ var RPGMrtLoadTime = (function () {
             state.swap = function (text) {
                 return swapLabels(typeof text === "string" && text.length > 1 ? state.display.display(text) : text);
             };
-            state.before = function (text) { return state.display.display(text); };
             state.exact = function (text) {
                 var answer = state.display.exact(text);
                 return answer !== null ? answer : text;
@@ -1027,8 +1053,8 @@ var RPGMrtLoadTime = (function () {
             state.late = function () {
                 state.late = function () {};
                 installDisplayData(global, state);
-                installDisplayContext(global, state);
                 installDisplay(global, state);
+                installDisplayContext(global, state);
                 installLabels(global, state);
                 state.display.fill();
             };
@@ -1109,10 +1135,10 @@ var RPGMrtLoadTime = (function () {
         var profile = state.profile;
         var has = Object.prototype.hasOwnProperty;
         function timed(fn) {
-            return function (text) {
-                if (!profile.on) { return fn(text); }
+            return function () {
+                if (!profile.on) { return fn.apply(this, arguments); }
                 var started = now();
-                try { return fn(text); }
+                try { return fn.apply(this, arguments); }
                 finally { profile.ms += now() - started; profile.calls++; }
             };
         }
@@ -1132,7 +1158,7 @@ var RPGMrtLoadTime = (function () {
                 // Outside the display context the caller is the game's own
                 // code: it gets the engine's result, untouched.
                 if (!context.convert) { return convert.apply(this, arguments); }
-                if (before && typeof raw === "string") { arguments[0] = before(raw); }
+                if (before && typeof raw === "string") { arguments[0] = before.call(this, raw); }
                 var text = convert.apply(this, arguments);
                 return typeof text === "string" ? swap(text) : text;
             };
@@ -1887,21 +1913,11 @@ var RPGMrtLoadTime = (function () {
     }
 
     /**
-     * Draw-time entry points: messages, choices, the name box and scrolling
-     * text as their windows read them, inside the display context only.
-     * Each is translated before layout, so wrapping and pages see the answer.
+     * Draw-time message and choice substitutions at the renderer's inputs.
+     * Keep the authored values in the message getters and command list.
      */
     function installDisplay(global, state) {
         var display = state.display;
-        var profile = state.profile;
-        function timed(fn) {
-            return function () {
-                if (!profile.on) { return fn.apply(this, arguments); }
-                var started = now();
-                try { return fn.apply(this, arguments); }
-                finally { profile.ms += now() - started; profile.calls++; }
-            };
-        }
         // Where the interpreters are, read when the text is shown: each
         // running interpreter (the map's, the troop's, common and parallel
         // events', and their child interpreters) stepped back from its index
@@ -1947,38 +1963,64 @@ var RPGMrtLoadTime = (function () {
             return found;
         }
         var TEXT = { 101: true, 105: true }, CHOICES = { 102: true };
-        // The message getters read translated only inside the display
-        // context: the message windows, or any other display path.
-        var context = state.context;
-        var Message = global.Game_Message;
-        if (Message && Message.prototype) {
-            var allText = Message.prototype.allText;
-            if (typeof allText === "function") {
-                Message.prototype.allText = timed(function () {
-                    var text = allText.apply(this, arguments);
-                    if (!context.convert || typeof text !== "string" || !Array.isArray(this._texts) ||
-                        text !== this._texts.join("\n")) { return text; }
-                    return display.message(text, located(TEXT));
-                });
+        var messageWindows = [global.Window_Message, global.Window_ScrollText].filter(function (ctor) {
+            return typeof ctor === "function";
+        });
+        state.messageText = function (win, text) {
+            var message = global.$gameMessage;
+            if (message && Array.isArray(message._texts) &&
+                messageWindows.some(function (ctor) { return win instanceof ctor; }) &&
+                text === message._texts.join("\n")) {
+                return display.message(text, located(TEXT));
             }
-            var choices = Message.prototype.choices;
-            if (typeof choices === "function") {
-                Message.prototype.choices = timed(function () {
-                    var list = choices.apply(this, arguments);
-                    return (context.convert && Array.isArray(list)) ? display.choices(list, located(CHOICES)) : list;
-                });
+            return text;
+        };
+
+        var choice = null;
+        var ChoiceWindow = global.Window_ChoiceList;
+        if (ChoiceWindow && ChoiceWindow.prototype) {
+            var proto = ChoiceWindow.prototype;
+            function wrapChoice(key, drawing) {
+                var method = proto[key];
+                if (typeof method !== "function") { return; }
+                proto[key] = function (index) {
+                    var message = global.$gameMessage;
+                    var raw = message && message._choices;
+                    if (!Array.isArray(raw) || !raw.length) { return method.apply(this, arguments); }
+                    var previous = choice;
+                    choice = { win: this, raw: raw, shown: display.choices(raw, located(CHOICES)),
+                               index: drawing ? index : -1, next: 0 };
+                    try { return method.apply(this, arguments); }
+                    finally { choice = previous; }
+                };
             }
-            var speakerName = Message.prototype.speakerName;
-            if (typeof speakerName === "function") {
-                Message.prototype.speakerName = timed(function () {
-                    var name = speakerName.apply(this, arguments);
-                    return context.convert ? display.display(name) : name;
-                });
-            }
+            wrapChoice("drawItem", true);
+            wrapChoice("maxChoiceWidth", false);
+            // MV measures each choice with textWidthEx, MZ with textSizeEx.
+            // Keep the active position through any nested conversion in that
+            // measurement, including identical source choices with different answers.
+            ["textWidthEx", "textSizeEx"].forEach(function (key) {
+                var measure = proto[key];
+                if (typeof measure !== "function") { return; }
+                proto[key] = function (text) {
+                    var current = choice;
+                    if (!current || current.win !== this || current.index !== -1 ||
+                        current.raw[current.next] !== text) { return measure.apply(this, arguments); }
+                    current.index = current.next++;
+                    try { return measure.apply(this, arguments); }
+                    finally { current.index = -1; }
+                };
+            });
         }
-        // Help text and battle log lines stay original in the window (the
-        // game and plugins may read `_text` and `_lines`): both are drawn
-        // through the converter, which translates them in the display context.
+
+        state.before = function (text) {
+            if (choice && choice.win === this && choice.raw[choice.index] === text) {
+                return choice.shown[choice.index];
+            }
+            // MV creates the message's layout at conversion. MZ also swaps
+            // before creating a text state, where the engine checks direction.
+            return display.display(state.messageText(this, text));
+        };
     }
 
     // ---- Startup ----

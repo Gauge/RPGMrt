@@ -68,6 +68,9 @@ pub(in crate::gui) struct Editor {
     suggested: Option<(usize, improve::Suggestion)>,
     improve_note: Option<(usize, String)>,
     error: Option<String>,
+    /// The last save failed and nothing has been typed since. Other errors,
+    /// such as Improve's, never hold back a draft.
+    save_failed: bool,
     characters: characters::Characters,
     leave: Option<Leave>,
     reselect: bool,
@@ -181,6 +184,7 @@ impl Editor {
             suggested: None,
             improve_note: None,
             error: None,
+            save_failed: false,
             characters: Default::default(),
             leave: None,
             reselect: true,
@@ -297,7 +301,7 @@ impl Editor {
             return false;
         }
         if self.draft.as_ref().is_some_and(Draft::dirty) {
-            if self.error.is_none() && self.save_draft(ctx, false, true) {
+            if !self.save_failed && self.save_draft(ctx, false, true) {
                 return false;
             }
             let discard = egui::Modal::new(egui::Id::new("editor-discard")).show(ctx, |ui| {
@@ -379,6 +383,7 @@ impl Editor {
         let before = model.rows[index].snapshot.clone();
         let target = model.target(index);
         self.error = None;
+        self.save_failed = false;
         self.saving = Some(task(ctx, move || {
             let mut after = before.clone();
             after.replace(&target.source_hash, local, entry(&target)?);
@@ -394,6 +399,14 @@ impl Editor {
     }
 
     fn undo(&mut self, ctx: &egui::Context, index: usize) {
+        // Typing that isn't saved yet is the latest change: undo only that.
+        if self.draft.as_ref().is_some_and(Draft::dirty) {
+            self.draft = None;
+            self.error = None;
+            self.save_failed = false;
+            self.filtering = Some(Filtered::new(&self.query));
+            return;
+        }
         let model = self.model.as_ref().expect("Undo has a model");
         let selected = &model.rows[index];
         let Some(change) = self
@@ -455,8 +468,11 @@ impl Editor {
                 Err(error) => self.error = Some(error),
             }
         }
-        if !self.busy() && self.error.is_none() {
+        if !self.busy() && !self.save_failed {
+            // Saving on its own must not take an error off the screen.
+            let error = self.error.take();
             self.save_draft(ctx, false, self.leave.is_some());
+            self.error = error;
         }
     }
 
@@ -465,6 +481,7 @@ impl Editor {
             Ok(change) => change,
             Err(error) => {
                 self.error = Some(error);
+                self.save_failed = true;
                 return;
             }
         };
@@ -491,15 +508,17 @@ impl Editor {
     fn edit_or_keep(&mut self, ctx: &egui::Context, index: usize, scope: Scope) {
         let model = self.model.as_ref().expect("selected row has a model");
         let row = &model.rows[index];
-        if let Some(&local) = self.scopes.get(&index) {
-            self.apply_scope(ctx, index, scope, local);
-        } else if row
+        // An answer saved only here, such as an accepted suggestion, hides the
+        // shared one, so it is the answer to change.
+        if row
             .snapshot
             .local
             .as_ref()
             .is_some_and(|local| local.source == row.source_hash)
         {
             self.apply_scope(ctx, index, scope, true);
+        } else if let Some(&local) = self.scopes.get(&index) {
+            self.apply_scope(ctx, index, scope, local);
         } else if model.uses[&row.source_hash].len() > 1 {
             self.choose_scope = Some(scope);
         } else {
@@ -728,5 +747,69 @@ mod tests {
         assert_eq!(answer.meta.pass, Pass::Improved);
 
         server.finish();
+
+        let save = |editor: &mut Editor, text: &str| {
+            let row = &editor.model.as_ref().unwrap().rows[0];
+            editor.draft.as_mut().unwrap().text =
+                DraftText::new(&row.boundaries, &row.original, text);
+            editor.request_leave(Leave::Select(0));
+            editor.pump(&ctx);
+            let start = Instant::now();
+            while editor.saving.is_some() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(10));
+                editor.pump(&ctx);
+            }
+            editor.leave = None;
+        };
+        // A line edited by hand, then replaced by a suggestion. Editing it again
+        // changes the accepted answer, not the shared one it hides.
+        editor.edit_or_keep(&ctx, 0, Scope::Edit);
+        save(&mut editor, "Open the cellar.");
+        editor.draft = None;
+        editor.suggested = Some((
+            0,
+            improve::Suggestion {
+                entry: Entry::new(
+                    "Open the basement.",
+                    Provenance::new(Pass::Improved, None, false),
+                ),
+                reason: String::new(),
+            },
+        ));
+        editor.accept_suggestion(&ctx, 0);
+        let start = Instant::now();
+        while editor.saving.is_some() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+            editor.pump(&ctx);
+        }
+        editor.scopes.insert(0, false);
+        editor.edit_or_keep(&ctx, 0, Scope::Edit);
+        save(&mut editor, "Open the cellar, please.");
+        assert_eq!(
+            read().rows[0].answer.as_ref().unwrap().t,
+            "Open the cellar, please."
+        );
+        assert!(!editor.draft.as_ref().unwrap().dirty());
+
+        // Improve failing on another line keeps neither the draft unsaved nor
+        // its own error off the screen.
+        editor.error = Some("Improve failed".into());
+        save(&mut editor, "Open the cellar door now.");
+        assert_eq!(
+            read().rows[0].answer.as_ref().unwrap().t,
+            "Open the cellar door now."
+        );
+        assert_eq!(editor.error.as_deref(), Some("Improve failed"));
+
+        // Undo takes back typing that isn't saved yet, and nothing before it.
+        let row = &editor.model.as_ref().unwrap().rows[0];
+        editor.draft.as_mut().unwrap().text =
+            DraftText::new(&row.boundaries, &row.original, "Open the");
+        editor.undo(&ctx, 0);
+        assert!(editor.draft.is_none() && editor.saving.is_none());
+        assert_eq!(
+            read().rows[0].answer.as_ref().unwrap().t,
+            "Open the cellar door now."
+        );
     }
 }

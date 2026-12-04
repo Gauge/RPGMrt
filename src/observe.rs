@@ -103,13 +103,28 @@ pub(crate) fn capture_active(copy: &Path) -> Result<bool> {
     }
 }
 
-/// The enabled plugin and the token of the game allowed to write to its feed.
+/// Serialize token checks and plugin-list writes between launches and cleanup.
+pub(crate) fn lock_capture_edit(copy: &Path) -> Result<std::fs::File> {
+    let name = copy.file_name().context("working copy has no name")?;
+    let home = crate::config::app_dir();
+    let locks = Path::new("state/locks/observe");
+    let relative = locks.join(name);
+    // Rebuild replaces the entire working copy, so the lock must live in
+    // the app's state directory for the same copy name to keep one lock.
+    crate::platform::verify_write(&home, &relative)?;
+    std::fs::create_dir_all(home.join(locks))?;
+    crate::platform::verify_write(&home, &relative)?;
+    crate::config::lock_file(&home.join(relative))
+}
+
+/// A monitor token prepared for a launch and activated under its Play lease.
 pub(crate) struct Capture {
     root: PathBuf,
     source: PathBuf,
     runtime: &'static dyn crate::engine::RuntimeAdapter,
     runtime_dir: String,
     token: String,
+    active: AtomicBool,
 }
 
 impl Capture {
@@ -121,24 +136,40 @@ impl Capture {
         let timestamp = chrono::Utc::now()
             .timestamp_nanos_opt()
             .context("system clock is outside the observer token range")?;
-        let capture = Self {
+        Ok(Self {
             root: wd.canonicalize()?,
             source: g.path.clone(),
             runtime,
             runtime_dir: runtime.observer_runtime(g).to_owned(),
             token: format!("{}-{timestamp}", std::process::id()),
-        };
-        for file in [FEED_FILE, DIAG_FILE] {
-            remove_if_present(&capture.root.join(file))?;
+            active: AtomicBool::new(false),
+        })
+    }
+
+    /// Called by the launcher while it owns this copy. Preserve a diagnostic
+    /// session's feed when it relaunches to continue after a freeze.
+    pub(crate) fn activate(&self, copy: &Path) -> Result<()> {
+        anyhow::ensure!(
+            copy.canonicalize()? == self.root,
+            "monitor belongs to another copy"
+        );
+        check_copy(&self.root, &self.source)?;
+        let token_path = crate::game_store::copy_path(&self.root, CAPTURE_FILE);
+        crate::platform::verify_write(&self.root, Path::new(CAPTURE_FILE))?;
+        match std::fs::read_to_string(&token_path) {
+            Ok(token) if token == self.token => return Ok(()),
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", token_path.display())),
         }
-        crate::config::atomic_write(
-            &crate::game_store::copy_path(&capture.root, CAPTURE_FILE),
-            capture.token.as_bytes(),
-        )?;
-        capture
-            .runtime
-            .install_observer(&capture.root, &capture.runtime_dir)?;
-        Ok(capture)
+        for file in [FEED_FILE, DIAG_FILE] {
+            remove_if_present(&self.root.join(file))?;
+        }
+        self.runtime
+            .install_observer(&self.root, &self.runtime_dir)?;
+        crate::config::atomic_write(&token_path, self.token.as_bytes())?;
+        self.active.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     pub(crate) fn token(&self) -> &str {
@@ -146,15 +177,28 @@ impl Capture {
     }
 
     pub(crate) fn stop(&self) -> Result<()> {
+        if !self.active.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let _edit = lock_capture_edit(&self.root)?;
+        check_copy(&self.root, &self.source)?;
         let file = crate::game_store::copy_path(self.root.as_ref(), CAPTURE_FILE);
         match std::fs::read_to_string(&file) {
             Ok(token) if token == self.token => {
-                check_copy(&self.root, &self.source)?;
+                self.runtime
+                    .disable_observer(&self.root, &self.runtime_dir)?;
                 remove_if_present(&file)?;
-                self.runtime.disable_observer(&self.root, &self.runtime_dir)
+                self.active.store(false, Ordering::Relaxed);
+                Ok(())
             }
-            Ok(_) => Ok(()), // A newer session owns this copy.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => {
+                self.active.store(false, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.active.store(false, Ordering::Relaxed);
+                Ok(())
+            }
             Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
         }
     }
@@ -848,6 +892,7 @@ pub struct Record {
     pub seen: u64,
     pub first_playtime: u64,
     pub last_playtime: u64,
+    last_frame: u64,
     /// Language evidence marks the text as untranslated or partial.
     pub untranslated: bool,
     pub judged: bool,
@@ -1287,9 +1332,9 @@ fn join_lines(rows: Vec<Value>) -> Vec<Value> {
 fn marker_piece(text: &str) -> bool {
     let text = text.trim_end();
     !text.is_empty()
-        && text.chars().all(|ch| {
-            ch == '\u{27e6}' || ch == '\u{27e7}' || (b'A'..=b'P').contains(&(ch as u32 as u8))
-        })
+        && text
+            .chars()
+            .all(|ch| ch == '\u{27e6}' || ch == '\u{27e7}' || ('A'..='P').contains(&ch))
 }
 
 /// Fold a piece into the line before it while that line is still inside a
@@ -1493,7 +1538,11 @@ impl Ledger {
     /// only the part a person can read while the game is running.
     pub fn recent(&self, n: usize) -> Vec<(&str, &Record)> {
         let mut all: Vec<(&String, &Record)> = self.entries.iter().collect();
-        all.sort_by(|a, b| b.1.seen.cmp(&a.1.seen).then_with(|| a.0.cmp(b.0)));
+        all.sort_by(|a, b| {
+            b.1.last_frame
+                .cmp(&a.1.last_frame)
+                .then_with(|| a.0.cmp(b.0))
+        });
         all.into_iter()
             .take(n)
             .map(|(k, r)| (k.as_str(), r))
@@ -1610,6 +1659,7 @@ impl Ledger {
                     rec.seen += 1;
                     rec.provisional &= provisional;
                     rec.last_playtime = playtime;
+                    rec.last_frame = self.draw_runs.frame;
                     // A better-attributed sighting wins: "drawn by a bitmap" is
                     // strictly less useful than "common event 1, command 1".
                     if (rec.whence.is_empty() && !s.whence.is_empty())
@@ -1716,6 +1766,7 @@ impl Ledger {
                             seen: 1,
                             first_playtime: playtime,
                             last_playtime: playtime,
+                            last_frame: self.draw_runs.frame,
                             untranslated,
                             judged: verdict != "unknown",
                             queue_key,
@@ -1886,9 +1937,7 @@ impl Ledger {
             self.untranslated_count(),
             self.entries.len()
         );
-        out.push_str("# Newest first. A [script] entry is text inside a Script event command:\n");
-        out.push_str("# the translator refuses to rewrite code, so it is never translated on\n");
-        out.push_str("# its own — that is why a line can stay Japanese after a full run.\n");
+        out.push_str("# Newest first. A [script] entry came from a Script event command.\n");
         let mut found = 0usize;
         for text in self.order.iter().rev() {
             let Some(r) = self.entries.get(text) else {
@@ -1912,7 +1961,7 @@ impl Ledger {
             }
         }
         if found == 0 {
-            out.push_str("\n(none — every string the observer saw is in the target language)\n");
+            out.push_str("\n(none judged untranslated)\n");
         }
         out
     }
@@ -3588,6 +3637,36 @@ mod listener_tests {
         assert!(error.contains("version 2"), "{error}");
         assert!(update_queue(&path, |pending| pending.clear()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    }
+
+    #[test]
+    fn a_marker_fragment_does_not_consume_a_non_ascii_sighting() {
+        let rows = join_fragments(vec![
+            json!({"t": "⟦EN⟧ABC", "cls": "Window_Message"}),
+            json!({"t": "あ", "cls": "Window_Message"}),
+        ]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["t"], "あ");
+    }
+
+    #[test]
+    fn recent_sightings_are_ordered_by_latest_frame() {
+        let mut ledger = Ledger::new("English", "Spanish");
+        for text in ["Earlier text", "Earlier text", "Later text"] {
+            ledger.note(&json!({"v": 2, "log": [text], "playtime": 1}));
+        }
+        assert_eq!(ledger.recent(1)[0].0, "Later text");
+    }
+
+    #[test]
+    fn the_observer_report_does_not_claim_undecided_strings_are_translated() {
+        let mut ledger = Ledger::new("English", "Spanish");
+        ledger.note(&json!({"v": 2, "log": ["X"]}));
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger.judged_count(), 0);
+        let report = ledger.report();
+        assert!(report.contains("none judged untranslated"), "{report}");
+        assert!(!report.contains("Japanese"), "{report}");
     }
 
     #[test]

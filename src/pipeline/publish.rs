@@ -335,6 +335,7 @@ impl Batch<'_> {
                         (Some(text.as_str()), TranslationResult::Partial)
                     }
                     CheckedAnswer::Refused => (None, TranslationResult::Refused),
+                    CheckedAnswer::Stopped => continue,
                     CheckedAnswer::Failed(reason) => (
                         None,
                         TranslationResult::Failed {
@@ -344,11 +345,17 @@ impl Batch<'_> {
                 };
                 emit_translation(activity_game, locations.as_slice(), s, translation, result);
             }
-            published.editor_outcomes.record(s, &answer, retried);
+            published.editor_outcomes.record(
+                s,
+                &answer,
+                retried,
+                local.map(|line| (line.key.as_str(), started_at)),
+            );
             published.re_asked += usize::from(retried);
             let mut provenance = Provenance::new(Pass::Fast, Some(model), false);
             provenance.escape_spaces = spaces;
             match answer {
+                CheckedAnswer::Stopped => continue,
                 CheckedAnswer::Translated(text) => {
                     if let Some(local) = local {
                         // A scene-specific replacement must not change other
@@ -732,7 +739,12 @@ mod tests {
         let locations = Locations::new(None, &ex, None, &lookahead);
         let accepted = "扉を開けた。";
         let rejected = "鍵を探してください。";
-        let batch = SceneBatch::unlocated(vec![accepted.into(), rejected.into()], None, false);
+        let stopped = "ここで待ってください。";
+        let batch = SceneBatch::unlocated(
+            vec![accepted.into(), rejected.into(), stopped.into()],
+            None,
+            false,
+        );
         let checked = VerifiedBatch {
             answers: vec![
                 (
@@ -741,6 +753,7 @@ mod tests {
                     0,
                 ),
                 (CheckedAnswer::Partial("Find the 鍵.".into()), true, 0),
+                (CheckedAnswer::Stopped, false, 0),
             ],
             first_reply_code_lines: 0,
             first_reply_code_ok: 0,
@@ -773,6 +786,8 @@ mod tests {
         let saved = TranslationCache::at(cache.path.clone(), "Japanese", "English").unwrap();
         assert_eq!(saved.get(accepted), Some("The door opened."));
         assert_eq!(saved.get(rejected), None);
+        assert_eq!(saved.get(stopped), None);
+        assert!(published.failed.is_empty());
         assert_eq!(published.partial, [rejected]);
         ctl.batch_published(
             batch.texts.len(),
@@ -783,7 +798,7 @@ mod tests {
         let progress = ctl.snapshot();
         assert_eq!(
             (progress.done, progress.processed, progress.translated),
-            (1, 2, 1)
+            (1, 3, 1)
         );
     }
 }

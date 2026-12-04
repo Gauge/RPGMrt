@@ -9,7 +9,7 @@ RPGMrt shows this guide itself, so it works offline. The same file is
 `install-guide.md` in the release download, next to the program.
 
 - Linux: [Proton](#proton), [Gamescope](#gamescope), [Bubblewrap](#bubblewrap), [Display](#display)
-- Windows: [Extracting the zip](#extracting-the-zip), [SmartScreen](#smartscreen), [Visual C++ runtime](#visual-c-runtime), [GPU drivers](#gpu-drivers), [Defender](#defender)
+- Windows: [Extracting the zip](#extracting-the-zip), [SmartScreen](#smartscreen), [Smart App Control](#smart-app-control), [Visual C++ runtime](#visual-c-runtime), [GPU drivers](#gpu-drivers), [Defender](#defender)
 - Both: [Disk space](#disk-space)
 
 ## Proton
@@ -159,6 +159,23 @@ may show **"Windows protected your PC"**.
 2. Check that the app is `rpgmrt.exe`, then click **Run anyway**.
 
 Windows remembers the choice for this copy of the program.
+
+## Smart App Control
+
+Windows 11 only. RPGMrt isn't signed with a paid certificate, so if Smart App
+Control is on, starting `rpgmrt.exe` may show **"Smart App Control blocked an
+app that may be unsafe"** with no **Run anyway** option.
+
+Microsoft's [Smart App Control FAQ](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003)
+says you can't allow a single app through. To run a blocked app, you have to
+turn Smart App Control off:
+
+1. Open **Windows Security → App & browser control → Smart App Control settings**.
+2. Set **Smart App Control** to **Off**.
+
+This lowers protection for every app on the PC, so you may prefer to leave it
+on. With recent Windows updates you can turn it back on in the same place. On
+some PCs that still means resetting or reinstalling Windows.
 
 ## Visual C++ runtime
 

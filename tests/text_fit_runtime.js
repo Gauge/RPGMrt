@@ -316,6 +316,19 @@ function check(value, message) {
     assert.ok(value, message);
 }
 
+for (const mz of [false, true]) {
+    const run = runtime(mz, {}, `
+        var start = Window_Message.prototype.startMessage;
+        var result = {};
+        Window_Message.prototype.startMessage = function(skip) {
+            if (!skip) start.apply(this, arguments);
+            return result;
+        };
+    `);
+    assert.equal(run("new Window_Message().startMessage(false) === result"), true);
+    assert.equal(run("new Window_Message().startMessage(true) === result"), true);
+}
+
 const backstop = JSON.stringify({
     version: 1,
     exact: [["Runtime greeting", "Hola"], ["H", "DO NOT RE-TRANSLATE GLYPHS"],
@@ -1644,6 +1657,14 @@ for (const mz of [false, true]) {
         poll();
         tick();
         assert.equal(fs.readFileSync(events, "utf8").split("\n").filter(row => row.includes("stale")).length, 1);
+
+        const source = "\\C[2]窓を開けてください。";
+        const answer = "Please open the window.";
+        append([{ v: 1, rich: [source, "\\C[2]" + answer] }]);
+        poll();
+        assert.equal(say([source]), answer);
+        assert.equal(run("backlog[backlog.length - 1]"), source,
+            "a startMessage plugin reads the authored line even with a live answer");
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

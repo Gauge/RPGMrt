@@ -87,10 +87,70 @@ fn wait_for_harness(record: &Path, copy: &Path) -> (serde_json::Value, String) {
 fn game_copy(tmp: &Path) -> std::path::PathBuf {
     let wd = tmp.join("home/games/ExampleGame");
     write(&wd.join(".rpgmrt-source"), "/games/ExampleGame\n");
-    write(&wd.join("ExampleGame.exe"), "MZ fake binary");
-    write(&wd.join("Game.exe"), "MZ fake binary");
+    write(
+        &wd.join("ExampleGame.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
+    write(
+        &wd.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(&wd.join("package.json"), "{}");
     wd
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn observe_leaves_the_active_copy_feed_when_play_reservation_is_denied() {
+    let tmp =
+        std::env::temp_dir().join(format!("rpgmrt-observe-reservation-{}", std::process::id()));
+    let wd = game_copy(&tmp);
+    let original = tmp.join("original");
+    write(&original.join("js/rmmz_core.js"), "// core");
+    write(&original.join("js/plugins.js"), "var $plugins = [];\n");
+    write(&original.join("data/System.json"), "{}");
+    write(&original.join("index.html"), "<html></html>");
+    write(
+        &wd.join(".rpgmrt-source"),
+        &serde_json::json!({"version": 1, "original": original.canonicalize().unwrap(), "target": "en"}).to_string(),
+    );
+    let home = tmp.join("home");
+    let record = tmp.join("proton.json");
+    let proton = harness_proton(&tmp, &record);
+    write(
+        &home.join("config.json"),
+        &serde_json::json!({"proton": proton}).to_string(),
+    );
+    for (name, bytes) in [
+        ("rpgmrt-observe.jsonl", "earlier feed"),
+        ("rpgmrt-observe-diag.txt", "earlier diagnostics"),
+        (".rpgmrt-observe-active", "earlier monitor token"),
+    ] {
+        write(&wd.join(name), bytes);
+    }
+    let lease = fs::File::create(wd.join(".rpgmrt-play.lock")).unwrap();
+    lease.try_lock().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        .args(["observe", wd.to_str().unwrap()])
+        .env("RPGMRT_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let text = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        text.contains("could not reserve this working copy for Play"),
+        "{text}"
+    );
+    for (name, bytes) in [
+        ("rpgmrt-observe.jsonl", "earlier feed"),
+        ("rpgmrt-observe-diag.txt", "earlier diagnostics"),
+        (".rpgmrt-observe-active", "earlier monitor token"),
+    ] {
+        assert_eq!(fs::read_to_string(wd.join(name)).unwrap(), bytes);
+    }
+    assert!(!record.exists());
+    drop(lease);
+    fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
@@ -162,6 +222,40 @@ fn launch_invokes_proton_the_way_steam_does() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn launch_rejects_a_proton_prefix_link() {
+    let root = std::env::temp_dir().join(format!("rpgmrt-launch-prefix-{}", std::process::id()));
+    let copy = game_copy(&root);
+    let other_prefix = root.join("another Wine prefix");
+    write(&other_prefix.join("fixture-save"), "keep this save");
+    fs::create_dir(copy.join(".proton")).unwrap();
+    std::os::unix::fs::symlink(&other_prefix, copy.join(".proton/pfx")).unwrap();
+    let record = root.join("record.json");
+    let proton = harness_proton(&root, &record);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        .args(["launch", "--proton"])
+        .arg(proton)
+        .arg(&copy)
+        .env("RPGMRT_HOME", root.join("home"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        error.contains("refusing to write through a game link"),
+        "{error}"
+    );
+    assert!(error.contains(".proton/pfx"), "{error}");
+    assert!(!record.exists(), "Proton started with a redirected prefix");
+    assert_eq!(
+        fs::read_to_string(other_prefix.join("fixture-save")).unwrap(),
+        "keep this save"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn boot_check_mutes_nwjs_and_wine_without_changing_play_audio() {
     let temp = std::env::temp_dir().join(format!("rpgmrt-launch-audio-{}", std::process::id()));
     fs::create_dir(&temp).unwrap();
@@ -172,13 +266,14 @@ fn boot_check_mutes_nwjs_and_wine_without_changing_play_audio() {
         r#"{"name":"fixture","main":"index.html"}"#,
     );
     write(&root.join("home/config.json"), r#"{"trace_api":true}"#);
-    let gamescope = root.join("bin/gamescope");
+    let bin = "fixture tools é";
+    let gamescope = root.join(bin).join("gamescope");
     write(
         &gamescope,
         "#!/bin/sh\nwhile test \"$1\" != --; do shift; done\nshift\nexec \"$@\"\n",
     );
     fs::set_permissions(&gamescope, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut path = vec![root.join("bin")];
+    let mut path = vec![std::path::PathBuf::from(bin)];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let inherited = [
         ("PULSE_SERVER", "unix:/fixture/pulse"),
@@ -192,6 +287,7 @@ fn boot_check_mutes_nwjs_and_wine_without_changing_play_audio() {
         let proton = harness_proton(&run, &record);
         let mut command = Command::new(env!("CARGO_BIN_EXE_rpgmrt"));
         command
+            .current_dir(root)
             .arg("launch")
             .arg("--gamescope")
             .arg(&copy)
@@ -242,7 +338,10 @@ fn launch_refuses_an_untranslated_original() {
     let game = tmp.join("ExampleGame");
     write(&game.join("js/rmmz_objects.js"), "// core");
     write(&game.join("data/Map001.json"), "[]");
-    write(&game.join("Game.exe"), "MZ fake");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     let home = tmp.join("home");
     fs::create_dir_all(&home).unwrap();
 
@@ -331,7 +430,10 @@ fn legacy_launch_survives_unverified_or_unreadable_observer_entries() {
     ] {
         let copy = home.join("games").join(name);
         let plugins = copy.join("js/plugins.js");
-        write(&copy.join("Game.exe"), "MZ stub");
+        write(
+            &copy.join("Game.exe"),
+            include_str!("fixtures/windows_program.bin"),
+        );
         write(&plugins, raw);
         let source = if name == "Marked_EN" {
             tmp.join("UnreachableOriginal")
@@ -381,7 +483,10 @@ fn legacy_launch_survives_unverified_or_unreadable_observer_entries() {
     let original_with_suffix = tmp.join("Original_EN");
     write(&original_with_suffix.join("js/rmmz_core.js"), "// core");
     write(&original_with_suffix.join("data/System.json"), "{}");
-    write(&original_with_suffix.join("Game.exe"), "MZ stub");
+    write(
+        &original_with_suffix.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .env("RPGMRT_HOME", &home)
         .arg("launch")
@@ -408,7 +513,10 @@ fn launch_selects_the_configured_or_explicit_target_and_records_its_prefix() {
     let proton = harness_proton(&tmp, &record);
     write(&game.join("js/rmmz_core.js"), "// core");
     write(&game.join("data/System.json"), "{}");
-    write(&game.join("Game.exe"), "MZ stub");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(
         &home.join("config.json"),
         r#"{"target_language":"Spanish","source_language":"Japanese","trace_api":true}"#,
@@ -490,7 +598,10 @@ fn nwjs_under_proton_passes_the_wine_path_of_its_private_profile() {
     let proton = harness_proton(&tmp, &record);
     write(&game.join("js/rmmz_core.js"), "// core");
     write(&game.join("data/System.json"), "{}");
-    write(&game.join("Game.exe"), "MZ stub");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(
         &game.join("package.json"),
         r#"{"name":"KADOKAWA/RPGMV","main":"index.html"}"#,
@@ -572,7 +683,10 @@ fn relative_manifest_profile_is_seeded_and_redirected_in_the_copy() {
     let proton = harness_proton(&tmp, &record);
     write(&game.join("js/rmmz_core.js"), "// core");
     write(&game.join("data/System.json"), "{}");
-    write(&game.join("Game.exe"), "MZ stub");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     let manifest = r#"{"name":"Fixture","main":"index.html","chromium-args":"--mode=fast --user-data-dir=\"./Profile Folder\" --disable-gpu"}"#;
     write(&game.join("package.json"), manifest);
     let original_slot = game.join("Profile Folder/Default/IndexedDB/slot");
@@ -853,7 +967,10 @@ fn check_gamescope_game_exit(scenario: &str) {
     let tmp = std::env::temp_dir().join(format!("rpgmrt-game-{scenario}-{}", std::process::id()));
     let home = tmp.join("home");
     let copy = game_copy(&tmp);
-    write(&copy.join("Game.exe"), "synthetic second executable");
+    write(
+        &copy.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     let prefix = copy.join(".proton/pfx");
     fs::create_dir_all(&prefix).unwrap();
     write(
@@ -1047,7 +1164,10 @@ fn launching_an_existing_copy_gives_asset_names_both_unicode_forms() {
     let original = tmp.join("library/ExampleGame");
     let wd = tmp.join("home/games/ExampleGame");
     for root in [&original, &wd] {
-        write(&root.join("Game.exe"), "MZ fake binary");
+        write(
+            &root.join("Game.exe"),
+            include_str!("fixtures/windows_program.bin"),
+        );
         write(&root.join("package.json"), "{}");
         write(&root.join("index.html"), "<html></html>");
         write(&root.join("js/rmmz_core.js"), "// core");

@@ -368,7 +368,11 @@ fn observer_fixture(tag: &str, script: &str) -> (PathBuf, PathBuf, PathBuf) {
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    std::fs::write(game.join("Game.exe"), b"MZ stub").unwrap();
+    std::fs::write(
+        game.join("Game.exe"),
+        include_bytes!("fixtures/windows_program.bin"),
+    )
+    .unwrap();
     std::fs::write(game.join("js/rmmz_core.js"), "// core stub").unwrap();
     std::fs::write(
         game.join("js/plugins.js"),
@@ -440,6 +444,29 @@ printf '{"v":1,"run":"%s","kind":"alert","message":"Synthetic modal text","scene
         assert!(copy.join("js/plugins/RPGMrtObserve.js").is_file());
         assert_eq!(observer_status(&copy), false);
         assert!(!copy.join(".rpgmrt-observe-active").exists());
+        // Every new root entry must have a name recognised by shipped
+        // builds. Plugin scripts go into the existing js directory.
+        for entry in std::fs::read_dir(&copy).unwrap() {
+            let name = entry.unwrap().file_name();
+            let name = name.to_str().unwrap();
+            assert!(
+                game.join(name).exists()
+                    || matches!(
+                        name,
+                        ".rpgmrt"
+                            | ".rpgmrt-source"
+                            | ".rpgmrt-copy.json"
+                            | ".rpgmrt-play.lock"
+                            | ".proton"
+                            | "rpgmrt-diagnostic-text.json"
+                            | "rpgmrt-observe.jsonl"
+                            | "rpgmrt-game-errors.jsonl"
+                            | "translator_launch.log"
+                    )
+                    || name.starts_with(".rpgmrt-stderr-"),
+                "unrecognised file created by Observe: {name}"
+            );
+        }
     }
     let saved = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
         .env("RPGMRT_HOME", &home)
@@ -455,6 +482,44 @@ printf '{"v":1,"run":"%s","kind":"alert","message":"Synthetic modal text","scene
         "{text}"
     );
     assert!(!game.join("js/plugins/RPGMrtObserve.js").exists());
+
+    use std::os::unix::fs::MetadataExt;
+    let lock = home.join("state/locks/observe/Fixture.english");
+    let inode = std::fs::metadata(&lock).unwrap().ino();
+    let legacy = copy.join(".rpgmrt-observe.lock");
+    std::fs::write(&legacy, []).unwrap();
+    let rebuilt = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        .env("RPGMRT_HOME", &home)
+        .args(["inject", "--fresh", "--lang", "Japanese"])
+        .arg(&game)
+        .output()
+        .unwrap();
+    assert!(
+        rebuilt.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&rebuilt.stdout),
+        String::from_utf8_lossy(&rebuilt.stderr)
+    );
+    assert_eq!(std::fs::metadata(lock).unwrap().ino(), inode);
+    assert!(!legacy.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn capture_lock_does_not_follow_a_link_to_the_original() {
+    let (root, game, home) = observer_fixture("capture-linked-lock", "#!/bin/sh\nexit 0\n");
+    let locks = home.join("state/locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    std::os::unix::fs::symlink(&game, locks.join("observe")).unwrap();
+    let out = observe_command(&home, &game).output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("refusing to write through a game link"),
+        "{stderr}"
+    );
+    assert!(!game.join("Fixture.english").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -506,6 +571,62 @@ done
     assert!(!copy.join(".rpgmrt-observe-active").exists());
     std::fs::write(copy.join("finish-game"), "").unwrap();
     wait_for("after-stop");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn capture_cleanup_waits_for_the_replacement_token_edit() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let (root, game, home) = observer_fixture(
+        "capture-replacement",
+        "#!/bin/sh\ntouch ready-to-stop\nfor n in $(seq 1 100); do [ ! -f finish-game ] || exit; sleep 0.05; done\n",
+    );
+    let copy = home.join("games/Fixture.english");
+    let mut cli = observe_command(&home, &game)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !copy.join("ready-to-stop").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the recording harness did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let edit = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(home.join("state/locks/observe/Fixture.english"))
+        .unwrap();
+    edit.lock().unwrap();
+    assert!(Command::new("kill")
+        .args(["-INT", &cli.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    // While a new launch owns the edit, the old collector may stop but it
+    // cannot inspect its token and change the plugin list.
+    let deadline = Instant::now() + Duration::from_millis(750);
+    let mut early_exit = None;
+    while Instant::now() < deadline {
+        early_exit = cli.try_wait().unwrap();
+        if early_exit.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let token = copy.join(".rpgmrt-observe-active");
+    std::fs::write(&token, "replacement").unwrap();
+    drop(edit);
+    assert!(cli.wait().unwrap().success());
+    std::fs::write(copy.join("finish-game"), "").unwrap();
+    assert!(early_exit.is_none(), "cleanup ignored the edit lock");
+    assert_eq!(std::fs::read_to_string(token).unwrap(), "replacement");
+    assert_eq!(observer_status(&copy), true);
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -408,7 +408,6 @@ pub(super) fn apply(
     let mut lookup = BTreeSet::new();
     for (path, input) in &inputs {
         if let Format::Extern { column, .. } = input.format {
-            // An unreadable peer cannot establish whether a name is also a key.
             match Table::read(game, path, &input.format) {
                 Ok(peer) => {
                     ids.extend(peer.ids().map(str::to_owned));
@@ -416,9 +415,24 @@ pub(super) fn apply(
                         lookup.extend(message::logic_arguments(&cell.value));
                     }
                 }
-                Err(error) => log(&format!(
-                    "  {path}: could not check peer message IDs: {error:#}"
-                )),
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        && std::fs::symlink_metadata(
+                            game.path.join(&game.data_base).join(path),
+                        )
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    log(&format!("  {file}: peer message table {path} is missing"));
+                }
+                Err(error) => {
+                    // An unreadable peer cannot establish whether a name is also a key.
+                    log(&format!(
+                        "  {file}: refused: could not check peer message IDs in {path}: {error:#}"
+                    ));
+                    return Ok((0, locs.len() + lits.len(), 0));
+                }
             }
         }
     }

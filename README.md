@@ -26,7 +26,8 @@ RPGMrt is a translation tool for RPG Maker games. Its core is written in Rust
 and it ships as one program for Linux and Windows. It translates every piece of
 text a player can read, from any language to any language, and produces a
 playable translated copy for each target language. It never modifies the
-original, and nothing it does writes inside the game's folder.
+original game files. The only file it writes in the game's folder is its
+[translation file](docs/translation-file.md), beside `Game.exe`.
 
 It works out of the box:
 - it finds AI model servers running on this machine;
@@ -154,13 +155,13 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   - data files, dialogue, choices, names, menus and system terms;
   - plugin settings that hold text;
   - dialogue in supported plugin data files ([format and evidence rules](docs/plugin-data-files.md));
+  - names, nicknames and profiles that events change during the game;
   - text inside Script commands, only where the game's code is proven to
     display it ([`docs/script-text.md`](docs/script-text.md));
   - opt-in and off by default: display text inside plugin source files,
     rewritten in the working copy only after whole-file verification
     (`translate_plugin_sources`, see [plugin source files](docs/script-text.md#plugin-source-files)).
 - **Planned:**
-  - mid-game name changes;
   - plugin settings learned from the game rather than configured;
 - **Runtime backstop today:** cached answers for observed text that the scanner
   cannot safely place, and for plugin text prepared in advance, are used when
@@ -239,9 +240,11 @@ detect → scan → translate (LLM, cached, resumable) → inject → launch
   batch the strings with their context, call the model, then verify every
   code survived and the answer is really in the target language. The result
   goes into the cache.
-- **inject**: copy the game to `<app dir>/games/<game>.<target>/` (one copy per target language) and write the cached
-  translations back at their exact locations, byte-faithfully, re-read from
-  the untouched original every time. The game's own folder is only ever read.
+- **inject**: build the working copy `<app dir>/games/<game>.<target>/` (one
+  per target language) and write the [translation file](docs/translation-file.md)
+  that the copy applies as the game loads. With **Write translations into a
+  game copy**, the translations are written into the copy's files instead, at
+  their exact locations. Both start from the untouched original every time.
 - **launch**: run the translated copy using the local [platform integration](docs/platforms.md).
 
 ## Install
@@ -334,6 +337,7 @@ rpgmrt models --pair ja:en    # compare ratings for Japanese → English
 rpgmrt models test <id|connection> --pair ja:en [--gpu <id|auto|cpu>]
                               # test a downloaded or added model, or a saved endpoint
 rpgmrt models download <id>   # download or resume, then verify the model
+       [--accept-licence]     # accept its licence conditions without asking
 rpgmrt models use <id>        # select a downloaded or added model for the app
 rpgmrt models inspect <file.gguf>  # show what RPGMrt reads from a GGUF, without loading it
 rpgmrt models add <file.gguf> # check a GGUF of your own and add it to Self Host
@@ -346,6 +350,7 @@ rpgmrt translate <game>       # use the selected translator and inject into the 
        [--gpu <id|auto|cpu>]  # managed translation device for this run
        [--limit 24]           # translate at most N pending strings (trial run)
        [--again]              # translate everything again and keep reviewed lines
+       [--mode load_time|draw_time|copy]  # how this game gets its translation (also inject, launch)
 rpgmrt improve <game> --line <location-or-hash> …
        [--apply]              # apply judge-preferred changes unattended
 rpgmrt edit <game> --list | --set <location-or-hash> <text>
@@ -363,6 +368,7 @@ rpgmrt launch <game>          # run the selected translated copy
        [--proton "Proton 10.0"|/path/to/Proton-GE] [--gamescope]
        [--gpu <id|auto>]      # game display GPU for this launch (Linux)
        [--check [--seconds N]]  # check start-up and the main menu, fail on a game error
+rpgmrt copy-info <game>       # how the working copy was built, and its size on disk
 rpgmrt protons                # list installed Proton versions
 rpgmrt system-check           # what's missing on this PC, and the install-guide section
 rpgmrt activity --list        # list saved Activity sessions and their IDs
@@ -370,9 +376,10 @@ rpgmrt activity --show <session|last> [--type <type>] [--game <title-or-path>] [
 rpgmrt library [--path <dir>] # list the game library and each folder's state
 rpgmrt observe <game> [--learn]  # run the game with Active Translation Monitoring; --learn also learns display literals
 rpgmrt coverage <game> [--save <file>]  # view or save the latest coverage report
+rpgmrt autofix-explain <game> # what Auto fix did with a session's untranslated text (counts only)
 rpgmrt diagnose <game>        # run headless diagnostics: a shareable report and a local issue log
        [--mode marker|real] [--minutes 20] [--seed 1]
-       [--driver sweep|play]  # play: from New Game like a player, then sweep the maps never reached
+       [--driver play-then-sweep|play|sweep]  # play from New Game, visit every map, or both (default)
 rpgmrt diagnose --batch <folder> [--jobs N]   # every MV/MZ game; text-free batch tables
 rpgmrt diagnose --repro <issue-id> | --compare <run-a> <run-b>
 ```
@@ -383,9 +390,8 @@ An explicit versioned copy path selects the target recorded in its marker.
 ## Where RPGMrt keeps things
 
 The data directory is `~/.rpg-translator` on Linux and
-`%LOCALAPPDATA%\RPGMrt` on Windows (an older `%APPDATA%\RPGMrt` is moved
-there on first start; see [Data folder](docs/platforms.md#data-folder)). Set
-`RPGMRT_HOME` to use another location.
+`%LOCALAPPDATA%\RPGMrt` on Windows. Set `RPGMRT_HOME` to use
+another location.
 
 - `config.json`: one user-facing config. Saving merges, so unknown keys are
   kept. Every key is listed in
@@ -442,7 +448,7 @@ read them before you share them.
 | Document | What it covers |
 |---|---|
 | [`docs/getting-started.md`](docs/getting-started.md) | from install to a shared translation, and which model suits your hardware |
-| [`docs/local-hosting.md`](docs/local-hosting.md) | managed local models and bringing your own GGUF (the first sections; the rest is design and measurements) |
+| [`docs/local-hosting.md`](docs/local-hosting.md) | managed local models and bringing your own GGUF |
 | [`docs/connections.md`](docs/connections.md) | Local and External translator connections |
 | [`docs/model-selection.md`](docs/model-selection.md) | how endpoint models are probed, and testing a language pair |
 | [`docs/live-translation.md`](docs/live-translation.md) | the Play button, playing while a translation runs, and Auto fix |
@@ -450,6 +456,7 @@ read them before you share them.
 | [`docs/improve.md`](docs/improve.md) | Improve in the editor and the CLI, and lines Translate couldn't do |
 | [`docs/editor.md`](docs/editor.md) | the advanced editor and `rpgmrt edit` |
 | [`docs/characters.md`](docs/characters.md) | character names and pronouns |
+| [`docs/translation-file.md`](docs/translation-file.md) | the translation file beside `Game.exe`, sharing it, and the three translation modes |
 | [`docs/cache-format.md`](docs/cache-format.md) | cache, migration and translation packs |
 | [`docs/configuration.md`](docs/configuration.md) | every config key |
 | [`docs/saves.md`](docs/saves.md) | save handling |
@@ -469,6 +476,7 @@ read them before you share them.
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | development rules, build and test |
 | [`CHANGELOG.md`](CHANGELOG.md) | released builds and their changes |
 | [`docs/releasing.md`](docs/releasing.md) | building and checking a release |
+| [`docs/model-catalogue.md`](docs/model-catalogue.md) | the model catalogue, its policy, ratings and prompt profiles |
 | [`docs/harness.md`](docs/harness.md) | how a model is asked to translate |
 | [`docs/explorer.md`](docs/explorer.md) | the internal content explorer |
 

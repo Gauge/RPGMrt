@@ -166,16 +166,6 @@ fn load_time_auto_fix_end_to_end() {
     let copy_data = hashes(&copy.join(&game.data_base));
 
     let capture = crate::observe::Capture::start(&game, &copy).unwrap();
-    let dir = crate::observe::feed_dir(&game);
-    let mut watch = crate::observe::start_session(
-        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
-        &dir,
-        "Japanese",
-        "English",
-        crate::observe::DEFAULT_PORT,
-        |_| {},
-    )
-    .unwrap();
     let managed = crate::runtime::ManagedSession::default();
     let hardware = crate::runtime::Hardware::detect();
     let mut opts = crate::runner::LaunchOptions::from_config(&cfg);
@@ -196,6 +186,16 @@ fn load_time_auto_fix_end_to_end() {
         }
     }
     let _stop = StopOnDrop(&process);
+    let dir = crate::observe::feed_dir(&game);
+    let mut watch = crate::observe::start_session(
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
+        &dir,
+        "Japanese",
+        "English",
+        crate::observe::DEFAULT_PORT,
+        |_| {},
+    )
+    .unwrap();
     let mut session = Session::start(
         &game,
         &copy,
@@ -585,16 +585,6 @@ fn load_time_live_on_a_map() {
     };
 
     let capture = crate::observe::Capture::start(&game, &copy).unwrap();
-    let dir = crate::observe::feed_dir(&game);
-    let mut watch = crate::observe::start_session(
-        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
-        &dir,
-        "Japanese",
-        "English",
-        crate::observe::DEFAULT_PORT,
-        |_| {},
-    )
-    .unwrap();
     let managed = crate::runtime::ManagedSession::default();
     let hardware = crate::runtime::Hardware::detect();
     let mut opts = crate::runner::LaunchOptions::from_config(&cfg);
@@ -613,6 +603,16 @@ fn load_time_live_on_a_map() {
         }
     }
     let _stop = StopOnDrop(&process);
+    let dir = crate::observe::feed_dir(&game);
+    let mut watch = crate::observe::start_session(
+        &crate::game_store::copy_path(copy.as_ref(), crate::observe::FEED_FILE),
+        &dir,
+        "Japanese",
+        "English",
+        crate::observe::DEFAULT_PORT,
+        |_| {},
+    )
+    .unwrap();
     let mut session = Session::start(
         &game,
         &copy,

@@ -54,7 +54,10 @@ fn game(root: &Path) {
     write(&root.join("js/rmmz_core.js"), &[b'c'; 32 * 1024]);
     write(&root.join("js/rmmz_objects.js"), &[b'o'; 32 * 1024]);
     write(&root.join("js/main.js"), b"// main\n");
-    write(&root.join("Game.exe"), b"MZ binary");
+    write(
+        &root.join("Game.exe"),
+        include_bytes!("fixtures/windows_program.bin"),
+    );
     write(
         &root.join("js/plugins.js"),
         b"var $plugins =\n[\n{\"name\":\"Core\",\"status\":true,\"description\":\"\",\"parameters\":{}}\n];\n",
@@ -248,6 +251,40 @@ fn an_existing_full_copy_keeps_copy_mode_after_the_upgrade() {
     assert!(
         original.join(FILE).is_file(),
         "a game copy writes the translation file too"
+    );
+}
+
+#[test]
+fn a_failed_mode_switch_keeps_the_previous_choice_for_a_retry() {
+    let (_tmp, original, home) = setup(PAIR);
+    let game_arg = original.to_str().unwrap();
+    rpgmrt(&home, &["inject", "--mode", "copy", game_arg]);
+    let copy = home.join("games/ExampleGame.english");
+    let choices = game_choice(&home);
+    let edited = b"{\"gameTitle\":\"Edited by hand\"}";
+    write(&copy.join("data/System.json"), edited);
+    let backup = copy.join(".rpgmrt-backup");
+    write(&backup, b"obstruction");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        .args(["inject", "--mode", "load_time", game_arg])
+        .env("RPGMRT_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(fs::read(copy.join("data/System.json")).unwrap(), edited);
+    assert_eq!(game_choice(&home), choices);
+
+    fs::remove_file(&backup).unwrap();
+    let output = rpgmrt(&home, &["inject", "--mode", "load_time", game_arg]);
+    assert!(
+        output.contains("Switched to load-time translation"),
+        "{output}"
+    );
+    let saved = fs::read_dir(backup).unwrap().next().unwrap().unwrap();
+    assert_eq!(
+        fs::read(saved.path().join("data/System.json")).unwrap(),
+        edited
     );
 }
 

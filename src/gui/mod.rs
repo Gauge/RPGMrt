@@ -56,8 +56,7 @@ pub enum JobKind {
     Diagnose,
     ClearCache,
     Probe,
-    /// Ask only for the model list — cheaper than a probe, and the Settings menu
-    /// needs it on its own.
+    /// Download a Self Host model.
     Download,
     /// Check and add a GGUF file of the user's own.
     AddModel,
@@ -134,6 +133,21 @@ enum Msg {
     /// How many of the lines Auto fix handed to a running Translate it has
     /// answered.
     HandedDone(PathBuf, usize),
+    /// What a running game's error log says now; `exited` with its last one.
+    BootReport {
+        path: PathBuf,
+        report: runner::BootReport,
+        exited: bool,
+    },
+    /// The plugin's mode in a working copy could not be changed: the mode to
+    /// go back to, and why.
+    ModeKept(PathBuf, crate::game_mode::GameMode, String),
+    /// The data files changed outside RPGMrt, before a switch to load-time.
+    OutsideChanges(PathBuf, Result<Vec<String>, String>),
+    /// What a game's working copy says about its mode: a game copy or not.
+    ExistingMode(PathBuf, bool),
+    /// Clear translations emptied this source and target.
+    PairCleared(String, String),
     DiagnosticProgress(crate::diagnostics::Stage),
     DiagnosticFinished(crate::diagnostics::Finished),
     DiagnosticReveal(PathBuf, Result<(), String>),
@@ -189,8 +203,7 @@ enum Tab {
 struct Running {
     game: String,
     path: PathBuf,
-    process: runner::RunningGame,
-    next_report: std::time::Instant,
+    process: jobs::FollowedGame,
 }
 
 struct WatchLaunch {
@@ -243,7 +256,11 @@ pub struct App {
     translation_notices: std::collections::HashMap<PathBuf, String>,
     /// Games switching mode: the choice before the switch, put back if the
     /// switch fails.
-    switching: std::collections::HashMap<PathBuf, bool>,
+    switching: std::collections::HashMap<PathBuf, crate::game_mode::GameMode>,
+    /// Short work on a game's working copy that is not a job of its own:
+    /// closing its monitor, changing the plugin's mode, or comparing its data
+    /// files. Nothing else writes that copy until the thread has finished.
+    copy_work: std::collections::HashMap<PathBuf, std::thread::JoinHandle<()>>,
     /// Play was pressed during a switch: start the game when it ends.
     play_after_switch: std::collections::HashSet<PathBuf>,
     /// Games whose mode was looked up from their working copy this session.
@@ -376,6 +393,7 @@ impl Default for App {
             pending_injections: Default::default(),
             translation_notices: Default::default(),
             switching: Default::default(),
+            copy_work: Default::default(),
             play_after_switch: Default::default(),
             mode_checked: Default::default(),
             confirm_switch: None,
@@ -559,6 +577,7 @@ impl App {
             || !self.game_jobs.is_empty()
             || !self.launch_jobs.is_empty()
             || !self.pending_injections.is_empty()
+            || !self.copy_work.is_empty()
             || self.editor_working()
     }
 
@@ -597,10 +616,17 @@ impl App {
         {
             return Some("Wait for Auto fix to finish the seen lines, or press Stop.");
         }
-        self.visible_job().map(job_wait_reason).or_else(|| {
-            self.editor_working()
-                .then_some("Wait for the editor to finish.")
-        })
+        self.visible_job()
+            .map(job_wait_reason)
+            .or_else(|| {
+                self.selected_entry()
+                    .is_some_and(|entry| self.copy_work.contains_key(&entry.path))
+                    .then_some("Wait for the current operation to finish.")
+            })
+            .or_else(|| {
+                self.editor_working()
+                    .then_some("Wait for the editor to finish.")
+            })
     }
 
     fn busy_reason(&self) -> Option<&'static str> {
@@ -615,6 +641,9 @@ impl App {
             .or_else(|| {
                 (!self.pending_injections.is_empty())
                     .then_some("Close the game waiting to apply translations.")
+            })
+            .or_else(|| {
+                (!self.copy_work.is_empty()).then_some("Wait for the current operation to finish.")
             })
     }
 
@@ -688,18 +717,27 @@ impl App {
                 .selected_entry()
                 .is_some_and(|entry| entry.path == path);
         }
-        self.running
-            .iter()
-            .any(|r| r.path == path && r.process.is_running())
+        self.running.iter().any(|running| running.path == path)
     }
 
     /// The config as the screen would run it — the pair on the Game row and the
     /// saved translator. Endpoint form drafts only take effect after testing.
     fn cfg_form(&self) -> Settings {
+        self.cfg_with(self.selected_entry(), &self.source, &self.target)
+    }
+
+    /// The config for work on one game, whichever game is selected: its own
+    /// mode and layout, with the pair that work already has.
+    fn cfg_for_game(&self, path: &Path, source: &str, target: &str) -> Settings {
+        let entry = self.entries.iter().find(|entry| entry.path == path);
+        self.cfg_with(entry, source, target)
+    }
+
+    fn cfg_with(&self, entry: Option<&library::Entry>, source: &str, target: &str) -> Settings {
         let mut cfg = self.cfg.clone();
-        cfg.translation.source_language = Some(self.source.clone());
-        cfg.translation.target_language = Some(self.target.clone());
-        if let Some(entry) = self.selected_entry() {
+        cfg.translation.source_language = Some(source.to_owned());
+        cfg.translation.target_language = Some(target.to_owned());
+        if let Some(entry) = entry {
             let mode = self.selected_mode(entry);
             cfg.playing.translation_mode = Some(mode);
             if !self.cfg.contains_key("working_copy") {

@@ -270,6 +270,7 @@ impl Editor {
                                 if draft.text.edit(ui, &row.boundaries, &row.original, &mut draft.focused) {
                                     draft.changed = Instant::now();
                                     self.error = None;
+                                    self.save_failed = false;
                                     ui.ctx().request_repaint_after(DEBOUNCE);
                                 }
                             });
@@ -302,6 +303,13 @@ impl Editor {
                                     ("!", ERROR)
                                 };
                                 ui.label(RichText::new(format!("{mark} {reason}")).size(12.5).color(color));
+                                if !answer_text.is_empty() {
+                                    review_reason = Some(if row.status() == LineStatus::Reviewed {
+                                        "This line is already reviewed. Edit it to review again."
+                                    } else {
+                                        "This line has the problem shown above. Edit it to review it."
+                                    });
+                                }
                             } else if !answer_text.is_empty() {
                                 let checks = Checks::new(ui, row, answer_text, &self.source, &self.target);
                                 checks.show(ui, row, &self.source, &self.target);

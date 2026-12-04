@@ -39,7 +39,10 @@ fn synthetic_game(root: &Path) {
     // MZ markers: the engine core file is what detection looks for.
     write(&root.join("js/rmmz_core.js"), "// core\n");
     write(&root.join("js/rmmz_objects.js"), "// objects\n");
-    write(&root.join("Game.exe"), "MZ binary");
+    write(
+        &root.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(
         &root.join("data/System.json"),
         "{\n\"gameTitle\": \"例」題\", \n\"terms\": { \n\"messages\": { \n\"alwaysLoad\": \"必ず読み込み\" \n} \n} \n}",
@@ -283,6 +286,54 @@ fn injecting_twice_is_a_no_op() {
     fs::remove_dir_all(&tmp).unwrap();
 }
 
+#[test]
+fn vx_ace_root_saves_survive_injection_and_rebuilds() {
+    let tmp = IsolatedInjectDir::new();
+    let game = tmp.0.join("ExampleAce");
+    let home = tmp.0.join("home");
+    write(
+        &home.join("config.json"),
+        r#"{"source_language":"Japanese","target_language":"English"}"#,
+    );
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
+    write(
+        &game.join("Game.ini"),
+        "[Game]\nLibrary=System\\RGSS301.dll\n",
+    );
+    fs::create_dir_all(game.join("Data")).unwrap();
+    // An empty Marshal object. The save lifecycle needs no translatable text.
+    fs::write(game.join("Data/System.rvdata2"), b"\x04\x08o:\x06A\0").unwrap();
+    let original_save = game.join("Save01.rvdata2");
+    write(&original_save, "original save");
+
+    let game_arg = game.to_str().unwrap();
+    let out = rpgmrt(&home, &["inject", game_arg]);
+    assert!(out.contains("Applied"), "{out}");
+    let copy = home.join("games/ExampleAce.english");
+    let copy_save = copy.join("Save01.rvdata2");
+    assert_eq!(fs::read(&copy_save).unwrap(), b"original save");
+
+    write(&copy_save, "working save");
+    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    assert!(out.contains("Applied"), "{out}");
+    assert_eq!(fs::read(&copy_save).unwrap(), b"working save");
+
+    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
+    assert!(out.contains("Applied"), "{out}");
+    assert_eq!(fs::read(&copy_save).unwrap(), b"original save");
+    assert_eq!(fs::read(&original_save).unwrap(), b"original save");
+    let backups = fs::read_dir(copy.join(".rpgmrt-backup")).unwrap();
+    let backup = backups.collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(backup.len(), 1);
+    assert_eq!(
+        fs::read(backup[0].path().join("Save01.rvdata2")).unwrap(),
+        b"working save"
+    );
+}
+
 /// `--fresh` rebuilds the copy from the untouched original — so it repairs a
 /// corrupted working copy — while carrying the player's save folder over.
 #[test]
@@ -329,6 +380,41 @@ fn fresh_rebuild_replaces_a_damaged_copy_and_keeps_saves() {
         .contains("broken"));
 
     fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn audit_refuses_rebuild_while_play_holds_the_copy_lease() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = IsolatedInjectDir::new();
+    let (game, home) = setup_with_cache(&tmp.0);
+    let wd = home.join("games/ExampleGame.english");
+    let arg = game.to_str().unwrap();
+    assert!(rpgmrt(&home, &["inject", arg]).contains("Applied"));
+    let lease = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(wd.join(".rpgmrt-play.lock"))
+        .unwrap();
+    lease.lock().unwrap();
+    write(&wd.join("save/file1.rmmzsave"), "copy save");
+    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", arg]);
+    assert!(out.contains("close the game first"), "{out}");
+    assert_eq!(
+        fs::read(wd.join("save/file1.rmmzsave")).unwrap(),
+        b"copy save"
+    );
+    let inode = lease.metadata().unwrap().ino();
+    drop(lease);
+    assert!(rpgmrt(&home, &["inject", "--fresh", arg]).contains("Applied"));
+    let lease = fs::File::options()
+        .write(true)
+        .open(wd.join(".rpgmrt-play.lock"))
+        .unwrap();
+    assert_eq!(lease.metadata().unwrap().ino(), inode);
+    lease.try_lock().unwrap();
 }
 
 /// A cache entry that no longer passes the safety checks (here: the control
@@ -1265,7 +1351,7 @@ fn nested_nwjs_profile_seeds_native_browser_saves() {
     {
         use std::os::unix::fs::PermissionsExt;
         write(&game.join("Game.desktop"), "[Desktop Entry]\n");
-        write(&game.join("nw"), "native stub");
+        write(&game.join("nw"), "#!/bin/sh\n");
         fs::set_permissions(game.join("nw"), fs::Permissions::from_mode(0o755)).unwrap();
     }
     let profiles = tmp.join("native-profiles");
@@ -1610,7 +1696,10 @@ fn inject_translates_every_window_title_source_of_a_www_deployment() {
         &game.join("www/js/plugins.js"),
         "// plugintools\nvar $plugins =\n[\n];\n",
     );
-    write(&game.join("Game.exe"), "MV binary");
+    write(
+        &game.join("Game.exe"),
+        include_str!("fixtures/windows_program.bin"),
+    );
     write(
         &game.join("www/data/System.json"),
         &format!("{{\"gameTitle\": \"{TITLE}\"}}"),

@@ -4,15 +4,16 @@ The game page has two buttons, **▶ Play** and **Translate ▾**. The filled
 one is the next step. While **Translate** runs it becomes **Stop**, and
 **Play** stays available. While the game runs, **Play** becomes **Close
 game**. You can also start **Translate** while the game's working copy is
-running. The ▾ menu holds **Translate everything again** and **Run
-Diagnostics**.
-**Stop** finishes the current translation batch and keeps the answers it
-accepted. The game continues running.
+running. The ▾ menu holds **Translate everything again**, **Run
+Diagnostics** and, when Auto fix has lines left, **Forget these lines**.
+**Stop** keeps answers that arrived and passed the checks. It skips further
+requests and leaves unfinished lines for the next Translate. An HTTP request
+already in flight may take time to return. The game continues running.
 
 ## Switching models
 
 One model does everything: the model selected under **Translator** does
-Translate, [Auto fix](#auto-fix) and the editor's Improve (owner,
+Translate, [Auto fix](#auto-fix) and the editor's Improve (decided
 2026-11-27). You can choose another model at any time, even while
 Translate or Auto fix runs:
 
@@ -34,7 +35,9 @@ Translate or Auto fix runs:
 Choosing a model while other work runs (a download, a test, the editor)
 waits for that work, as before.
 
-**Play** is also where a launch tells you what it is doing (owner,
+## The Play button
+
+**Play** is also where a launch tells you what it is doing (decided
 2026-11-26). Nothing opens as a panel while a game starts: the button itself
 reads **Copying…** — with **N%** once there is anything to count —
 while the working copy is built or refreshed, **Starting…** while the game
@@ -43,6 +46,8 @@ truncates instead of pushing the rest of the row along. An error says so
 under the action row, the way every job's error does. The two tiles at the end
 of the stats strip, **Auto fixed** and **Queued**, are described with
 [Auto fix](#auto-fix).
+
+## Translation order
 
 For RPG Maker MV and MZ, Translate works in rough play order, so the start
 of the game is ready first:
@@ -183,8 +188,9 @@ described at the top of this page.
 
 **What you see.** There is no Auto fix panel: the last
 two tiles under the action row carry the numbers. **Queued** is the lines
-waiting right now, so it lives while the game runs and is 0 at other times;
-**Auto fixed** is every line Auto fix has fixed for this game and language
+Auto fix still has to do. They are kept when the game closes: press
+**Continue**, or play, and they go first.
+**Auto fixed** is every line it has fixed for this game and language
 pair, which survives restarting RPGMrt and resets with **Clear translations**.
 Hovering **Auto fixed** splits the current or last session out of that total,
 with what it couldn't do: *"This session: 27 fixed, 2 couldn't · Total:

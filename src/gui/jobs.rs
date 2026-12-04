@@ -45,6 +45,7 @@ impl App {
         };
         if self.job.is_some()
             || self.editor_working()
+            || self.copy_work.contains_key(&path)
             || self.launch_jobs.contains_key(&path)
             || (kind != JobKind::AutoFix && self.pending_injections.contains_key(&path))
             || blocked
@@ -341,6 +342,18 @@ impl App {
     }
 }
 
+fn translating(jobs: &std::collections::HashMap<PathBuf, GameJob>, path: &Path) -> bool {
+    jobs.get(path)
+        .is_some_and(|job| job.kind == JobKind::Translate)
+}
+
+/// A refresh that read the disk before Translate recorded its start must not
+/// take the game out of Translated.
+fn keep_started(entry: &mut Entry, shown: &Entry) {
+    entry.started |= shown.started;
+    entry.last_started = entry.last_started.max(shown.last_started);
+}
+
 fn run_worker<F>(kind: JobKind, tx: Sender<Msg>, ctl: Ctl, work: F)
 where
     F: FnOnce(Sender<Msg>, Ctl, &mut dyn FnMut(&str)) -> Result<String, String> + Send + 'static,
@@ -362,6 +375,69 @@ where
         });
         let _ = tx.send(Msg::Done(kind, result));
     });
+}
+
+/// A launched game, held by a thread of its own: its error log is read again
+/// every second, and once more with the link check after it exits, which the
+/// window must not wait for.
+pub(super) struct FollowedGame {
+    pub copy: PathBuf,
+    pub pid: u32,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::Thread,
+}
+
+impl FollowedGame {
+    fn start(path: PathBuf, mut process: runner::RunningGame, tx: Sender<Msg>) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let (copy, pid) = (process.copy().to_owned(), process.pid());
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread =
+            std::thread::spawn(move || {
+                let mut next_report = Instant::now();
+                loop {
+                    if stopping.swap(false, Ordering::Relaxed) {
+                        process.stop();
+                    }
+                    let exited = !process.is_running();
+                    if exited || Instant::now() >= next_report {
+                        next_report = Instant::now() + Duration::from_secs(1);
+                        // The game must always be reported as exited, even when
+                        // its log cannot be read.
+                        let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            process.report()
+                        }))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it stopped unexpectedly")))
+                        .unwrap_or_else(|error| runner::BootReport {
+                            problems: vec![format!("Could not read the game error log: {error:#}")],
+                            ..Default::default()
+                        });
+                        let message = Msg::BootReport {
+                            path: path.clone(),
+                            report,
+                            exited,
+                        };
+                        if tx.send(message).is_err() || exited {
+                            break;
+                        }
+                    }
+                    std::thread::park_timeout(Duration::from_millis(100));
+                }
+            });
+        Self {
+            copy,
+            pid,
+            stop,
+            thread: thread.thread().clone(),
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.unpark();
+    }
 }
 
 fn refresh_entries(
@@ -644,7 +720,7 @@ impl App {
             .running
             .iter()
             .find(|running| running.path == watch.path)
-            .map(|running| running.process.copy().to_owned())
+            .map(|running| running.process.copy.clone())
         else {
             return;
         };
@@ -669,7 +745,10 @@ impl App {
                 &game,
                 &copy,
                 (source.as_str(), target.as_str()),
-                crate::engine::mvmz::translation_file::load_time(&game, &self.cfg_form()),
+                crate::engine::mvmz::translation_file::load_time(
+                    &game,
+                    &self.cfg_for_game(&path, &source, &target),
+                ),
                 &collector,
                 &mut |line| lines.push(line.to_owned()),
             ),
@@ -733,8 +812,8 @@ impl App {
         });
     }
 
-    /// The game closed: Auto fix finishes the lines it still has with the
-    /// game closed, unless it was stopped or has none.
+    /// Monitoring stopped, usually because the game closed: Auto fix finishes
+    /// the lines it still has, unless it was stopped or has none.
     fn auto_fix_game_closed(&mut self, path: &Path) {
         let translating = self
             .game_jobs
@@ -749,7 +828,7 @@ impl App {
         };
         let left = state.session.game_closed(translating);
         if left && !state.session.stopped {
-            self.push_log("Auto fix: finishing the seen lines with the game closed");
+            self.push_log("Auto fix: finishing the seen lines after monitoring stopped");
         } else if !state.session.running {
             self.end_auto_fix();
         }
@@ -778,7 +857,8 @@ impl App {
         // into the data files once the game has closed and Auto fix has
         // finished or stopped, as after Translate.
         if summary.fixed > 0 {
-            let request = flow::PendingInjection::for_pair(self.cfg_form(), source, target);
+            let cfg = self.cfg_for_game(&path, &source, &target);
+            let request = flow::PendingInjection::for_pair(cfg, source, target);
             self.pending_injections
                 .entry(path.clone())
                 .or_insert(request);
@@ -912,6 +992,7 @@ impl App {
             return;
         }
         let blocked = self.game_jobs.contains_key(&path)
+            || self.copy_work.contains_key(&path)
             || self.launch_jobs.contains_key(&path)
             || self.job.is_some()
             || self.editor_working();
@@ -932,7 +1013,7 @@ impl App {
         let scan = state.session.scan.clone();
         state.session.running = true;
         let (source, target) = (state.session.source.clone(), state.session.target.clone());
-        let cfg = self.cfg_form();
+        let cfg = self.cfg_for_game(&path, &source, &target);
         let hardware = self.translator.hardware.clone();
         let session = self.translator.session.clone();
         let turn = self.translate_turn.clone();
@@ -1095,6 +1176,8 @@ impl App {
         let translating = self
             .active_game_job()
             .is_some_and(|job| job.kind == JobKind::Translate);
+        // The monitor outlives this job and its channel.
+        let monitor_log = self.tx.clone();
         let translating_gpu = match self.active_translation_device() {
             Some(crate::activity::TranslatorDevice::Gpu { id, .. }) => id,
             _ => None,
@@ -1150,7 +1233,6 @@ impl App {
                     feed.display(),
                     dir.display()
                 ));
-                let lines = tx.clone();
                 let session = observe::start_session(
                     &feed,
                     &dir,
@@ -1158,7 +1240,7 @@ impl App {
                     &tgt,
                     observe::DEFAULT_PORT,
                     move |m: &str| {
-                        let _ = lines.send(Msg::Line(m.to_string()));
+                        let _ = monitor_log.send(Msg::Line(m.to_string()));
                     },
                 )
                 .map_err(|error| format!("{error:#}"));
@@ -1265,7 +1347,7 @@ impl App {
         if !self.game_jobs.contains_key(&path) {
             // It could not start: the toggle goes back.
             if let Some(before) = self.switching.remove(&path) {
-                self.save_game_copy(&path, before);
+                self.save_mode(&path, before);
             }
         }
     }
@@ -1296,8 +1378,9 @@ impl App {
             }
         };
         let tgt = flow::target_language(&cfg);
-        self.spawn(JobKind::ClearCache, move |_tx, _ctl, log| {
+        self.spawn(JobKind::ClearCache, move |tx, _ctl, log| {
             let n = format_count(cache::clear_pair(&src, &tgt).map_err(|e| e.to_string())?);
+            let _ = tx.send(Msg::PairCleared(src.clone(), tgt.clone()));
             log(&format!(
                 "cleared {n} cached translation(s) for {src} → {tgt}"
             ));
@@ -1391,7 +1474,8 @@ impl App {
             JobKind::Diagnose => self.request_diagnostics(),
             JobKind::Probe => self.test_active(),
             JobKind::Download => {
-                if let Ok(Some(model)) = self.model_pending() {
+                let failed = self.translator.failed_download;
+                if let Some(model) = failed.or_else(|| self.model_pending().ok().flatten()) {
                     self.download_model(model);
                 }
             }
@@ -1414,6 +1498,7 @@ impl App {
         if let Some(editor) = &mut self.editor {
             editor.pump(ctx);
         }
+        self.finish_copy_work();
         let mut received: Vec<_> = self.rx.try_iter().map(|msg| (None, msg)).collect();
         for (path, job) in self.game_jobs.iter().chain(&self.launch_jobs) {
             received.extend(job.messages.try_iter().map(|msg| (Some(path.clone()), msg)));
@@ -1451,6 +1536,34 @@ impl App {
                         report.reveal_error = result.err();
                     }
                 }
+                Msg::BootReport {
+                    path,
+                    report,
+                    exited,
+                } => self.boot_report(&path, report, exited),
+                Msg::ModeKept(path, before, error) => {
+                    // The toggle goes back.
+                    self.save_mode(&path, before);
+                    self.play_after_switch.remove(&path);
+                    self.report_problem(
+                        self.entries.iter().find(|entry| entry.path == path),
+                        &format!("could not switch the working copy's translation mode: {error}"),
+                    );
+                }
+                Msg::OutsideChanges(path, changes) => self.outside_changes(path, changes),
+                Msg::ExistingMode(path, copy) => {
+                    if crate::game_mode::recorded(&self.cfg, &path).is_none() {
+                        self.save_game_copy(&path, copy);
+                    }
+                }
+                Msg::PairCleared(source, target) => {
+                    // Every game's lines and edits for the pair are gone.
+                    let pair = PairKey::new(PathBuf::new(), &source, &target);
+                    let other =
+                        |key: &PairKey| key.source != pair.source || key.target != pair.target;
+                    self.untranslated.retain(|key, _| other(key));
+                    self.editor_undo.retain(|key, _| other(key));
+                }
                 Msg::AutoFix(result) => self.auto_fix_result(*result),
                 Msg::HandedDone(path, done) => self.handed_done = Some((path, done)),
                 Msg::TranslationReady(request) => {
@@ -1486,6 +1599,9 @@ impl App {
                                 if old.source == entry.source && old.target == entry.target {
                                     entry.progress.clone_from(&old.progress);
                                 }
+                                if translating(&self.game_jobs, &entry.path) {
+                                    keep_started(&mut entry, old);
+                                }
                             }
                             entry
                         })
@@ -1514,8 +1630,11 @@ impl App {
                         self.scan = Some(info);
                     }
                 }
-                Msg::EntryProgress(entry) if !self.library_dirty => {
+                Msg::EntryProgress(mut entry) if !self.library_dirty => {
                     if let Some(current) = self.entries.iter_mut().find(|e| e.path == entry.path) {
+                        if translating(&self.game_jobs, &entry.path) {
+                            keep_started(&mut entry, current);
+                        }
                         *current = *entry;
                     }
                 }
@@ -1538,6 +1657,7 @@ impl App {
                         self.translator.online_connections.insert(profile.id);
                     }
                     self.translator.connecting = false;
+                    self.api_key.clear();
                     self.apply_connection(changes);
                     self.translator.tested = true;
                 }
@@ -1587,11 +1707,11 @@ impl App {
                         self.stop_watch();
                     }
                     self.boot_reports.remove(process.copy());
+                    let process = FollowedGame::start(path.clone(), process, self.tx.clone());
                     self.running.push(Running {
                         game,
                         path: path.clone(),
                         process,
-                        next_report: std::time::Instant::now(),
                     });
                     if let Some(watch) = watch {
                         self.start_watch(path, *watch);
@@ -1626,7 +1746,7 @@ impl App {
                             match (&result, before) {
                                 (Err(_), Some(before)) => {
                                     // The switch failed: the toggle goes back.
-                                    self.save_game_copy(&path, before);
+                                    self.save_mode(&path, before);
                                 }
                                 (Ok(_), _)
                                     if play
@@ -1676,7 +1796,8 @@ impl App {
                     self.cancel = None;
                     self.started = None;
                     if kind == JobKind::Download {
-                        self.translator.download = None;
+                        let model = self.translator.download.take();
+                        self.translator.failed_download = model.filter(|_| result.is_err());
                     }
                     if kind == JobKind::AddModel {
                         self.translator.own.refresh();
@@ -1725,12 +1846,14 @@ impl App {
         }
         // Play pressed during a switch starts the game once the switch ends.
         if let Some(path) = self.selected_entry().map(|entry| entry.path.clone()) {
-            if self.play_after_switch.contains(&path) && !self.switching.contains_key(&path) {
+            if self.play_after_switch.contains(&path)
+                && !self.switching.contains_key(&path)
+                && !self.copy_work.contains_key(&path)
+            {
                 self.play_after_switch.remove(&path);
                 self.play_selected();
             }
         }
-        self.poll_running();
         self.poll_auto_fix();
         self.apply_ready_translations();
         self.apply_live_titles();
@@ -1811,81 +1934,88 @@ impl App {
         }
     }
 
+    /// Stop the monitor. Reading the last of its feed and taking its plugin
+    /// out of the working copy happen on a thread.
     pub(super) fn stop_watch(&mut self) {
         let Some(mut watch) = self.watch.take() else {
             return;
         };
         self.auto_fix_game_closed(&watch.path);
-        if let Err(error) = watch.capture.stop() {
-            self.report_problem(
-                self.entries.iter().find(|entry| entry.path == watch.path),
-                &format!("could not disable the monitor: {error:#}"),
-            );
-        }
-        match watch.session.finish() {
-            Ok(measurement) => {
+        let path = watch.path.clone();
+        let game = self.game_ref(&path);
+        let tx = self.tx.clone();
+        let work = std::thread::spawn(move || {
+            let problem = |line: String| {
+                crate::activity::problem(Some(&game), crate::activity::Severity::Error, &line, "");
+                let _ = tx.send(Msg::Line(line));
+            };
+            if let Err(error) = watch.capture.stop() {
+                problem(format!("could not disable the monitor: {error:#}"));
+            }
+            match watch.session.finish() {
                 // The measurement is on disk for the coverage report and
                 // Activity; the game page no longer holds it in memory, because
                 // the tile that showed it became "Auto fixed".
-                self.push_log(&measurement.summary());
+                Ok(measurement) => {
+                    let _ = tx.send(Msg::Line(measurement.summary()));
+                }
+                Err(error) => problem(format!("could not finish the coverage session: {error:#}")),
             }
-            Err(error) => {
-                self.report_problem(
-                    self.entries.iter().find(|entry| entry.path == watch.path),
-                    &format!("could not finish the coverage session: {error:#}"),
-                );
+        });
+        self.copy_work.insert(path, work);
+    }
+
+    /// Release the games whose short working-copy work has finished. Runs
+    /// before the messages are read, so what that work sent is handled in the
+    /// same frame, before anything else uses the copy.
+    fn finish_copy_work(&mut self) {
+        let selected = self.selected_entry().map(|entry| entry.path.clone());
+        let finished: Vec<_> = self
+            .copy_work
+            .iter()
+            .filter(|(_, work)| work.is_finished())
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in finished {
+            self.copy_work.remove(&path);
+            if selected.as_ref() != Some(&path) {
+                self.play_after_switch.remove(&path);
             }
         }
     }
 
-    /// The game this window launched exited: `Play` comes back, the collector
-    /// stops with it, and the session's tally is said out loud because the panel
-    /// that showed it is about to disappear.
-    pub(super) fn poll_running(&mut self) {
-        let now = std::time::Instant::now();
-        let mut ended = Vec::new();
-        self.running.retain_mut(|running| {
-            let alive = running.process.is_running();
-            if !alive || now >= running.next_report {
-                running.next_report = now + std::time::Duration::from_secs(1);
-                let report = running
-                    .process
-                    .report()
-                    .unwrap_or_else(|error| runner::BootReport {
-                        problems: vec![format!("Could not read the game error log: {error:#}")],
-                        ..Default::default()
-                    });
-                let copy = running.process.copy();
-                if self
-                    .boot_reports
-                    .get(copy)
-                    .is_none_or(|previous| previous.problems != report.problems)
-                {
-                    crate::activity::game_boot_problems(
-                        &crate::activity::GameRef {
-                            path: running.path.clone(),
-                            title: running.game.clone(),
-                        },
-                        copy,
-                        &report,
-                    );
-                }
-                self.boot_reports.insert(copy.to_owned(), report);
-            }
-            if !alive {
-                ended.push((
-                    running.path.clone(),
-                    running.game.clone(),
-                    running.process.pid(),
-                ));
-            }
-            alive
-        });
-        for (path, game, pid) in ended {
+    /// What the game's error log says now. With the last report the game has
+    /// exited: `Play` comes back and the collector stops with it.
+    fn boot_report(&mut self, path: &Path, report: runner::BootReport, exited: bool) {
+        let Some(index) = self.running.iter().position(|game| game.path == path) else {
+            return;
+        };
+        let running = &self.running[index];
+        let copy = running.process.copy.clone();
+        if self
+            .boot_reports
+            .get(&copy)
+            .is_none_or(|previous| previous.problems != report.problems)
+        {
+            crate::activity::game_boot_problems(
+                &crate::activity::GameRef {
+                    path: path.to_owned(),
+                    title: running.game.clone(),
+                },
+                &copy,
+                &report,
+            );
+        }
+        self.boot_reports.insert(copy, report);
+        if exited {
+            let running = self.running.remove(index);
             if self.watch.as_ref().is_some_and(|watch| watch.path == path) {
                 self.stop_watch();
             }
-            self.push_log(&format!("{game} exited (pid {pid})"));
+            self.push_log(&format!(
+                "{} exited (pid {})",
+                running.game, running.process.pid
+            ));
         }
     }
 
@@ -1898,6 +2028,7 @@ impl App {
             .keys()
             .filter(|path| {
                 !self.game_jobs.contains_key(*path)
+                    && !self.copy_work.contains_key(*path)
                     && !self.launch_jobs.contains_key(*path)
                     && !self.running.iter().any(|running| &running.path == *path)
                     && self.auto_fix_for(path).is_none()

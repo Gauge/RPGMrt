@@ -14,14 +14,12 @@
 //!
 //! Engines other than MV/MZ are always translated in a game copy.
 //!
-//! `translation_mode` and `working_copy` set by hand (or by the command
-//! line's `--mode`) still win over the per-game choice.
+//! `translation_mode` set by hand (or by the command line's `--mode`)
+//! wins over the per-game choice. `working_copy` sets the copy's layout.
 //!
-//! Switching a translated game rebuilds the working copy from what RPGMrt
-//! keeps anyway (the original, the cache and the translation file), and keeps
-//! saves. The only thing a switch could lose is a data file in a game copy
-//! that was changed outside RPGMrt; [`outside_changes`] finds those by
-//! comparing with what Inject last wrote, and [`switch`] backs them up first.
+//! Switching a translated game updates the working copy in place and keeps
+//! its saves. [`outside_changes`] compares the copy's data files with what
+//! Inject last wrote, so [`switch`] can back up edits before replacing them.
 
 use crate::config::{self, GameSettings, Settings, Value};
 use crate::detect::Game;
@@ -251,7 +249,7 @@ pub fn apply(cfg: &mut Settings, game: &Game) {
 }
 
 /// The names of the original's data files, under its data folder.
-fn data_files(game: &Game) -> Result<Vec<String>> {
+fn data_files(game: &Game) -> Result<Vec<std::ffi::OsString>> {
     let dir = game.path.join(&game.data_base);
     let mut names = Vec::new();
     let entries = match std::fs::read_dir(&dir) {
@@ -261,10 +259,8 @@ fn data_files(game: &Game) -> Result<Vec<String>> {
     };
     for entry in entries {
         let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.ends_with(".json") && entry.file_type()?.is_file() {
+        let name = entry.file_name();
+        if name.as_encoded_bytes().ends_with(b".json") && entry.file_type()?.is_file() {
             names.push(name);
         }
     }
@@ -299,12 +295,15 @@ pub(crate) fn record_written(game: &Game, copy: &Path, visited: &BTreeSet<String
     let before = read_written(copy).unwrap_or_default();
     let mut files = BTreeMap::new();
     for name in data_files(game)? {
-        let Ok(ours) = std::fs::read(copy.join(&game.data_base).join(&name)) else {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(ours) = config::read_regular(&copy.join(&game.data_base).join(name))? else {
             continue;
         };
         let now = hash(&ours);
-        if visited.contains(&name) || before.files.get(&name) == Some(&now) {
-            files.insert(name, now);
+        if visited.contains(name) || before.files.get(name) == Some(&now) {
+            files.insert(name.to_owned(), now);
         }
     }
     let record = Written {
@@ -329,35 +328,54 @@ pub(crate) fn forget_written(copy: &Path) -> Result<()> {
 /// Data files in the copy that differ from the original, as paths from the
 /// game root, split by whether RPGMrt wrote them.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Changes {
+pub struct Changes<P = String> {
     /// Changed outside RPGMrt: a switch to load-time translation asks first.
-    pub outside: Vec<String>,
+    pub outside: Vec<P>,
     /// No record of what Inject wrote (a copy from an older version): backed
     /// up without asking, because RPGMrt can't tell.
-    pub unrecorded: Vec<String>,
+    pub unrecorded: Vec<P>,
 }
 
 /// The copy's data files that a switch to load-time translation would
 /// replace and that RPGMrt can't account for.
 pub fn outside_changes(game: &Game, copy: &Path) -> Result<Changes> {
+    let changes = outside_data_paths(game, copy)?;
+    let display = |paths: Vec<PathBuf>| {
+        paths
+            .into_iter()
+            .map(|path| {
+                let text = path.display().to_string();
+                if cfg!(windows) {
+                    text.replace(std::path::MAIN_SEPARATOR, "/")
+                } else {
+                    text
+                }
+            })
+            .collect()
+    };
+    Ok(Changes {
+        outside: display(changes.outside),
+        unrecorded: display(changes.unrecorded),
+    })
+}
+
+fn outside_data_paths(game: &Game, copy: &Path) -> Result<Changes<PathBuf>> {
     let record = read_written(copy);
     let mut changes = Changes::default();
     for name in data_files(game)? {
-        let Ok(ours) = std::fs::read(copy.join(&game.data_base).join(&name)) else {
+        let relative = Path::new(&game.data_base).join(&name);
+        let Some(ours) = config::read_regular(&copy.join(&relative))? else {
             continue;
         };
-        let original = std::fs::read(game.path.join(&game.data_base).join(&name))?;
+        let original = std::fs::read(game.path.join(&relative))?;
         if ours == original {
             continue;
         }
-        let shown = Path::new(&game.data_base)
-            .join(&name)
-            .to_string_lossy()
-            .replace('\\', "/");
         match &record {
-            Some(record) if record.files.get(&name) == Some(&hash(&ours)) => {}
-            Some(_) => changes.outside.push(shown),
-            None => changes.unrecorded.push(shown),
+            Some(record)
+                if name.to_str().and_then(|name| record.files.get(name)) == Some(&hash(&ours)) => {}
+            Some(_) => changes.outside.push(relative),
+            None => changes.unrecorded.push(relative),
         }
     }
     Ok(changes)
@@ -365,22 +383,31 @@ pub fn outside_changes(game: &Game, copy: &Path) -> Result<Changes> {
 
 /// Copy the named files (paths from the game root) into
 /// `<copy>/.rpgmrt-backup/data-<timestamp>/`, keeping their paths.
-pub(crate) fn back_up(copy: &Path, files: &[String]) -> Result<Option<PathBuf>> {
+pub(crate) fn back_up(copy: &Path, files: &[PathBuf]) -> Result<Option<PathBuf>> {
     if files.is_empty() {
         return Ok(None);
     }
+    crate::platform::verify_write(copy, Path::new(BACKUP_DIR))?;
+    let root = crate::game_store::copy_path(copy, BACKUP_DIR);
+    std::fs::create_dir_all(&root)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut dir = crate::game_store::copy_path(copy, BACKUP_DIR).join(format!("data-{stamp}"));
+    let mut dir = root.join(format!("data-{stamp}"));
     let mut n = 1;
-    while dir.exists() {
-        n += 1;
-        dir = crate::game_store::copy_path(copy, BACKUP_DIR).join(format!("data-{stamp}-{n}"));
+    loop {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                n += 1;
+                dir = root.join(format!("data-{stamp}-{n}"));
+            }
+            Err(error) => return Err(error).with_context(|| format!("creating {}", dir.display())),
+        }
     }
     for file in files {
         let to = dir.join(file);
         std::fs::create_dir_all(to.parent().context("a backed-up file has a folder")?)?;
         std::fs::copy(copy.join(file), &to)
-            .with_context(|| format!("backing up {} to {}", file, to.display()))?;
+            .with_context(|| format!("backing up {} to {}", file.display(), to.display()))?;
     }
     Ok(Some(dir))
 }
@@ -449,7 +476,7 @@ pub fn switch(
         ..Default::default()
     };
     if !to_copy {
-        let changes = outside_changes(game, &copy)?;
+        let changes = outside_data_paths(game, &copy)?;
         let mut files = changes.outside;
         files.extend(changes.unrecorded);
         done.backup = back_up(&copy, &files)?;

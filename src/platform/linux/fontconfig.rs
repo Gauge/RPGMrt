@@ -85,9 +85,15 @@ fn file_contains(path: &Path, needles: &[&[u8]]) -> std::io::Result<Vec<bool>> {
 }
 
 /// The bundle's own libraries, where an embedded fontconfig would live.
-fn bundle_libraries(bundle: &Path) -> Vec<PathBuf> {
-    let mut libraries = vec![bundle.join("nw")];
-    for dir in [bundle.to_path_buf(), bundle.join("lib")] {
+fn bundle_libraries(bundle: &Path, executable: &Path) -> Vec<PathBuf> {
+    let mut libraries = vec![executable.to_owned()];
+    let binary_dir = executable.parent().unwrap_or(bundle);
+    for dir in [
+        bundle.to_path_buf(),
+        bundle.join("lib"),
+        binary_dir.to_path_buf(),
+        binary_dir.join("lib"),
+    ] {
         if let Ok(entries) = fs::read_dir(&dir) {
             libraries.extend(
                 entries
@@ -102,16 +108,16 @@ fn bundle_libraries(bundle: &Path) -> Vec<PathBuf> {
 
 /// Whether this native build needs the plain configuration (see the module
 /// documentation for the evidence).
-pub(super) fn needed(bundle: &Path) -> bool {
-    needed_with(bundle, &system_config_dir())
+pub(super) fn needed(bundle: &Path, executable: &Path) -> bool {
+    needed_with(bundle, executable, &system_config_dir())
 }
 
-fn needed_with(bundle: &Path, system: &Path) -> bool {
+fn needed_with(bundle: &Path, executable: &Path, system: &Path) -> bool {
     let newer = system_config_files(system)
         .iter()
         .any(|file| fs::read(file).is_ok_and(|text| contains(&text, NEWER_SYNTAX)));
     newer
-        && bundle_libraries(bundle).iter().any(|library| {
+        && bundle_libraries(bundle, executable).iter().any(|library| {
             file_contains(library, &[EMBEDDED_MARKER, NEWER_SYNTAX])
                 .is_ok_and(|found| found[0] && !found[1])
         })
@@ -321,15 +327,31 @@ mod tests {
         library.extend_from_slice(b"Fontconfig warning: unknown element");
         scratch.write("old/lib/libnw.so", &library);
         scratch.write("old/nw", b"\x7fELF");
-        assert!(needed_with(&scratch.0.join("old"), &newer));
-        assert!(!needed_with(&scratch.0.join("old"), &older));
+        assert!(needed_with(
+            &scratch.0.join("old"),
+            &scratch.0.join("old/nw"),
+            &newer
+        ));
+        assert!(!needed_with(
+            &scratch.0.join("old"),
+            &scratch.0.join("old/nw"),
+            &older
+        ));
 
         // A bundle whose fontconfig knows the attribute, and one that uses
         // the system's fontconfig, are left alone.
         scratch.write("new/lib/libnw.so", b"Fontconfig warning: ... xsi:nil ...");
         scratch.write("system/lib/libnw.so", b"FcInit FcFontMatch");
-        assert!(!needed_with(&scratch.0.join("new"), &newer));
-        assert!(!needed_with(&scratch.0.join("system"), &newer));
+        assert!(!needed_with(
+            &scratch.0.join("new"),
+            &scratch.0.join("new/nw"),
+            &newer
+        ));
+        assert!(!needed_with(
+            &scratch.0.join("system"),
+            &scratch.0.join("system/nw"),
+            &newer
+        ));
     }
 
     #[test]

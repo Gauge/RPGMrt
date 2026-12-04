@@ -321,12 +321,6 @@ pub(crate) type TranslationSession<'a> = (
     &'a crate::runtime::Hardware,
 );
 
-/// Translate with the selected model. When the user picks another model
-/// while this runs, the batches in flight finish, the old Self Host server
-/// stops and the remaining lines go to the new model; no finished line is
-/// asked twice. A new model that cannot start leaves Translate paused until
-/// the user chooses another one or presses Stop.
-#[allow(clippy::too_many_arguments)]
 /// Take in a translation file beside the game that RPGMrt didn't write
 /// (shared by another player). A file that can't be read is reported and
 /// left alone; scanning and translating carry on.
@@ -342,6 +336,10 @@ pub fn take_in_translation_files(g: &Game, cfg: &Settings, log: &mut dyn FnMut(&
     }
 }
 
+/// Translate with the selected model. When the user picks another model,
+/// the batches in flight finish, the old Self Host server stops and the
+/// remaining lines go to the new model. If the new model cannot start,
+/// Translate pauses until the user chooses a model or presses Stop.
 pub(crate) fn translate_drafts_with_session(
     g: &Game,
     cfg: &mut Settings,
@@ -353,12 +351,16 @@ pub(crate) fn translate_drafts_with_session(
 ) -> anyhow::Result<crate::pipeline::Stats> {
     use crate::pipeline::Switch;
     take_in_translation_files(g, cfg, log);
-    ctl.set_resume(None);
+    ctl.clear_resume();
     let mut total: Option<crate::pipeline::Stats> = None;
     let mut limit = limit;
     let result = loop {
         let mut stats = match translate_main(g, cfg, limit, again, log, ctl, session) {
             Ok(stats) => stats,
+            Err(_) if ctl.cancelled() && total.is_some() => {
+                log("  stopped - strings translated so far are already cached");
+                break Ok(());
+            }
             Err(error) => {
                 let Some(done) = total.take() else {
                     break Err(error);
@@ -376,7 +378,7 @@ pub(crate) fn translate_drafts_with_session(
                         log(&format!("Could not stop the local translator: {error:#}"));
                     }
                 }
-                ctl.set_switch(Switch::Paused(message));
+                ctl.pause_switch(message);
                 while !ctl.cancelled() && !ctl.switch_wanted(cfg) {
                     if matches!(ctl.switch(), Switch::None) {
                         // The model in use was chosen again: try it once more.
@@ -393,16 +395,15 @@ pub(crate) fn translate_drafts_with_session(
                 continue;
             }
         };
-        let remaining = stats.remaining.take();
+        let switching = stats.remaining.take().is_some();
         absorb(&mut total, stats);
-        let Some(remaining) = remaining.filter(|_| !ctl.cancelled()) else {
+        if !switching || ctl.cancelled() {
             break Ok(());
-        };
-        ctl.set_resume(Some(remaining.into_iter().collect()));
+        }
         limit = None;
         begin_switch(cfg, ctl, session, log);
     };
-    ctl.set_resume(None);
+    ctl.clear_resume();
     // A switch asked for after the last batch: the next job uses it. A Self
     // Host server the new choice does not need is not left running.
     if ctl.switch_wanted(cfg) {
@@ -431,12 +432,9 @@ fn begin_switch(
     session: Option<TranslationSession<'_>>,
     log: &mut dyn FnMut(&str),
 ) {
-    use crate::pipeline::Switch;
-    let Switch::Requested(chosen, name) = ctl.switch() else {
-        ctl.set_switch(Switch::Switching(translator_name(cfg)));
+    let Some((chosen, name)) = ctl.start_switch(translator_name(cfg)) else {
         return;
     };
-    ctl.set_switch(Switch::Switching(name.clone()));
     log(&format!("Switching to {name}…"));
     let was_managed = matches!(config::translator(cfg), Ok(config::Translator::Managed(_)));
     config::apply_translator_selection(cfg, &chosen);
@@ -472,9 +470,11 @@ fn absorb(total: &mut Option<crate::pipeline::Stats>, part: crate::pipeline::Sta
             sum.preflight_seconds += part.preflight_seconds;
             sum.calls += part.calls;
             sum.preflight_calls += part.preflight_calls;
-            sum.prompt_tokens += part.prompt_tokens;
-            sum.cached_prompt_tokens += part.cached_prompt_tokens;
-            sum.completion_tokens += part.completion_tokens;
+            sum.prompt_tokens = sum.prompt_tokens.saturating_add(part.prompt_tokens);
+            sum.cached_prompt_tokens = sum
+                .cached_prompt_tokens
+                .saturating_add(part.cached_prompt_tokens);
+            sum.completion_tokens = sum.completion_tokens.saturating_add(part.completion_tokens);
             sum.prompt_seconds += part.prompt_seconds;
             sum.completion_seconds += part.completion_seconds;
             sum.http_retries += part.http_retries;
@@ -728,27 +728,34 @@ pub(crate) fn ensure_managed_model(
     anyhow::ensure!(!ctl.cancelled(), "translation cancelled");
     ctl.stage("Preparing local translator");
     let mut last_update = None;
-    let model = session.ensure(&config::app_dir(), id, hardware, cpu_only, |progress| {
-        ctl.set_progress(
-            usize::try_from(progress.received).unwrap_or(usize::MAX),
-            usize::try_from(progress.total).unwrap_or(usize::MAX),
-        );
-        if last_update.is_none_or(|time: std::time::Instant| {
-            time.elapsed() >= std::time::Duration::from_secs(3)
-        }) {
-            log(&format!(
-                "Preparing local translator · {:.1} / {:.1} MB",
-                progress.received as f64 / 1_000_000.0,
-                progress.total as f64 / 1_000_000.0,
-            ));
-            last_update = Some(std::time::Instant::now());
-        }
-        if ctl.cancelled() {
-            std::ops::ControlFlow::Break(())
-        } else {
-            std::ops::ControlFlow::Continue(())
-        }
-    })?;
+    let model = session.ensure_cancellable(
+        &config::app_dir(),
+        id,
+        hardware,
+        cpu_only,
+        &ctl.cancellation(),
+        |progress| {
+            ctl.set_progress(
+                usize::try_from(progress.received).unwrap_or(usize::MAX),
+                usize::try_from(progress.total).unwrap_or(usize::MAX),
+            );
+            if last_update.is_none_or(|time: std::time::Instant| {
+                time.elapsed() >= std::time::Duration::from_secs(3)
+            }) {
+                log(&format!(
+                    "Preparing local translator · {:.1} / {:.1} MB",
+                    progress.received as f64 / 1_000_000.0,
+                    progress.total as f64 / 1_000_000.0,
+                ));
+                last_update = Some(std::time::Instant::now());
+            }
+            if ctl.cancelled() {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        },
+    )?;
     anyhow::ensure!(!ctl.cancelled(), "translation cancelled");
     Ok(model)
 }
@@ -827,13 +834,23 @@ mod tests {
                 first = false;
                 on_game();
             }
-            Reply::chat(&Value::Array(answers).to_string())
+            Reply::json(
+                200,
+                serde_json::json!({
+                    "choices": [{"message": {"content": Value::Array(answers).to_string()}, "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": u64::MAX,
+                        "prompt_tokens_details": {"cached_tokens": u64::MAX},
+                        "completion_tokens": u64::MAX,
+                    },
+                }),
+            )
         });
         script.start()
     }
 
     #[test]
-    fn a_connection_switch_takes_the_next_batch_without_server_work() {
+    fn a_newly_saved_connection_takes_the_next_batch_without_server_work() {
         let home = crate::runtime::tests::TestHome::new();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -869,8 +886,13 @@ mod tests {
         );
         chosen.insert("active_connection".into(), "b".into());
         chosen.insert("api_url".into(), b.url().into());
-        let b_url = b.url().to_owned();
         chosen.insert("model".into(), "model-b".into());
+        chosen.insert(
+            "connections".into(),
+            serde_json::json!([
+                {"id": "b", "name": "B", "address": b.url(), "model": "model-b"},
+            ]),
+        );
         let switch = ctl.clone();
         let a = connection(move || switch.request_switch(chosen.clone(), "model-b".into()));
         let game = home.join("Doors");
@@ -900,7 +922,6 @@ mod tests {
                 "connections".into(),
                 serde_json::json!([
                     {"id": "a", "name": "A", "address": a.url(), "model": "model-a"},
-                    {"id": "b", "name": "B", "address": b_url, "model": "model-b"},
                 ]),
             ),
             ("active_connection".into(), "a".into()),
@@ -920,6 +941,9 @@ mod tests {
             &mut |line| {
                 println!("{line}");
                 log.push(line.to_owned());
+                if line.starts_with("Paused: ") {
+                    ctl.cancel_trigger()();
+                }
             },
             &ctl,
             None,
@@ -927,6 +951,10 @@ mod tests {
         .unwrap();
         assert_eq!(stats.translated, 16);
         assert!(stats.failed.is_empty());
+        let summary = stats.summary.unwrap();
+        assert_eq!(summary.prompt_tokens, u64::MAX);
+        assert_eq!(summary.cached_prompt_tokens, u64::MAX);
+        assert_eq!(summary.completion_tokens, u64::MAX);
         assert!(log.iter().any(|line| line == "Switching to model-b…"));
         let asked = |server: crate::gui::test_server::Server| -> Vec<String> {
             server

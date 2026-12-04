@@ -623,7 +623,6 @@ impl TranslationCache {
                 .map(|body| body.entries.clone())
                 .unwrap_or_default(),
         )?;
-        let mut displaced = Map::new();
         for (key, before) in &self.dirty {
             let current = disk.get(key);
             let change = match self.data.get(key) {
@@ -641,26 +640,21 @@ impl TranslationCache {
                 }
                 _ => continue,
             };
-            if let Some(prior) = current {
-                displaced.insert(key.clone(), prior.clone());
-            }
             if let Some(next) = change {
                 disk.insert(key.clone(), next);
             } else {
                 disk.shift_remove(key);
             }
         }
-        if !displaced.is_empty()
-            && existing
-                .as_ref()
-                .is_some_and(|body| body.version == PAIR_VERSION)
-        {
-            archive_displaced_entries(&self.path, &mut self.displaced_backup, displaced)?;
-        }
         if existing.as_ref().map_or(!disk.is_empty(), |body| {
             body.version < PAIR_VERSION || body.entries != disk
         }) {
-            write_cache(&self.path, &disk, existing.as_ref())?;
+            write_cache(
+                &self.path,
+                &disk,
+                existing.as_ref(),
+                Some(&mut self.displaced_backup),
+            )?;
         } else if existing.as_ref().is_some_and(|body| body.needs_stamp) {
             write_stamp(&self.path, PAIR_VERSION, false)?;
         }
@@ -931,9 +925,28 @@ fn normalize_v1(value: &mut Value) {
     }
 }
 
-fn write_cache(path: &Path, data: &Map<String, Value>, old: Option<&Body>) -> Result<()> {
-    if let Some(old) = old.filter(|old| old.version < PAIR_VERSION) {
-        backup_bytes(path, "v1-backup", &old.bytes)?;
+fn write_cache(
+    path: &Path,
+    data: &Map<String, Value>,
+    old: Option<&Body>,
+    archive: Option<&mut Option<DisplacedBackup>>,
+) -> Result<()> {
+    if let Some(old) = old {
+        if old.version < PAIR_VERSION {
+            backup_bytes(path, "v1-backup", &old.bytes)?;
+        } else if let Some(archive) = archive {
+            // Legacy aliases can displace a canonical answer even when the
+            // caller made no edits. Archive what the write will replace.
+            let displaced: Map<_, _> = old
+                .entries
+                .iter()
+                .filter(|(key, value)| data.get(*key) != Some(*value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if !displaced.is_empty() {
+                archive_displaced_entries(path, archive, displaced)?;
+            }
+        }
     }
     // An older executable must refuse the cache throughout the upgrade.
     // Only the v2 reader can resume a pending stamp with a v1 or v2 body.
@@ -1251,20 +1264,12 @@ fn edit_update_at(
         };
         config::atomic_write(&override_path, &serde_json::to_vec(&next)?)?;
     } else {
-        if let Some(previous) = disk.get(hash).filter(|_| {
-            existing
-                .as_ref()
-                .is_some_and(|body| body.version == PAIR_VERSION)
-        }) {
-            let displaced = [(hash.to_owned(), previous.clone())].into_iter().collect();
-            archive_displaced_entries(path, &mut None, displaced)?;
-        }
         if let Some(next) = &after.shared {
             disk.insert(hash.into(), next.to_value());
         } else {
             disk.shift_remove(hash);
         }
-        write_cache(path, &disk, existing.as_ref())?;
+        write_cache(path, &disk, existing.as_ref(), Some(&mut None))?;
         retire_legacy(path, source, target)?;
     }
     Ok(())
@@ -1339,7 +1344,8 @@ pub(crate) fn import_entries(
         }
     }
     if changed {
-        write_cache(&path, &disk, existing.as_ref())?;
+        // The full pre-import backup already preserves the previous body.
+        write_cache(&path, &disk, existing.as_ref(), None)?;
         retire_legacy(&path, source, target)?;
     }
     if override_changed {
@@ -2295,6 +2301,38 @@ mod tests {
             .get_with_meta("source")
             .is_none());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_alias_merge_backs_up_the_displaced_canonical_answer() {
+        let dir = crate::platform::tests::TestDir::new();
+        let path = dir.0.join(lang::cache_file_name("ja", "en"));
+        let mut current = TranslationCache::at(path.clone(), "ja", "en").unwrap();
+        current.put("source", "Canonical answer");
+        current.flush().unwrap();
+
+        let legacy_path = dir.0.join(lang::legacy_cache_file_name("ja", "en"));
+        fs::write(
+            &legacy_path,
+            serde_json::json!({text_key("source"): {
+                "t": "Reviewed legacy answer", "meta": {"reviewed": true}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+
+        current.flush().unwrap();
+        assert_eq!(current.get("source"), Some("Reviewed legacy answer"));
+        assert!(legacy_path.with_added_extension("legacy-backup").exists());
+        let backup = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains(".before-update-"))
+            .expect("the displaced canonical answer was archived");
+        assert_eq!(
+            read_body(&backup).unwrap().unwrap().entries[&text_key("source")]["t"],
+            "Canonical answer"
+        );
     }
 
     #[test]

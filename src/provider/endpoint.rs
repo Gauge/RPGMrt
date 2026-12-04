@@ -484,8 +484,7 @@ impl EndpointBackend {
         let masked: Vec<String> = samples.iter().map(|s| mask_codes(s).0).collect();
         // A budget, not a limit: this probe has to leave room for a reasoning model's
         // thinking pass on top of two short strings, or it fails a capable endpoint
-        // for the crime of deliberating. Translation requests themselves carry no
-        // token limit at all.
+        // before it can answer. This probe uses its own fixed budget.
         let width = if self.capabilities(prof, cfg).batch_of_lines {
             samples.len()
         } else {
@@ -750,8 +749,7 @@ pub(super) fn verify_knobs(
     // -- thinking off --------------------------------------------------------
     // Measured on a translation-shaped prompt under a 512-token ceiling: room
     // for a direct answer, nowhere near room for a thinking pass, which is what
-    // makes the ratio legible. That ceiling is this probe's own — a translation
-    // request carries no token limit of any kind.
+    // makes the ratio legible. This probe uses its own fixed budget.
     let baseline = match call(None, REASONING_PROBE, 512) {
         Ok(reply) => Some(reply),
         Err(ProbeFailure::Authentication) => {

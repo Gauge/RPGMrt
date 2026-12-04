@@ -268,6 +268,10 @@ impl App {
     }
 
     pub(super) fn start_add_model(&mut self) {
+        // Checked before the session is reset: another game may be using it.
+        if self.busy() {
+            return;
+        }
         let Some(hardware) = self.translator.hardware.clone() else {
             return;
         };
@@ -333,9 +337,20 @@ impl App {
         self.translator.pending_pair = Some(receive);
         self.spawn(JobKind::Probe, move |_, ctl, log| {
             let model = session
-                .ensure(&config::app_dir(), &id, &hardware, cpu_only, |_| {
-                    std::ops::ControlFlow::Continue(())
-                })
+                .ensure_cancellable(
+                    &config::app_dir(),
+                    &id,
+                    &hardware,
+                    cpu_only,
+                    &ctl.cancellation(),
+                    |_| {
+                        if ctl.cancelled() {
+                            std::ops::ControlFlow::Break(())
+                        } else {
+                            std::ops::ControlFlow::Continue(())
+                        }
+                    },
+                )
                 .map_err(|error| format!("{error:#}"))?;
             let stats = runtime::test_managed_pair(&model, &pair, &ctl, log)
                 .map_err(|error| format!("{error:#}"))?;

@@ -331,7 +331,7 @@ static COMMAND: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\bcode (\d{3})\)").unwrap());
 static CONTROL: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i)\\(FS|PX|PY|[CNVIPG{}])(?:\[\d+\])?").unwrap());
-static SUPPORTED_COMMANDS: &[u64] = &[
+pub(super) static SUPPORTED_COMMANDS: &[u64] = &[
     101, 102, 105, 108, 111, 117, 122, 320, 324, 325, 355, 356, 357, 401, 402, 405, 408, 655, 657,
 ];
 

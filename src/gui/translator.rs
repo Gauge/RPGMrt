@@ -52,6 +52,8 @@ pub(super) struct TranslatorPage {
     pub local: Option<Vec<LocalService>>,
     pub session: Arc<ManagedSession>,
     pub download: Option<&'static CatalogueEntry>,
+    /// The model the last download failed for: what Retry downloads.
+    pub failed_download: Option<&'static CatalogueEntry>,
     pub last_speed: Option<usize>,
     pub tested: bool,
     pair_source: Option<String>,
@@ -1642,7 +1644,7 @@ impl App {
         });
     }
 
-    fn test_and_save(&mut self) {
+    pub(super) fn test_and_save(&mut self) {
         let cfg = match self.draft_endpoint_settings() {
             Ok(cfg) => cfg,
             Err(error) => {
@@ -1669,8 +1671,8 @@ impl App {
             return;
         };
         let name = self.translator.draft_name.trim().to_owned();
+        // The typed key stays in the form until the connection is saved.
         let explicit_key = !self.api_key.trim().is_empty();
-        self.api_key.clear();
         let model = self.model.trim().to_owned();
         let saved_id = cfg.connection.active_connection.clone();
         self.settings_error = None;
@@ -2242,6 +2244,7 @@ mod tests {
             started: false,
             last_started: None,
             package_nw: false,
+            native_linux: false,
         };
         let entries = [
             entry(Some("ja"), true),

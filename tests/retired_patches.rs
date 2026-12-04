@@ -24,7 +24,10 @@ impl Fixture {
         let _ = fs::remove_dir_all(&root);
         let game = root.join("Synthetic");
         let home = root.join("home");
-        write(&game.join("Game.exe"), "synthetic executable");
+        write(
+            &game.join("Game.exe"),
+            include_str!("fixtures/windows_program.bin"),
+        );
         write(&game.join("js/rmmz_core.js"), "// synthetic engine");
         write(&game.join("js/plugins.js"), PLUGINS);
         write(&game.join("js/plugins/First.js"), "window.first = 1;");

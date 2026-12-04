@@ -57,7 +57,7 @@ pub(crate) struct Token<'a> {
 }
 
 impl Doc {
-    /// The literal whose content contains byte `at`, if any.
+    /// Whether byte `at` lies outside literals, comments and regex bodies.
     pub(crate) fn is_code_at(&self, at: usize) -> bool {
         let i = self.non_code.partition_point(|span| span.end <= at);
         !self.non_code.get(i).is_some_and(|span| span.contains(&at))
@@ -351,11 +351,12 @@ fn scan_string(b: &[u8], from: usize, quote: u8) -> Option<usize> {
     let mut i = from;
     while i < b.len() {
         match b[i] {
+            b'\\' if b[i + 1..].starts_with(b"\r\n") => i += 3,
             b'\\' => i += 2,
             c if c == quote => return Some(i),
             // A raw newline cannot appear inside a quoted string; an unclosed
             // quote is always a document we should not touch.
-            b'\n' if quote != b'`' => return None,
+            b'\n' | b'\r' if quote != b'`' => return None,
             b'$' if quote == b'`' && i + 1 < b.len() && b[i + 1] == b'{' => {
                 i = skip_template_expr(b, i + 2)?;
             }
@@ -365,8 +366,7 @@ fn scan_string(b: &[u8], from: usize, quote: u8) -> Option<usize> {
     None
 }
 
-/// Skip to the `}` that closes a `${ … }` hole, through nested braces,
-/// literals and comments.
+/// Skip to the `}` that closes a `${ … }` hole, through nested braces and literals.
 fn skip_template_expr(b: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     let mut depth = 1usize;
@@ -481,6 +481,9 @@ pub fn decode(raw: &str, quote: char) -> (String, bool) {
             }
             // A backslash before a newline is a line continuation: no value.
             Some((_, '\n')) => {}
+            Some((_, '\r')) => {
+                it.next_if(|&(_, c)| c == '\n');
+            }
             Some((_, other)) => out.push(other),
             None => out.push('\\'),
         }
@@ -676,5 +679,27 @@ mod tests {
         assert_eq!(d.lits.len(), 1);
         assert_eq!(d.lits[0].value, "テキスト");
         assert_eq!(replace(src, &d.lits[0], "EN"), "\u{feff}var x = 'EN';\r\n");
+    }
+
+    #[test]
+    fn escaped_windows_line_endings_continue_js_literals() {
+        use boa_ast::scope::Scope;
+        use boa_interner::Interner;
+        use boa_parser::{Parser, Source};
+
+        for newline in ["\r\n", "\r"] {
+            let source = format!("var label = 'First \\{newline}word';");
+            let doc = lex(&source);
+            assert!(!doc.broken);
+            assert_eq!(doc.lits[0].value, "First word");
+            let rewritten = replace(&source, &doc.lits[0], "Second word");
+            assert_eq!(lex(&rewritten).skeleton, doc.skeleton);
+            for script in [source, rewritten] {
+                Parser::new(Source::from_bytes(&script))
+                    .parse_script(&Scope::default(), &mut Interner::new())
+                    .unwrap();
+            }
+            assert!(lex(&format!("var label = 'First{newline}word';")).broken);
+        }
     }
 }

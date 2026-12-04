@@ -3,4 +3,4 @@
 source "$(dirname "$0")/lib.sh"
 (($# == 2)) || die "usage: copy-out GUEST_PATH HOST_DIR"
 mkdir -p "$2"
-scp -r -q "${ssh_opts[@]/-p/-P}" "$VM_USER@127.0.0.1:$1" "$2/"
+scp -r -q "${scp_opts[@]}" "$VM_USER@127.0.0.1:$1" "$2/"

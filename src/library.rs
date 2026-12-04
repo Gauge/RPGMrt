@@ -113,6 +113,7 @@ pub struct Entry {
     pub last_started: Option<std::time::SystemTime>,
     /// The game sits in an unpacked `package.nw/` folder.
     pub package_nw: bool,
+    pub native_linux: bool,
 }
 
 /// Distinct extracted strings with a usable cached answer for the selected pair.
@@ -179,6 +180,7 @@ fn unsupported(
         started: false,
         last_started: None,
         package_nw: false,
+        native_linux: false,
     }
 }
 
@@ -218,6 +220,7 @@ fn classify(
 
     match Game::detect(&path.display().to_string()) {
         Ok(g) if crate::engine::data_for(&g).can_scan(&g) => {
+            crate::game_store::GameStore::remember_translation_dir(&g);
             let copy = workdir::copy_path_for(&g.path, target);
             let has_copy = workdir::has_target_copy(&copy, &g.path, target);
             let started = translated.contains(&crate::pipeline::folder_name(&g));
@@ -253,6 +256,9 @@ fn classify(
                     started,
                     last_started: scan_summary::started_at(&scan_summary::directory(), &g.path),
                     package_nw: g.data_base.starts_with("package.nw"),
+                    native_linux: g.exe.as_deref().is_some_and(|name| {
+                        crate::platform::selected_program_is_native(&g.path.join(name))
+                    }),
                 },
                 Some(g),
             )
@@ -642,6 +648,24 @@ pub fn original_of(path: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_launcher_status_is_stored_by_discovery() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::platform::tests::TestDir::new();
+        let dir = &root.0;
+        std::fs::create_dir(dir.join("js")).unwrap();
+        std::fs::create_dir(dir.join("data")).unwrap();
+        std::fs::write(dir.join("js/rmmz_core.js"), b"").unwrap();
+        std::fs::write(dir.join("Game.desktop"), b"[Desktop Entry]").unwrap();
+        let launcher = dir.join("nw");
+        std::fs::write(&launcher, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (entry, _) = classify(dir, &std::collections::HashSet::new(), "English");
+        std::fs::remove_file(launcher).unwrap();
+        assert!(entry.native_linux);
+    }
+
     #[test]
     fn the_default_library_is_a_path_of_this_platform() {
         let defaults = crate::config::defaults();
@@ -800,7 +824,11 @@ mod tests {
         std::fs::create_dir_all(game.join("package.nw/js")).unwrap();
         std::fs::write(game.join("package.nw/data/System.json"), "{}").unwrap();
         std::fs::write(game.join("package.nw/js/rmmz_core.js"), "//").unwrap();
-        std::fs::write(game.join("Game.exe"), "").unwrap();
+        std::fs::write(
+            game.join("Game.exe"),
+            include_bytes!("../tests/fixtures/windows_program.bin"),
+        )
+        .unwrap();
         let entries = list_dir(&dir);
         assert!(
             entries[0].is_game() && entries[0].package_nw,

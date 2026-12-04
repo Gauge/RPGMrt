@@ -1372,8 +1372,7 @@ fn typed_value(
     kind: &Kind,
     role: (&str, &Field),
 ) {
-    const MAX_PLUGIN_PATH: usize = 64;
-    if path.len() > MAX_PLUGIN_PATH {
+    if path.len() > plugins_meta::MAX_PLUGIN_PATH {
         return;
     }
     match (kind, value) {

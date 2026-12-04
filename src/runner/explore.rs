@@ -51,15 +51,21 @@ fn log_records(copy: &Path, run: &str) -> Result<Vec<Value>> {
 /// One run's rows. A row of another version is skipped, as the play-event
 /// reader does: the log is shared and append-only, so a newer writer's row
 /// must not stop this run's report.
-fn read_log_records(reader: impl BufRead, run: &str) -> Result<Vec<Value>> {
+pub(super) fn read_log_records(reader: impl BufRead, run: &str) -> Result<Vec<Value>> {
     let mut out = Vec::new();
+    let mut ended = false;
     for line in reader.split(b'\n') {
         let line = line?;
         if line.is_empty() {
             continue;
         }
-        let record: Value = serde_json::from_slice(&line)?;
+        let record: Value = match serde_json::from_slice(&line) {
+            Ok(record) => record,
+            Err(_) if out.is_empty() || ended => continue,
+            Err(error) => return Err(error).context("invalid game error log entry"),
+        };
         if record["run"] == run && record["v"].as_u64() == Some(GAME_ERRORS_VERSION) {
+            ended |= matches!(record["kind"].as_str(), Some("exit" | "crash"));
             out.push(record);
         }
     }
@@ -286,6 +292,24 @@ fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
+fn explorer_end(record: &Value) -> Option<&str> {
+    (record["kind"] == "explore-end").then(|| {
+        record["message"]
+            .as_str()
+            .unwrap_or("invalid-driver-status")
+    })
+}
+
+fn exited_status(records: &[Value]) -> &str {
+    records.iter().find_map(explorer_end).unwrap_or_else(|| {
+        if count(records, "crash") > 0 {
+            "crashed"
+        } else {
+            "game-exited"
+        }
+    })
+}
+
 fn watch(
     run: super::RunningGame,
     limits: &Watch,
@@ -346,11 +370,8 @@ fn watch(
                             }) {
                                 engine_failure_at = None;
                             }
-                            if record["kind"] == "explore-end" {
-                                status = record["message"]
-                                    .as_str()
-                                    .unwrap_or("invalid-driver-status")
-                                    .into();
+                            if let Some(end) = explorer_end(&record) {
+                                status = end.into();
                                 break;
                             }
                         }
@@ -402,8 +423,9 @@ fn watch(
     run.process.wait()?;
     result?;
     let records = log_records(copy, &run_id)?;
-    if status == "game-exited" && count(&records, "crash") > 0 {
-        status = "crashed".into();
+    if status == "game-exited" {
+        // The process can write its result and exit between polling ticks.
+        status = exited_status(&records).into();
     }
     Ok((records, status, clock.elapsed().as_millis()))
 }
@@ -1193,7 +1215,7 @@ fn coverage(game: &Game, copy: &Path, source: &str, target: &str) -> Result<Cove
 
 #[cfg(test)]
 mod start_tests {
-    use super::{classify_start, read_log_records};
+    use super::{classify_start, exited_status, read_log_records};
     use serde_json::json;
 
     #[test]
@@ -1213,6 +1235,18 @@ mod start_tests {
             .map(|row| row["kind"].as_str().unwrap())
             .collect();
         assert_eq!(kinds, ["start", "exit"]);
+    }
+
+    #[test]
+    fn the_final_game_log_recovers_completion_written_just_before_exit() {
+        let rows = [
+            json!({"kind": "explore-start"}),
+            json!({"kind": "explore-end", "message": "completed"}),
+            json!({"kind": "exit"}),
+        ];
+        assert_eq!(exited_status(&rows), "completed");
+        assert_eq!(exited_status(&rows[2..]), "game-exited");
+        assert_eq!(exited_status(&[json!({"kind": "crash"})]), "crashed");
     }
 
     #[test]

@@ -66,15 +66,11 @@ Use another `--seed` to sample a different sequence of choices.
 
 ## Drivers: sweep, and play then sweep
 
-The explorer has two drivers. **Sweep**, described below, forces every map
-and event in turn; it is the default for `tools/explore.sh`, Run Diagnostics
-and `rpgmrt diagnose`. **Play** (`rpgmrt diagnose --driver play`) starts from
-New Game and plays like a player: it walks with the engine's own
-click-to-move and pathfinding, talks to events, picks choices by seed,
-keeps checkpoints and auto-battles. It gets 80 % of the run, and the sweep
-then covers the maps play never reached (labelled out of context). Play's
-rules, its stuck handling and the in-context counts it reports are in
-[Coverage diagnostic reports §5.3](diagnostic-reports.md#53-the-player).
+**Sweep**, described below, forces every map and event in turn. It is the only
+driver of `tools/explore.sh`. **Play** starts from New Game and plays like a
+player. Run Diagnostics and `rpgmrt diagnose` default to play for half the run
+and then sweep the maps play never reached. See
+[Coverage diagnostic reports](diagnostic-reports.md#53-the-player).
 
 ## How the sweep runs
 
@@ -198,54 +194,5 @@ thread or an engine crash can stop the run; the parent process bounds that
 case. A completed sweep measures the surfaces it exercised. Counts are
 comparable across runs only with the same game revision and run settings.
 
-## 1.0 measurement sweep
-
-The 0.11.3 build classified 71 sample-library releases at seed 1 with a
-ten-minute budget per game and marker mode. Each mode launched 31 releases.
-The other 40 had an unsupported engine or executable. The marker modes ran
-in parallel at two jobs each on the desktop AMD iGPU through the Radeon ICD.
-The harness isolated game networking, mounts and PIDs and ran at nice 19.
-
-| Marker mode | Completed | Budget reached | Authored map blocked | Engine failure or explorer timeout | Maps entered / swept | Marked | Source gaps | Coverage | Overflow per 100 marked |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Regular | 6 | 11 | 7 | 7 | 599 / 447 | 8,002 | 6 | 99.93% | 2.82 |
-| Expansion | 6 | 13 | 7 | 5 | 614 / 467 | 8,048 | 6 | 99.93% | 4.34 |
-
-| Overflow category per 100 marked | Regular | Expansion |
-| --- | ---: | ---: |
-| Width at font floor | 2.65 | 4.06 |
-| Width | 0.04 | 0.04 |
-| Line capacity | 0.06 | 0.04 |
-| Vertical edge | 0.06 | 0.17 |
-| Right edge | 0.07 | 0.06 |
-
-Coverage pools marked and source-gap strings observed in each mode. Across
-the 31 releases each mode launched, at least one reach measure
-fell in nine regular and 15 expansion runs. Normalized overflow fell in
-13 regular and eight expansion runs. In each mode, one of those lower
-rates occurred alongside reduced reach. Against the previous measurement, reach fell in
-at least one measure for 30 of 31 regular runs and both comparable
-expansion runs. That earlier feed counted repeated paints differently.
-The anonymized per-game report under `target/explorer-1.0/` pairs coverage,
-source gaps, category rates, and reach with the historical measurements.
-
-Guarded replays used untreated copies of the eight releases that failed
-or timed out in either marker mode. Three reproduced the same terminal
-status in both modes (Sample Titles H, K and BH). Across the other
-regular failures, the untreated run completed once and reached its time
-budget three times. For the other two expansion failures, the untreated
-run reached its time budget once and reached an authored-map block once.
-The per-game report includes the shared diagnostic categories. The trial
-homes were removed and the explorer sessions had closed by the end.
-
-| Marker pair | Releases per mode | Regular coverage | Regular gaps | Regular overflow / 100 marked | Expansion coverage | Expansion gaps | Expansion overflow / 100 marked |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| English → Spanish | 18 | 99.98% | 1 | 4.36 | 99.97% | 1 | 6.50 |
-| French → English | 2 | 100.00% | 0 | 6.06 | 100.00% | 0 | 21.05 |
-| German → English | 1 | 99.06% | 5 | 0.19 | 99.06% | 5 | 0.19 |
-| Japanese → English | 2 | 100.00% | 0 | 0.00 | 100.00% | 0 | 0.42 |
-| Korean → English | 2 | 100.00% | 0 | 7.87 | 100.00% | 0 | 13.40 |
-| Portuguese → English | 1 | 100.00% | 0 | 5.66 | 100.00% | 0 | 5.66 |
-| Russian → English | 1 | 100.00% | 0 | 0.00 | 100.00% | 0 | 0.00 |
-| Spanish → English | 3 | 100.00% | 0 | 0.27 | 100.00% | 0 | 0.39 |
-| Traditional Chinese → English | 1 | 100.00% | 0 | 5.99 | 100.00% | 0 | 8.98 |
+The 1.0 sweep of the sample library is in the
+[records](records-2026-11.md#explorer-sweep-for-10).

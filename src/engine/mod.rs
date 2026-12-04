@@ -18,6 +18,15 @@ pub use kind::{EngineCaps, EngineKind, TextFitMode};
 use serde_json::Value;
 use std::path::Path;
 
+pub(crate) fn launcher_evidence(
+    root: &Path,
+    bin_dir: &Path,
+    binary: &crate::platform::exe::Binary,
+) -> u8 {
+    mvmz::launcher_evidence(root, bin_dir, binary)
+        .max(vxace::launcher_evidence(root, bin_dir, binary))
+}
+
 pub trait AssetIndex: Send + Sync {
     fn is_asset(&self, value: &str) -> bool;
     /// True when `value` starts the base name of a file under `img/`, so a
@@ -75,6 +84,9 @@ pub(crate) trait DataAdapter: Sync {
     /// Extensions of the data files the injector rewrites in a game copy.
     fn injected_data_types(&self) -> &[&str];
     fn is_save_path(&self, rel: &Path) -> bool;
+    fn save_paths_are_files(&self) -> bool {
+        false
+    }
     fn policy_file(&self) -> &str;
     /// Finish a freshly copied tree before anything is written into it.
     fn prepare_copy(&self, _copy: &Path, _log: &mut dyn FnMut(&str)) -> Result<()> {

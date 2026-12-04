@@ -22,8 +22,7 @@ pub const REGISTRY: &str = "user-models.json";
 const REGISTRY_VERSION: u32 = 1;
 pub const ID_PREFIX: &str = "user-";
 const RECOGNITION: &str = include_str!("../../catalogue/recognition.json");
-// The harness budgets prompts for 4,096 tokens, the smallest context any
-// catalogue profile uses.
+// The generic llama.cpp profiles for added GGUF files use 4,096 tokens.
 const MINIMUM_CONTEXT: u64 = 4096;
 // Long enough for a cold 14 GB file on a SATA SSD; short enough that a file
 // llama.cpp cannot run fails the check instead of hanging the app.
@@ -416,7 +415,7 @@ pub fn recognise(sha256: &str, info: &GgufInfo) -> Result<Recognition> {
             // Quantization never changes tensor shapes; 5% allows an upload
             // that drops an auxiliary head. Qwen3.5's MTP layer is 3.2% of
             // Index-Translate 2B (1,942,653,248 against 1,881,825,088).
-            let close = info.parameters.abs_diff(known.parameters) * 100 <= known.parameters * 5;
+            let close = info.parameters.abs_diff(known.parameters) <= known.parameters / 20;
             let named = names.iter().any(|name| {
                 known.names.iter().any(|known| normalized(known) == *name)
                     || known
@@ -498,9 +497,15 @@ pub fn add(
     progress: &mut dyn FnMut(AddStep) -> ControlFlow<()>,
 ) -> Result<UserModel> {
     let mut load = |model: &Path, device: &Device, config: ServerConfig| {
-        Server::start_user_sized(app_dir, model, device.clone(), config, None, |_| {
-            ControlFlow::Continue(())
-        })?
+        Server::start_user_sized(
+            app_dir,
+            model,
+            device.clone(),
+            config,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| ControlFlow::Continue(()),
+        )?
         .stop()
     };
     add_with(app_dir, path, hardware, cpu_only, progress, &mut load)
@@ -792,6 +797,20 @@ mod tests {
             Recognition::Untested
         );
         assert_eq!(Recognition::Untested.label(), "not tested by RPGMrt");
+    }
+
+    #[test]
+    fn a_large_gguf_tensor_count_does_not_overflow_recognition() {
+        let home = TestHome::new();
+        let path = home.path().join("fixture.gguf");
+        std::fs::write(
+            &path,
+            gguf::synthetic("llama", "Fixture", &["a", "b"], "", &[&[u64::MAX]]),
+        )
+        .unwrap();
+        let inspected = inspect(&path).unwrap();
+        assert_eq!(inspected.gguf.parameters, u64::MAX);
+        assert_eq!(inspected.recognition, Recognition::Untested);
     }
 
     #[test]

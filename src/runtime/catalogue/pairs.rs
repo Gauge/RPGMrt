@@ -328,6 +328,7 @@ fn test_model(
     ctl: &Ctl,
     log: &mut dyn FnMut(&str),
 ) -> Result<PairMeasurement> {
+    let _progress = crate::llm::RateLimitProgress::install(ctl);
     let index = synthetic()?;
     let rows = index
         .get(&pair.source)
@@ -433,9 +434,11 @@ fn test_model(
                         CheckedAnswer::Refused => {
                             log(&format!("Synthetic line {} was refused", row.id))
                         }
+                        CheckedAnswer::Stopped => return Err(crate::llm::TranslationStopped.into()),
                     }
                 }
             }
+            Err(error) if crate::llm::stopped(&error) => return Err(error),
             Err(error) => log(&format!(
                 "Synthetic batch ending at line {} failed: {error:#}",
                 done + batch.len()
@@ -510,7 +513,7 @@ pub fn test_connection_pair(
     {
         ensure_supported(profile, pair)?;
     }
-    let llm = Llm::new(&settings, log)?;
+    let llm = Llm::new(&settings, log)?.with_cancellation(ctl);
     if let Some(connection) = connection.filter(|c| !c.model.trim().is_empty()) {
         ensure!(
             llm.model == connection.model.trim(),
@@ -532,7 +535,7 @@ pub fn test_managed_pair(
     log: &mut dyn FnMut(&str),
 ) -> Result<PairMeasurement> {
     ensure_supported(model.profile(), pair)?;
-    let llm = Llm::new_managed(&config::defaults(), model, log)?;
+    let llm = Llm::new_managed(&config::defaults(), model, log)?.with_cancellation(ctl);
     test_model(&llm, pair, ctl, log)
 }
 
@@ -547,6 +550,35 @@ pub fn ensure_supported(profile: &super::PromptProfile, pair: &LanguagePair) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_pair_test_cancels_http_retries() {
+        use crate::gui::test_server::{Reply, Script, CHAT};
+
+        let ctl = Ctl::silent();
+        let cancel = ctl.cancel_trigger();
+        let mut script = Script::default();
+        script.expect("POST", CHAT, move |_| {
+            cancel();
+            Reply::raw(503, "Unavailable").retry_after(0)
+        });
+        let server = script.start();
+        let llm = Llm::from_backend(
+            &config::defaults(),
+            crate::provider::Profile {
+                base: server.url(),
+                model: "fixture".into(),
+                ..Default::default()
+            },
+            None,
+            Box::new(crate::provider::EndpointBackend::default()),
+        )
+        .unwrap();
+        let pair = LanguagePair::parse("ja:en").unwrap();
+        let error = test_model(&llm, &pair, &ctl, &mut |_| {}).unwrap_err();
+        assert!(crate::llm::stopped(&error), "{error:#}");
+        assert_eq!(server.finish().len(), 1);
+    }
 
     #[test]
     fn a_pair_test_is_refused_for_a_pair_the_profile_does_not_translate() {

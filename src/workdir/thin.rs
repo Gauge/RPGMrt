@@ -201,7 +201,6 @@ fn modified_nanos(meta: &fs::Metadata) -> u128 {
         .map_or(0, |d| d.as_nanos())
 }
 
-/// Build `to` from `original` with `plan`, then record how.
 /// Drop `relative` from a copy's list of hard links, after the copy removed
 /// its own link to that file. A copy without a manifest has nothing to drop.
 pub(crate) fn forget_linked(copy: &Path, relative: &Path) -> Result<()> {
@@ -214,6 +213,7 @@ pub(crate) fn forget_linked(copy: &Path, relative: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Build `to` from `original` with `plan`, then record how.
 pub(crate) fn build(original: &Path, to: &Path, plan: &Plan) -> Result<PlacedCounts> {
     let tree = match plan.layout {
         Layout::Full => platform::thin_copy_tree(original, to, &|_| false)?,
@@ -245,6 +245,10 @@ pub(crate) fn build(original: &Path, to: &Path, plan: &Plan) -> Result<PlacedCou
 
 use crate::game_store::written_list;
 
+// Written paths are relative. A reserved absolute entry keeps the JSON a list
+// of strings so older readers still learn every real path after a downgrade.
+const WRITTEN_LIST_VERSION: &str = "/rpgmrt-copy-written-v1";
+
 fn written_files(original: &Path) -> BTreeSet<String> {
     written_list(original).map_or_else(BTreeSet::new, |list| read_written(&list))
 }
@@ -252,7 +256,11 @@ fn written_files(original: &Path) -> BTreeSet<String> {
 fn read_written(list: &Path) -> BTreeSet<String> {
     fs::read(list)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<BTreeSet<String>>(&bytes).ok())
+        .map(|mut paths| {
+            paths.remove(WRITTEN_LIST_VERSION);
+            paths
+        })
         .unwrap_or_default()
 }
 
@@ -291,6 +299,7 @@ fn after_session_at(copy: &Path, original: &Path, list: Option<&Path>) -> Result
     if let Some(list) = list {
         let mut written = read_written(list);
         written.extend(changed.iter().cloned());
+        written.insert(WRITTEN_LIST_VERSION.into());
         if let Some(parent) = list.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -880,6 +889,8 @@ mod tests {
         let original = scratch.0.join("Game");
         let copy = scratch.0.join("Game.english");
         let list = scratch.0.join("state/written.json");
+        fs::create_dir(list.parent().unwrap()).unwrap();
+        fs::write(&list, br#"["previous.txt"]"#).unwrap();
         game(&original);
         let counts = build(&original, &copy, &plan(true)).unwrap();
         if counts.linked == 0 {
@@ -912,6 +923,10 @@ mod tests {
         // The next build keeps the file real.
         let written = read_written(&list);
         assert!(written.contains(target));
+        assert!(written.contains("previous.txt"));
+        let legacy_reader: BTreeSet<String> =
+            serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        assert!(legacy_reader.contains("/rpgmrt-copy-written-v1"));
         let rebuilt = scratch.0.join("Game.rebuilt");
         let next = Plan {
             written,
