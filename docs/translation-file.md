@@ -10,10 +10,10 @@ file instead of writing it into the working copy's data files. This is
 as the game loads its data files, its plugin parameters and the text files
 its plugins read.
 
-Each game has its own mode. **Write translations into a game copy** in the
+Each game has its own mode. **Full copy** in the
 game page's **⋯** menu switches a game to a full working copy with the
-translations written into its files, and back; **Write new games into a game
-copy** (Settings → Playing games) is the choice new games start with. A game
+translations written into its files, and back; **Full copy for new games**
+(Settings → Games) is the choice new games start with. A game
 translated before 1.1 keeps its full copy until it is switched. On the
 command line, `--mode` sets the game's choice and switches an existing copy:
 
@@ -24,9 +24,8 @@ rpgt launch --mode draw_time /path/to/game
 ```
 
 A third mode, `draw_time`, translates **on screen only**: see
-[below](#translate-on-screen-only). On the game page it's **Translate on
-screen only** in the **⋯** menu, above **Write translations into a game
-copy**.
+[below](#change-text-on-draw). On the game page it's **Change text on
+draw** in the **⋯** menu, above **Full copy**.
 
 Switching keeps saves (see [Saves](saves.md)). Going to a game copy makes
 the copy a full one and writes the data files, plugin parameters and plugin
@@ -373,7 +372,7 @@ Translate. `rpgmrt-loadtime.reported` in the working copy remembers how far
 the log has been read, so each is recorded once. The next Translate carries
 the mismatches into `seen` and clears the log.
 
-## Translate on screen only
+## Change text on draw
 
 Some games check their own text in code: a plugin compares a message, a
 template, a plugin parameter or a line of its text file with the value it
@@ -389,16 +388,15 @@ It uses the same translation file, the same thin copy, the same Auto fix and
 seen list, and the same plugin, installed with the parameter `mode` set to
 `draw_time`.
 
-On the game page, **Translate on screen only** in the **⋯** menu sits above
-**Write translations into a game copy**; the two can't both be on. Ticking
+On the game page, **Change text on draw** in the **⋯** menu sits above
+**Full copy**; the two can't both be on. Ticking
 one unticks the other, and while the game copy is on the on-screen choice is
 greyed out ("Not used in a game copy"). Both unticked is load-time. They
 share the game copy toggle's other reasons: the game is running, a job is
 working on the game, an engine other than MV or MZ, or `translation_mode`
 set in the settings file. Switching between load-time and on-screen only
 rewrites only the plugin's `mode` in the working copy's `js/plugins.js`:
-nothing is copied or rebuilt, and saves are untouched. **Play runs** on the
-game page ends in *translated as it loads* or *translated on screen only*. Then the plugin:
+nothing is copied or rebuilt, and saves are untouched. Then the plugin:
 - applies no operation: data files, `PluginManager`'s parameters and plugin
   text files stay exactly as the game ships them, and it adds no file hook;
 - pairs each operation with the original it would replace, as each data

@@ -326,6 +326,42 @@ fn prefer_gamescope_gpu(args: &mut Vec<OsString>, model: Option<&str>) {
     }
 }
 
+const NOFILE_TARGET: libc::rlim_t = 65_536;
+
+pub(super) fn raise_nofile_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a valid writable `rlimit` struct.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            eprintln!(
+                "Could not read RLIMIT_NOFILE: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        let target = if limit.rlim_max == libc::RLIM_INFINITY {
+            NOFILE_TARGET
+        } else {
+            limit.rlim_max.min(NOFILE_TARGET)
+        };
+        if limit.rlim_cur >= target {
+            return;
+        }
+        limit.rlim_cur = target;
+        // SAFETY: `limit` holds a valid soft limit `<= rlim_max`.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+            eprintln!(
+                "Could not raise RLIMIT_NOFILE to {target}: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    });
+}
+
 pub(super) fn game_command(wd: &Path, opts: &LaunchOptions<'_>) -> Result<LaunchCommand> {
     let Executable { name: exe, backend } = launch_executable(wd)?;
     let nw_storage = matches!(backend, Backend::Native(_)) || browser::has_nw_app(wd)?;

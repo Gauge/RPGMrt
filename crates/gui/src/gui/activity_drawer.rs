@@ -1,6 +1,7 @@
 //! The session Activity view. Polling keeps the UI's index in sync with the
 //! bounded event window, and only rows near the viewport need text layout.
 
+use super::i18n;
 use super::library_panel::{original_title, translated_title};
 use super::theme::{INK, MUTED, TOUCH};
 use super::{available, format_count, App, Entry};
@@ -33,12 +34,16 @@ const RED: Color32 = Color32::from_rgb(248, 113, 113);
 const YELLOW: Color32 = Color32::from_rgb(250, 204, 21);
 
 const CHIPS: [(Option<Category>, &str, Color32); 6] = [
-    (None, "All", INK),
-    (Some(Category::Translation), "Translations", GREEN),
-    (Some(Category::Ai), "AI requests", BLUE),
-    (Some(Category::Gameplay), "Gameplay", VIOLET),
-    (Some(Category::Problem), "Problems", RED),
-    (Some(Category::App), "App", MUTED),
+    (None, "activity-filter-all", INK),
+    (
+        Some(Category::Translation),
+        "activity-filter-translations",
+        GREEN,
+    ),
+    (Some(Category::Ai), "activity-filter-ai-requests", BLUE),
+    (Some(Category::Gameplay), "activity-filter-gameplay", VIOLET),
+    (Some(Category::Problem), "activity-filter-problems", RED),
+    (Some(Category::App), "activity-filter-app", MUTED),
 ];
 
 fn category_index(category: Category) -> usize {
@@ -177,7 +182,15 @@ impl Drawer {
             let id = self.first_id + self.entries.len() as u64;
             let mut search = event.kind.to_string();
             if let Some(copy) = &event.working_copy {
-                write!(search, " · Working copy: {}", copy.display()).expect("writing to a String");
+                write!(
+                    search,
+                    " · {}",
+                    i18n::tr_args(
+                        "activity-row-working-copy",
+                        &[("path", copy.display().to_string().into())],
+                    )
+                )
+                .expect("writing to a String");
             }
             let search = search.to_lowercase();
             let mut entry = CachedEvent {
@@ -235,14 +248,27 @@ impl Drawer {
     }
 
     pub(super) fn top_button(&mut self, ui: &mut egui::Ui) {
-        let button = egui::Button::new("≋ Activity")
+        let label = super::i18n::tr("nav-activity-button");
+        let unseen = self.unseen();
+        let button = egui::Button::new(&label)
             .selected(self.open)
             .min_size(vec2(0.0, TOUCH));
-        let unseen = self.unseen();
         let response = if unseen == 0 {
             ui.add(button)
         } else {
-            ui.add(button.min_size(vec2(122.0, TOUCH)))
+            // Leave room on the right for the 22px unread badge so it never
+            // overlaps the label in longer locales while keeping English at 122px.
+            let text_w = ui.fonts(|f| {
+                f.layout_no_wrap(
+                    label,
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    super::theme::INK,
+                )
+                .size()
+                .x
+            });
+            let min_w = (text_w + 58.0).max(122.0);
+            ui.add(button.min_size(vec2(min_w, TOUCH)))
         };
         if response.clicked() {
             self.set_open(!self.open);
@@ -264,11 +290,17 @@ impl Drawer {
                 FontId::proportional(10.0),
                 FILL,
             );
-            response.on_hover_text(format!("{} unseen problems", format_count(unseen)));
+            response.on_hover_text(super::i18n::tr_args(
+                "nav-activity-unseen-problems",
+                &[
+                    ("count", unseen.into()),
+                    ("formatted", format_count(unseen).into()),
+                ],
+            ));
         }
     }
 
-    #[cfg(all(debug_assertions, not(test)))]
+    #[cfg(any(debug_assertions, test))]
     pub(super) fn preview_filter(&mut self, category: Option<Category>, text: &str) {
         self.filter.category = category;
         self.filter.text = text.into();
@@ -292,9 +324,15 @@ impl Drawer {
             self.poll_rows(&log, ctx);
         }
         if let Some(result) = self.saving.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(result) => Some(result),
+            Ok(Ok(path)) => Some(Ok(path)),
+            Ok(Err(error)) => Some(Err(i18n::tr_args(
+                "activity-save-failed",
+                &[("error", error.into())],
+            ))),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err("The save worker exited.".into())),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(i18n::tr("activity-save-worker-exited")))
+            }
         }) {
             self.save_notice = Some(result);
             self.saving = None;
@@ -361,7 +399,11 @@ impl Drawer {
                     inset(ui, 4, |ui| {
                         match notice {
                             Ok(path) => ui.label(
-                                RichText::new(format!("Saved to {}", path.display())).color(GREEN),
+                                RichText::new(i18n::tr_args(
+                                    "activity-save-saved-to",
+                                    &[("path", path.display().to_string().into())],
+                                ))
+                                .color(GREEN),
                             ),
                             Err(error) => ui.label(RichText::new(error).color(RED)),
                         };
@@ -379,9 +421,12 @@ impl Drawer {
                 }
                 if self.first_id > 0 {
                     inset(ui, 4, |ui| {
-                        ui.label(small(format!(
-                            "{} earlier events fell out of the session log",
-                            format_count(self.first_id)
+                        ui.label(small(i18n::tr_args(
+                            "activity-dropped-earlier",
+                            &[
+                                ("count", self.first_id.into()),
+                                ("formatted", format_count(self.first_id).into()),
+                            ],
                         )));
                     });
                 }
@@ -418,46 +463,64 @@ impl Drawer {
         let mut switched = false;
         inset(ui, 6, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("Activity");
+                ui.strong(i18n::tr("activity-header-title"));
                 switched = self.history.picker(ui);
                 let unavailable = self.history.unavailable().or_else(|| {
-                    (!self.history.selected() && !live).then_some("Open an Activity session first.")
+                    (!self.history.selected() && !live)
+                        .then(|| i18n::tr("activity-header-unavailable-no-session"))
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("×").on_hover_text("Close Activity").clicked() {
+                    if ui
+                        .button("×")
+                        .on_hover_text(i18n::tr("activity-header-close-tooltip"))
+                        .clicked()
+                    {
                         self.set_open(false);
                     }
-                    if let Some(reason) = unavailable {
-                        available(ui, Some(reason), egui::Button::new("Copy ▾"));
+                    let copy_label = i18n::tr("activity-header-copy");
+                    if let Some(reason) = unavailable.as_deref() {
+                        available(ui, Some(reason), egui::Button::new(copy_label));
                     } else {
-                        ui.menu_button("Copy ▾", |ui| {
-                            for (label, all) in
-                                [("Current filtered view", false), ("All events", true)]
-                            {
+                        ui.menu_button(copy_label, |ui| {
+                            for (key, all) in [
+                                ("activity-header-copy-filtered", false),
+                                ("activity-header-copy-all", true),
+                            ] {
                                 let reason = (!all && (self.indexing_history || switched))
-                                    .then_some("Wait for the session filters to finish loading.");
-                                if available(ui, reason, egui::Button::new(label)).clicked() {
+                                    .then(|| i18n::tr("activity-header-copy-filtered-wait"));
+                                if available(
+                                    ui,
+                                    reason.as_deref(),
+                                    egui::Button::new(i18n::tr(key)),
+                                )
+                                .clicked()
+                                {
                                     actions.copy_all = Some(all);
                                     ui.close_menu();
                                 }
                             }
                         });
                     }
+                    let save_reason = unavailable.or_else(|| {
+                        self.saving
+                            .is_some()
+                            .then(|| i18n::tr("activity-header-save-wait"))
+                    });
                     actions.save = available(
                         ui,
-                        unavailable.or_else(|| {
-                            self.saving
-                                .is_some()
-                                .then_some("Wait for the current save to finish.")
-                        }),
+                        save_reason.as_deref(),
                         egui::Button::new(if self.saving.is_some() {
-                            "Saving…"
+                            i18n::tr("activity-header-saving")
                         } else {
-                            "Save to file"
+                            i18n::tr("activity-header-save")
                         }),
                     )
                     .clicked();
-                    if self.anchor.is_some() && ui.button("Jump to latest").clicked() {
+                    if self.anchor.is_some()
+                        && ui
+                            .button(i18n::tr("activity-header-jump-to-latest"))
+                            .clicked()
+                    {
                         self.jump_to_latest();
                     }
                 });
@@ -471,7 +534,7 @@ impl Drawer {
         let mut changed = false;
         inset(ui, 5, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (index, (category, label, color)) in CHIPS.into_iter().enumerate() {
+                for (index, (category, key, color)) in CHIPS.into_iter().enumerate() {
                     let count = format_count(self.counts[index]);
                     let selected = self.filter.category == category;
                     let mut text = LayoutJob::default();
@@ -480,7 +543,7 @@ impl Drawer {
                     }
                     append(
                         &mut text,
-                        &format!("{label}  {count}"),
+                        &i18n::tr_args(key, &[("count", count.into())]),
                         if selected { INK } else { MUTED },
                     );
                     let button = egui::Button::new(text)
@@ -495,26 +558,42 @@ impl Drawer {
                     library: entries,
                     seen: &self.games,
                 };
+                let selected_text = match self.filter.game.as_deref() {
+                    None => i18n::tr("activity-filter-game-selected-all"),
+                    Some(path) => i18n::tr_args(
+                        "activity-filter-game-selected",
+                        &[("game", titles.label(path).plain().into())],
+                    ),
+                };
+                let all_label_w = ui.fonts(|f| {
+                    f.layout_no_wrap(
+                        i18n::tr("activity-filter-game-selected-all"),
+                        egui::TextStyle::Button.resolve(ui.style()),
+                        super::theme::INK,
+                    )
+                    .size()
+                    .x
+                });
+                let game_combo_w = (all_label_w + 38.0).clamp(144.0, 240.0);
                 let room = ui.available_size_before_wrap().x;
-                if room > 396.0 {
-                    ui.add_space(room - 396.0);
+                if room > 252.0 + game_combo_w {
+                    ui.add_space(room - (252.0 + game_combo_w));
                 }
-                let selected = self
-                    .filter
-                    .game
-                    .as_deref()
-                    .map_or("All".into(), |path| titles.label(path).plain());
                 ui.allocate_ui_with_layout(
-                    vec2(144.0, TOUCH),
+                    vec2(game_combo_w, TOUCH),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         egui::ComboBox::from_id_salt("activity_game")
-                            .width(144.0)
+                            .width(game_combo_w)
                             .truncate()
-                            .selected_text(format!("Game: {selected}"))
+                            .selected_text(selected_text)
                             .show_ui(ui, |ui| {
                                 changed |= ui
-                                    .selectable_value(&mut self.filter.game, None, "All")
+                                    .selectable_value(
+                                        &mut self.filter.game,
+                                        None,
+                                        i18n::tr("activity-filter-game-all"),
+                                    )
                                     .changed();
                                 for path in self.games.keys() {
                                     changed |= ui
@@ -533,7 +612,7 @@ impl Drawer {
                     .add_sized(
                         vec2(240.0, TOUCH),
                         egui::TextEdit::singleline(&mut self.filter.text)
-                            .hint_text("⌕ Search the log"),
+                            .hint_text(i18n::tr("activity-filter-search-hint")),
                     )
                     .changed();
             });
@@ -558,9 +637,9 @@ impl Drawer {
         if self.rows.is_empty() {
             inset(ui, 10, |ui| {
                 ui.label(small(if self.entries.is_empty() {
-                    "No activity yet."
+                    i18n::tr("activity-empty-no-activity")
                 } else {
-                    "No events match these filters."
+                    i18n::tr("activity-empty-no-matches")
                 }));
             });
             return 0;
@@ -636,7 +715,7 @@ impl Drawer {
                     log.save_to_file(&path)?;
                     Ok(path)
                 })
-                .map_err(|error| format!("Could not save Activity: {error:#}"));
+                .map_err(|error| format!("{error:#}"));
             // The window can close while an explicitly requested save finishes.
             let _ = tx.send(result);
             ctx.request_repaint();

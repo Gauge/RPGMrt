@@ -26,7 +26,9 @@ pub use guests::Guests;
 pub use plan::{adjacency_context, file_positions, group_pending, make_batches};
 use plan::{dependencies_ready, BatchDependencies, BatchPrompt, SceneBatch};
 pub(crate) use progress::Rank as SectionRank;
-pub use progress::{CurrentWork, Section, SectionProgress, Sections};
+pub use progress::{
+    section_map, sections_from_extraction, CurrentWork, Section, SectionProgress, Sections,
+};
 pub(crate) use scan::{session_lookahead, session_scan};
 use verify::ShiftCounts;
 pub(crate) use verify::{assess, assess_game_locations, assess_locations};
@@ -415,13 +417,6 @@ impl Ctl {
             .cloned()
     }
 
-    fn is_shown(&self, line: &str) -> bool {
-        self.shown
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(line)
-    }
-
     fn take_promoted(&self) -> Vec<String> {
         std::mem::take(
             &mut *self
@@ -581,6 +576,13 @@ impl Ctl {
         if let Ok(mut slot) = self.progress.sections.lock() {
             slot.clone_from(sections);
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn preview_progress(&self, sections: &Sections, processed: usize, pending: usize) {
+        self.set_sections(sections);
+        self.progress.processed.store(processed, Relaxed);
+        self.progress.pending.store(pending, Relaxed);
     }
 }
 
@@ -1054,7 +1056,7 @@ fn translate_game_inner(
     if only.is_none() {
         // A stop during the scan must still leave the game started. Without a
         // known source yet, the pair is unknown until detection below.
-        if let Ok(Some(src)) = language::game_source_language(cfg, None, &g.path) {
+        if let Ok(Some(src)) = language::effective_source_language(cfg, None, &g.path) {
             let tgt = cfg
                 .translation
                 .target_language
@@ -1130,7 +1132,7 @@ fn translate_game_inner(
     // Honor an explicit or previously detected source before using any model.
     let mut src = match unity_scan.as_ref().and_then(|scan| scan.shipped_source()) {
         Some(source) => source.to_owned(),
-        None => language::game_source_language(cfg, None, &g.path)?.unwrap_or_default(),
+        None => language::effective_source_language(cfg, None, &g.path)?.unwrap_or_default(),
     };
     let tgt = cfg
         .translation
@@ -1164,6 +1166,7 @@ fn translate_game_inner(
         }
     }
     if unity_scan.is_none()
+        && language::game_chosen_source(cfg, None, &g.path).is_none()
         && language::source_language(cfg, None).is_empty()
         && !ex.unique.is_empty()
     {
@@ -1606,6 +1609,15 @@ fn translate_game_inner(
         &lookahead_set,
         &lookahead_params,
     );
+    if !scope.live() {
+        let pending_set: HashSet<&str> = batches
+            .iter()
+            .flat_map(|batch| batch.texts.iter().map(String::as_str))
+            .collect();
+        let cached_sections =
+            progress::sections_from_extraction(&ex, |text| !pending_set.contains(text));
+        section_run.add_already_done(&cached_sections);
+    }
     if title.is_some() && !scope.live() {
         section_run.title();
     }
@@ -1683,8 +1695,11 @@ fn translate_game_inner(
         let mut next_batch = 0;
         let mut observe = None;
         let mut pressure_epoch = 0;
-        let mut last_resource_check = Instant::now();
+        const RESOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+        let mut last_resource_check: Option<Instant> = None;
+        let mut last_attention_check = Instant::now();
         let mut resource_check = false;
+        let mut force_resource_check = false;
         while done < batches.len() {
             if !stopped && ctl.cancelled() {
                 stopped = true;
@@ -1702,13 +1717,20 @@ fn translate_game_inner(
                     guests.serve(|| ctl.cancelled());
                 }
                 if active.is_empty() {
-                    if let Err(error) = llm.check_resources() {
-                        publish::checkpoint(g, &mut cache, &mut scene_edits, log)?;
-                        std::mem::take(&mut editor_outcomes).publish(&g.path, &src, &tgt)?;
-                        return Err(error);
+                    if resource_check
+                        || force_resource_check
+                        || last_resource_check
+                            .is_none_or(|last| last.elapsed() >= RESOURCE_CHECK_INTERVAL)
+                    {
+                        if let Err(error) = llm.check_resources() {
+                            publish::checkpoint(g, &mut cache, &mut scene_edits, log)?;
+                            std::mem::take(&mut editor_outcomes).publish(&g.path, &src, &tgt)?;
+                            return Err(error);
+                        }
+                        resource_check = false;
+                        force_resource_check = false;
+                        last_resource_check = Some(Instant::now());
                     }
-                    resource_check = false;
-                    last_resource_check = Instant::now();
                     {
                         use crate::engine::mvmz::{play_events, play_order};
                         let mut events =
@@ -1751,10 +1773,10 @@ fn translate_game_inner(
                     }
                 } else if refill
                     && !resource_check
-                    && last_resource_check.elapsed() >= Duration::from_millis(250)
+                    && last_attention_check.elapsed() >= Duration::from_millis(250)
                 {
                     resource_check = llm.resources_need_attention();
-                    last_resource_check = Instant::now();
+                    last_attention_check = Instant::now();
                 }
                 // A retry can be sleeping while another worker finishes.
                 // Apply pressure before giving that slot to another batch.
@@ -1942,13 +1964,20 @@ fn translate_game_inner(
             translated += published.translated;
             re_asked += published.re_asked;
             stats.passthrough += published.passthrough;
+            let failed_in_batch: HashSet<&str> = published
+                .failed
+                .iter()
+                .chain(&published.partial)
+                .chain(&published.refused)
+                .map(String::as_str)
+                .collect();
+            section_run.finish(index, &batches[index].texts, &failed_in_batch);
             stats.failed.extend(published.failed);
             stats.partial.extend(published.partial);
             stats.refused.extend(published.refused);
             editor_outcomes.merge(published.editor_outcomes);
             done = next;
             ctl.batch_published(batch.len(), done, translated, stats.failed.len());
-            section_run.finish(index);
             let current = active
                 .keys()
                 .copied()
@@ -1960,6 +1989,7 @@ fn translate_game_inner(
             log(&format!("  {done}/{} batches", batches.len()));
 
             if pressure {
+                force_resource_check = true;
                 if worker_epoch == pressure_epoch {
                     dispatch.back_off();
                     pressure_epoch += 1;
@@ -2587,6 +2617,179 @@ mod tests {
         assert_eq!(
             assess(cache.get_with_meta(original), original),
             (true, false)
+        );
+    }
+
+    #[test]
+    fn check_resources_is_rate_limited_to_once_per_two_seconds_in_busy_loop() {
+        use crate::llm::backend::{
+            Backend, BackendCaps, BackendRequest, BackendResponse, StructuredOutput,
+        };
+        use crate::provider::Profile;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        #[derive(Clone)]
+        struct ResourceCountingBackend {
+            checks: Arc<AtomicUsize>,
+            replies: Arc<AtomicUsize>,
+        }
+
+        impl Backend for ResourceCountingBackend {
+            fn capabilities(&self, _: &Profile, _: &Settings) -> BackendCaps {
+                BackendCaps {
+                    output: StructuredOutput::RootSchema,
+                    judgment: None,
+                    template_options: false,
+                    max_parallel_requests: 1,
+                    context_window: Some(4096),
+                    streaming: Some(false),
+                    sampling: Some(false),
+                    batch_of_lines: true,
+                    conversation: false,
+                    tokenizer: false,
+                }
+            }
+
+            fn fork(&self) -> Box<dyn Backend> {
+                Box::new(self.clone())
+            }
+
+            fn request_address(&self, _: &Profile) -> String {
+                "resource-counting-fixture".into()
+            }
+
+            fn preflight(&self, _: &Llm, _: &str, _: &mut dyn FnMut(&str)) -> (bool, Vec<String>) {
+                (true, Vec::new())
+            }
+
+            fn check_resources(&self) -> anyhow::Result<()> {
+                self.checks.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn translate(
+                &self,
+                _: &Profile,
+                _: BackendRequest<'_>,
+                _: u64,
+            ) -> anyhow::Result<BackendResponse> {
+                let n = self.replies.fetch_add(1, Ordering::SeqCst) + 1;
+                let answer = serde_json::to_string(&[format!("Translated line {n}")]).unwrap();
+                Ok(BackendResponse {
+                    status: 200,
+                    raw: String::new(),
+                    retry_after: None,
+                    answer: Some(answer),
+                })
+            }
+        }
+
+        let dir = crate::platform::tests::TestDir::new();
+        let game_dir = dir.0.join("game");
+        let data_dir = game_dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(game_dir.join("js")).unwrap();
+        std::fs::write(game_dir.join("js/rmmz_core.js"), "").unwrap();
+        std::fs::write(
+            data_dir.join("System.json"),
+            serde_json::to_string(&json!({
+                "gameTitle": "テストゲーム",
+                "terms": { "basic": [], "commands": [], "params": [], "messages": {} }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let nonce = dir
+            .0
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("run");
+        let list: Vec<serde_json::Value> = (1..=12)
+            .map(|i| {
+                json!({
+                    "code": 401,
+                    "indent": 0,
+                    "parameters": [format!("テスト会話の文章その{i}（{nonce}）です。")]
+                })
+            })
+            .collect();
+        std::fs::write(
+            data_dir.join("Map001.json"),
+            serde_json::to_string(&json!({
+                "displayName": "村",
+                "events": [null, {
+                    "id": 1,
+                    "name": "EV001",
+                    "pages": [{ "list": list }]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("MapInfos.json"),
+            serde_json::to_string(&json!([null, {"id": 1, "name": "Map001"}])).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(game_dir.join("package.json"), r#"{"main":"index.html"}"#).unwrap();
+
+        let game = Game::detect(&game_dir.to_string_lossy()).unwrap();
+        let mut cfg = Settings::default();
+        cfg.insert("source_language".into(), json!("Japanese"));
+        cfg.insert("target_language".into(), json!("English"));
+        cfg.insert("batch_strings".into(), json!(1));
+        cfg.insert("parallel_requests".into(), json!(1));
+        cfg.insert("characters".into(), json!(false));
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let replies = Arc::new(AtomicUsize::new(0));
+        let backend = ResourceCountingBackend {
+            checks: Arc::clone(&checks),
+            replies: Arc::clone(&replies),
+        };
+        let profile = crate::runtime::prompt_profile("fixture-schema").unwrap();
+        let mut connect = |cfg: &Settings, _: &mut dyn FnMut(&str)| {
+            Llm::from_backend(cfg, Profile::default(), None, Box::new(backend.clone()))
+        };
+        let managed = ManagedTranslation {
+            profile,
+            connect: &mut connect,
+            judge: None,
+        };
+        let scancfg = crate::engine::scan_cfg(&cfg, &game).unwrap();
+        let ctl = Ctl::silent();
+        let started = Instant::now();
+        let stats = translate_game_inner(
+            &game,
+            &mut cfg,
+            scancfg.as_ref(),
+            plan::Scope::Translate {
+                again: true,
+                limit: None,
+            },
+            &mut |_| {},
+            &ctl,
+            Some(managed),
+            None,
+        )
+        .unwrap();
+        assert!(
+            replies.load(Ordering::SeqCst) >= 10,
+            "expected at least 10 sequential batches, got {} (translated={})",
+            replies.load(Ordering::SeqCst),
+            stats.translated
+        );
+        // One check at the start, then at most one per 2 s of the run, however
+        // slow the test machine is; never one per batch.
+        let allowed = 1 + (started.elapsed().as_secs() / 2) as usize;
+        let checks = checks.load(Ordering::SeqCst);
+        assert!(
+            checks >= 1 && checks <= allowed && checks < replies.load(Ordering::SeqCst),
+            "check_resources ran {checks} times for {} batches (allowed {allowed})",
+            replies.load(Ordering::SeqCst)
         );
     }
 }

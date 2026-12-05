@@ -88,8 +88,27 @@ pub struct PairMeasurement {
     pub lines_per_minute: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairMetric {
+    Chrf2,
+    AcceptancePercent,
+    CompletenessPercent,
+}
+
+impl std::fmt::Display for PairMetric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chrf2 => f.write_str("chrF2"),
+            Self::AcceptancePercent => f.write_str("acceptance %"),
+            Self::CompletenessPercent => f.write_str("completeness %"),
+        }
+    }
+}
+
+pub type ThresholdMiss = (PairMetric, f64, f64);
+
 impl PairMeasurement {
-    fn completeness_percent(&self) -> f64 {
+    pub fn completeness_percent(&self) -> f64 {
         // A control with no complete verdicts cannot calibrate the metric.
         let denominator = self
             .reference_complete
@@ -116,33 +135,48 @@ impl PairMeasurement {
         }
     }
 
-    fn measures_against(&self, rating: PairRating) -> [(&'static str, f64, f64); 3] {
+    fn measures_against(&self, rating: PairRating) -> [(PairMetric, f64, f64); 3] {
         let (quality, acceptance, completeness) = match rating {
             PairRating::Good => (38.0, 95.0, 85.0),
             PairRating::Ok | PairRating::Poor => (25.0, 85.0, 70.0),
         };
         [
-            ("chrF2", self.chrf, quality),
+            (PairMetric::Chrf2, self.chrf, quality),
             (
-                "acceptance %",
+                PairMetric::AcceptancePercent,
                 100.0 * self.accepted as f64 / self.strings as f64,
                 acceptance,
             ),
-            ("completeness %", self.completeness_percent(), completeness),
+            (
+                PairMetric::CompletenessPercent,
+                self.completeness_percent(),
+                completeness,
+            ),
         ]
+    }
+
+    /// Structured threshold misses below the next rating tier, for GUI localization.
+    pub fn threshold_misses(&self) -> Option<(PairRating, Vec<ThresholdMiss>)> {
+        let next = match self.rating() {
+            PairRating::Good => return None,
+            PairRating::Ok => PairRating::Good,
+            PairRating::Poor => PairRating::Ok,
+        };
+        let misses = self
+            .measures_against(next)
+            .into_iter()
+            .filter(|(_, value, minimum)| value < minimum)
+            .collect();
+        Some((next, misses))
     }
 
     pub fn rating_detail(&self) -> String {
         let mut detail = self.summary();
-        let next = match self.rating() {
-            PairRating::Good => return detail,
-            PairRating::Ok => PairRating::Good,
-            PairRating::Poor => PairRating::Ok,
+        let Some((next, misses)) = self.threshold_misses() else {
+            return detail;
         };
-        let misses: Vec<_> = self
-            .measures_against(next)
+        let misses: Vec<_> = misses
             .into_iter()
-            .filter(|(_, value, minimum)| value < minimum)
             .map(|(metric, value, minimum)| format!("{metric} {value:.1} < {minimum:.0}"))
             .collect();
         detail.push_str(&format!("\nBelow {next} · {}", misses.join(" · ")));

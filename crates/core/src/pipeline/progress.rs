@@ -32,9 +32,13 @@ impl Rank {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SectionProgress {
     pub section: Section,
-    /// Lines that have been worked on, including checked failures.
+    /// Lines translated (excluding failures).
     pub done: usize,
     pub total: usize,
+    /// Lines found on screen and queued for translation in this section.
+    pub queued: usize,
+    /// Lines that failed, were refused, or stayed partial in this section.
+    pub failed: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,6 +55,16 @@ pub struct Sections {
 }
 
 impl Sections {
+    /// The four standard bar sections, always in order: Screen, Menus, Story, Other.
+    pub fn standard() -> Self {
+        Self::with_sections([
+            Section::OnScreen,
+            Section::Menus,
+            Section::Story,
+            Section::Other,
+        ])
+    }
+
     pub fn with_sections(sections: impl IntoIterator<Item = Section>) -> Self {
         Self {
             progress: sections
@@ -59,6 +73,8 @@ impl Sections {
                     section,
                     done: 0,
                     total: 0,
+                    queued: 0,
+                    failed: 0,
                 })
                 .collect(),
             current: None,
@@ -66,10 +82,25 @@ impl Sections {
     }
 
     pub fn count(&mut self, section: Section) -> &mut SectionProgress {
-        self.progress
-            .iter_mut()
-            .find(|p| p.section == section)
-            .expect("section is part of this job")
+        let target = match section {
+            Section::Area => Section::OnScreen,
+            other => other,
+        };
+        if let Some(pos) = self.progress.iter().position(|p| p.section == target) {
+            return &mut self.progress[pos];
+        }
+        self.progress.push(SectionProgress {
+            section: target,
+            done: 0,
+            total: 0,
+            queued: 0,
+            failed: 0,
+        });
+        self.progress.last_mut().expect("just pushed")
+    }
+
+    pub fn get(&self, section: Section) -> Option<&SectionProgress> {
+        self.progress.iter().find(|p| p.section == section)
     }
 
     pub(crate) fn work(
@@ -78,8 +109,12 @@ impl Sections {
         place: Option<String>,
         lines_per_second: Option<f64>,
     ) {
-        let progress = self.count(section);
-        let left = progress.total.saturating_sub(progress.done);
+        // Time left covers everything remaining across all sections (C20).
+        let left: usize = self
+            .progress
+            .iter()
+            .map(|p| p.total.saturating_sub(p.done + p.failed))
+            .sum();
         self.current = Some(CurrentWork {
             section,
             place,
@@ -90,8 +125,58 @@ impl Sections {
     }
 }
 
+/// Map each extracted line to its section (`Menus`, `Story`, or `Other`) for
+/// both Unity and RPG Maker games. Lines absent from this map belong to `Screen`.
+pub fn section_map(extraction: &Extraction<'_>) -> std::collections::HashMap<String, Section> {
+    let mut map = std::collections::HashMap::new();
+    for (text, rank) in &extraction.sections {
+        let sec = match rank.section {
+            Section::Menus => Section::Menus,
+            Section::Story => Section::Story,
+            Section::Other => Section::Other,
+            Section::OnScreen | Section::Area => Section::OnScreen,
+        };
+        map.insert(text.clone(), sec);
+    }
+    for (file, _, text) in &extraction.locations {
+        map.entry(text.clone()).or_insert_with(|| {
+            if extraction.name_box_names.contains(text) {
+                Section::Menus
+            } else {
+                rpg_section(
+                    Some(file.as_str()),
+                    None,
+                    extraction.ordered_dialogue_files.contains(file.as_str()),
+                    false,
+                )
+            }
+        });
+    }
+    map
+}
+
+/// Build the four standard sections (`Screen`, `Menus`, `Story`, `Other`) from
+/// an extraction and a predicate telling whether each line is translated.
+pub fn sections_from_extraction(
+    extraction: &Extraction<'_>,
+    is_done: impl Fn(&str) -> bool,
+) -> Sections {
+    let map = section_map(extraction);
+    let mut sections = Sections::standard();
+    for text in &extraction.unique {
+        let sec = map.get(text).copied().unwrap_or(Section::Other);
+        let row = sections.count(sec);
+        row.total += 1;
+        if is_done(text) {
+            row.done += 1;
+        }
+    }
+    sections
+}
+
 pub(super) struct Run {
     rows: Vec<Vec<Rank>>,
+    promoted: std::collections::HashSet<String>,
     pub(super) view: Sections,
 }
 
@@ -106,11 +191,7 @@ impl Run {
         lookahead_params: &BTreeSet<String>,
     ) -> Self {
         use Section::*;
-        let mut view = if live {
-            Sections::with_sections([OnScreen, Area])
-        } else {
-            Sections::with_sections([OnScreen, Menus, Story, Other])
-        };
+        let mut view = Sections::standard();
         let rows = batches
             .iter()
             .map(|batch| {
@@ -120,11 +201,27 @@ impl Run {
                     .enumerate()
                     .map(|(i, text)| {
                         let rank = if live {
-                            Rank::base(if engine == EngineKind::Unity || ctl.is_shown(text) {
-                                OnScreen
-                            } else {
-                                Area
-                            })
+                            let base = extraction
+                                .sections
+                                .get(text)
+                                .map(|r| match r.section {
+                                    Menus => Menus,
+                                    Story => Story,
+                                    Other => Other,
+                                    OnScreen | Area => OnScreen,
+                                })
+                                .or_else(|| {
+                                    batch.files[i].map(|file| {
+                                        rpg_section(
+                                            Some(file),
+                                            batch.lines[i].and_then(|line| line.command),
+                                            extraction.ordered_dialogue_files.contains(file),
+                                            batch.lines[i].is_some(),
+                                        )
+                                    })
+                                })
+                                .unwrap_or(OnScreen);
+                            Rank::base(base)
                         } else if batch.priority {
                             Rank::base(OnScreen)
                         } else if let Some(rank) = extraction.sections.get(text) {
@@ -150,13 +247,30 @@ impl Run {
                                 batch.lines[i].is_some(),
                             ))
                         };
+                        let _ = ctl;
                         view.count(rank.section).total += 1;
                         rank
                     })
                     .collect()
             })
             .collect();
-        Self { rows, view }
+        Self {
+            rows,
+            promoted: std::collections::HashSet::new(),
+            view,
+        }
+    }
+
+    /// Add already-cached lines per section so the bar shows the whole game's
+    /// progress rather than only the pending subset.
+    pub(super) fn add_already_done(&mut self, cached_sections: &Sections) {
+        for row in &cached_sections.progress {
+            if row.done > 0 {
+                let target = self.view.count(row.section);
+                target.done += row.done;
+                target.total += row.done;
+            }
+        }
     }
 
     pub(super) fn key(&self, index: usize) -> (Section, u8) {
@@ -184,20 +298,32 @@ impl Run {
         if lines.is_empty() {
             return;
         }
+        // Keep each line in its own section and count it as queued there (C23).
         for &index in remaining {
-            for (rank, text) in self.rows[index].iter_mut().zip(&batches[index].texts) {
-                if rank.section != Section::OnScreen && lines.contains(text.as_str()) {
-                    self.view.count(rank.section).total -= 1;
-                    self.view.count(Section::OnScreen).total += 1;
-                    *rank = Rank::base(Section::OnScreen);
+            for (rank, text) in self.rows[index].iter().zip(&batches[index].texts) {
+                if lines.contains(text.as_str()) && self.promoted.insert(text.clone()) {
+                    self.view.count(rank.section).queued += 1;
                 }
             }
         }
     }
 
-    pub(super) fn finish(&mut self, index: usize) {
-        for rank in &self.rows[index] {
-            self.view.count(rank.section).done += 1;
+    pub(super) fn finish(
+        &mut self,
+        index: usize,
+        texts: &[String],
+        failed: &std::collections::HashSet<&str>,
+    ) {
+        for (rank, text) in self.rows[index].iter().zip(texts) {
+            let sec = self.view.count(rank.section);
+            if self.promoted.remove(text) {
+                sec.queued = sec.queued.saturating_sub(1);
+            }
+            if failed.contains(text.as_str()) {
+                sec.failed += 1;
+            } else {
+                sec.done += 1;
+            }
         }
     }
 
@@ -374,11 +500,15 @@ mod tests {
             assert_eq!(new, original);
             assert_eq!(new.len(), 4, "four planned requests in both orders");
             progress.promote(&after[1..], &batches, &["Open"].into_iter().collect());
-            assert_eq!(progress.view.count(Section::OnScreen).total, 1);
-            assert_eq!(progress.view.count(Section::Menus).total, 1);
-            progress.finish(2);
-            assert_eq!(progress.view.count(Section::OnScreen).done, 1);
+            // "Open" belongs to Menus (C23): it stays in Menus and counts as queued there.
+            assert_eq!(progress.view.count(Section::OnScreen).total, 0);
+            assert_eq!(progress.view.count(Section::Menus).total, 2);
+            assert_eq!(progress.view.count(Section::Menus).queued, 1);
+            let failed = std::collections::HashSet::from(["Close"]);
+            progress.finish(2, &batches[2].texts, &failed);
+            assert_eq!(progress.view.count(Section::Menus).queued, 0);
             assert_eq!(progress.view.count(Section::Menus).done, 1);
+            assert_eq!(progress.view.count(Section::Menus).failed, 1);
         }
     }
 

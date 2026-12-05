@@ -12,6 +12,10 @@ pub struct GameSettings {
     pub mode: Option<GameMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fix: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_language: Option<String>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -192,6 +196,9 @@ settings! {
     paths: PathSettings {
         library_path: String,
         library_paths: Vec<Value>,
+    },
+    interface: InterfaceSettings {
+        ui_language: String,
     },
 }
 

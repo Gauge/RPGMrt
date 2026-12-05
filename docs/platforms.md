@@ -25,7 +25,7 @@ use the flag.
 
 ## Game display GPU
 
-On Linux, open **Settings → Playing games → Game display GPU** or pass
+On Linux, open **Settings → Playing → Game display GPU** or pass
 `rpgt launch --gpu <id|auto>`. Use `rpgt hardware` to find the GPU ID.
 The CLI override applies to a single launch. The choice is independent of the
 device used by managed translation.
@@ -127,8 +127,8 @@ backup and recovery details.
 ## Linux session
 
 Linux Play reserves the working copy until session cleanup finishes. Closing
-Gamescope, quitting from the game's menu, pressing **Close game** or choosing
-**Stop game** in the game page's **⋯** menu ends the launch. RPGT watches the launched game
+Gamescope, quitting from the game's menu, or pressing **Close game**
+ends the launch. RPGT watches the launched game
 executable so a lingering Wine service cannot keep Gamescope open after the
 game exits. After the executable exits, RPGT waits for two seconds with
 only known session helpers left. A restart or launcher handoff keeps the

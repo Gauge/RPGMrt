@@ -1,7 +1,7 @@
 //! Self Host → Your models: GGUF files the user added.
 
 use super::theme::{self, ERROR, WARN};
-use super::translator::{file_size, primary_button};
+use super::translator::{file_size, primary_button, rating_label};
 use super::*;
 use crate::runtime::user_model::{self, AddStep, Recognition, UserModel};
 use crate::runtime::{self, Fit, Hardware, LanguagePair};
@@ -18,6 +18,46 @@ pub(super) struct OwnModels {
     pub step: Arc<Mutex<String>>,
     pub details: Option<String>,
     listed: Option<(Instant, Result<Vec<UserModel>, String>)>,
+}
+
+fn format_user_model_error(error: &anyhow::Error) -> String {
+    if let Some(err) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<user_model::UserModelError>())
+    {
+        return match err {
+            user_model::UserModelError::Missing { path } => i18n::tr_args(
+                "translator-own-error-missing",
+                &[("path", path.display().to_string().into())],
+            ),
+            user_model::UserModelError::Changed { path } => i18n::tr_args(
+                "translator-own-error-changed",
+                &[("path", path.display().to_string().into())],
+            ),
+            user_model::UserModelError::NotFound { id } => i18n::tr_args(
+                "translator-own-error-not-found",
+                &[("id", id.as_str().into())],
+            ),
+            user_model::UserModelError::Removed { id } => i18n::tr_args(
+                "translator-own-error-removed",
+                &[("id", id.as_str().into())],
+            ),
+            user_model::UserModelError::NotAFile { path } => i18n::tr_args(
+                "translator-own-error-not-a-file",
+                &[("path", path.display().to_string().into())],
+            ),
+            user_model::UserModelError::ContextTooSmall { context, minimum } => i18n::tr_args(
+                "translator-own-error-context-too-small",
+                &[
+                    ("count", (*context).into()),
+                    ("context", context.to_string().into()),
+                    ("minimum", minimum.to_string().into()),
+                ],
+            ),
+            user_model::UserModelError::Cancelled => i18n::tr("translator-own-error-cancelled"),
+        };
+    }
+    format!("{error:#}")
 }
 
 impl OwnModels {
@@ -49,6 +89,42 @@ fn recognition_color(recognition: &Recognition) -> Color32 {
     }
 }
 
+fn recognition_label(recognition: &Recognition) -> String {
+    match recognition {
+        Recognition::Tested { .. } => i18n::tr("translator-own-recognition-tested"),
+        Recognition::BasedOn { model } => {
+            let name = runtime::catalogue_model(model)
+                .ok()
+                .map_or(model.as_str(), |base| base.display_name.as_str());
+            i18n::tr_args(
+                "translator-own-recognition-based-on",
+                &[("model", name.into())],
+            )
+        }
+        Recognition::Untested => i18n::tr("translator-own-recognition-untested"),
+    }
+}
+
+fn recognition_explanation(recognition: &Recognition) -> String {
+    let base = match recognition {
+        Recognition::Tested { model } | Recognition::BasedOn { model } => {
+            runtime::catalogue_model(model).ok()
+        }
+        Recognition::Untested => None,
+    };
+    match (recognition, base) {
+        (Recognition::Tested { .. }, Some(base)) => i18n::tr_args(
+            "translator-own-recognition-tested-detail",
+            &[("model", base.display_name.as_str().into())],
+        ),
+        (Recognition::BasedOn { .. }, Some(base)) => i18n::tr_args(
+            "translator-own-recognition-based-on-detail",
+            &[("model", base.display_name.as_str().into())],
+        ),
+        _ => i18n::tr("translator-own-recognition-untested-detail"),
+    }
+}
+
 impl App {
     pub(super) fn your_models(
         &mut self,
@@ -65,37 +141,59 @@ impl App {
             .map(|entry| entry.id.clone());
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(
+                RichText::new(i18n::tr("translator-own-heading"))
+                    .strong()
+                    .color(theme::INK),
+            );
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Your models").strong().color(theme::INK));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(dim(
-                        "Any GGUF that llama.cpp can run. RPGT checks it on this PC; nothing is sent anywhere.",
-                    ));
-                });
-            });
-            ui.horizontal(|ui| {
+                let picker = self.picker_available();
                 let reason = if adding {
-                    Some("Wait for the current check to finish.")
+                    Some(i18n::tr("translator-own-busy-checking"))
+                } else if self.picking_gguf {
+                    Some(i18n::tr("translator-own-busy-dialog"))
                 } else {
-                    self.busy_reason().or_else(|| {
+                    self.busy_reason().map(str::to_owned).or_else(|| {
                         self.busy()
-                            .then_some("Wait for the current operation to finish.")
+                            .then(|| i18n::tr("translator-own-busy-operation"))
                     })
                 };
-                let empty = self.translator.own.input.trim().is_empty();
-                let reason = reason.or_else(|| empty.then_some("Enter the path to a .gguf file first."));
-                let mut add = available(ui, reason, primary_button("＋ Add GGUF file")).clicked();
-                let response = entry_field(
-                    ui,
-                    &mut self.translator.own.input,
-                    "Path to a .gguf file, e.g. ~/Models/my-model.Q4_K_M.gguf",
-                    420.0,
-                );
-                add |= reason.is_none()
-                    && response.lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if add {
-                    self.start_add_model();
+                let add_label = i18n::tr("translator-own-add-button");
+                if picker {
+                    if available(ui, reason.as_deref(), primary_button(&add_label)).clicked() {
+                        self.picking_gguf = true;
+                        let tx = self.tx.clone();
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let picked = picker::pick_gguf_file();
+                            let _ = tx.send(Msg::GgufPicked(picked));
+                            ctx.request_repaint();
+                        });
+                    }
+                } else {
+                    let empty = self.translator.own.input.trim().is_empty();
+                    let reason = reason
+                        .or_else(|| empty.then(|| i18n::tr("translator-own-add-empty-reason")));
+                    let mut add =
+                        available(ui, reason.as_deref(), primary_button(&add_label)).clicked();
+                    let hint = i18n::tr("translator-own-add-hint");
+                    let hint_w = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            hint.clone(),
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            theme::INK,
+                        )
+                        .size()
+                        .x
+                    });
+                    let field_w = (hint_w + 24.0).clamp(420.0, ui.available_width().max(420.0));
+                    let response = entry_field(ui, &mut self.translator.own.input, &hint, field_w);
+                    add |= reason.is_none()
+                        && response.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if add {
+                        self.start_add_model();
+                    }
                 }
             });
             if adding {
@@ -109,7 +207,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(&step);
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(i18n::tr("translator-common-cancel")).clicked() {
                         if let Some(cancel) = &self.cancel {
                             cancel();
                         }
@@ -161,11 +259,15 @@ impl App {
                             }
                             ui.colored_label(
                                 recognition_color(&model.recognition),
-                                model.recognition.label(),
+                                recognition_label(&model.recognition),
                             )
-                            .on_hover_text(model.recognition.explanation());
+                            .on_hover_text(recognition_explanation(&model.recognition));
                             if let Some(only) = &only {
-                                let color = if unsupported.is_some() { WARN } else { theme::MUTED };
+                                let color = if unsupported.is_some() {
+                                    WARN
+                                } else {
+                                    theme::MUTED
+                                };
                                 ui.colored_label(color, only);
                             }
                         });
@@ -176,34 +278,48 @@ impl App {
                         )));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let busy = self.busy_reason().or_else(|| {
+                        let busy = self.busy_reason().map(str::to_owned).or_else(|| {
                             self.busy()
-                                .then_some("Wait for the current operation to finish.")
+                                .then(|| i18n::tr("translator-own-busy-operation"))
                         });
-                        available_ui(ui, busy, |ui| {
+                        available_ui(ui, busy.as_deref(), |ui| {
                             ui.menu_button("⋯", |ui| {
                                 let reason = test_reason(pair, fit.fit, unsupported.as_deref());
                                 let label = pair.map_or_else(
-                                    || "Test on a language pair".to_owned(),
-                                    |pair| format!("Test on {pair}"),
+                                    || i18n::tr("translator-own-test-generic"),
+                                    |pair| {
+                                        i18n::tr_args(
+                                            "translator-own-test-pair",
+                                            &[("pair", pair.to_string().into())],
+                                        )
+                                    },
                                 );
-                                if available(ui, reason, egui::Button::new(label)).clicked() {
+                                if available(ui, reason.as_deref(), egui::Button::new(label))
+                                    .clicked()
+                                {
                                     test = pair.map(|pair| (model.id.clone(), pair.clone()));
                                     ui.close_menu();
                                 }
-                                if ui.button("Details").clicked() {
-                                    self.translator.own.details =
-                                        if self.translator.own.details.as_ref() == Some(&model.id)
-                                        {
-                                            None
-                                        } else {
-                                            Some(model.id.clone())
-                                        };
+                                if ui
+                                    .button(i18n::tr("translator-own-details-button"))
+                                    .clicked()
+                                {
+                                    self.translator.own.details = if self
+                                        .translator
+                                        .own
+                                        .details
+                                        .as_ref()
+                                        == Some(&model.id)
+                                    {
+                                        None
+                                    } else {
+                                        Some(model.id.clone())
+                                    };
                                     ui.close_menu();
                                 }
                                 if ui
-                                    .button("Remove from list")
-                                    .on_hover_text("The file itself stays on disk.")
+                                    .button(i18n::tr("translator-own-remove-button"))
+                                    .on_hover_text(i18n::tr("translator-own-remove-tooltip"))
                                     .clicked()
                                 {
                                     remove = Some((model.id.clone(), selected));
@@ -213,36 +329,42 @@ impl App {
                         });
                         match state {
                             Ok(runtime::ModelState::Downloaded) if selected => {
-                                ui.colored_label(theme::OK, "✓ in use");
+                                ui.colored_label(theme::OK, i18n::tr("translator-common-in-use"));
                             }
                             Ok(runtime::ModelState::Downloaded) => {
                                 let reason = unsupported
                                     .clone()
                                     .or_else(|| self.model_fit_reason(entry, hardware))
                                     .or_else(|| self.switch_reason().map(str::to_owned));
-                                if available(ui, reason.as_deref(), egui::Button::new("Use"))
-                                    .clicked()
+                                if available(
+                                    ui,
+                                    reason.as_deref(),
+                                    egui::Button::new(i18n::tr("translator-common-use")),
+                                )
+                                .clicked()
                                 {
                                     self.select_managed(entry);
                                 }
                             }
                             Ok(_) => {
-                                ui.colored_label(ERROR, "file missing or changed").on_hover_text(
-                                    "The file was moved, deleted or changed after it was added. Add it again.",
-                                );
+                                ui.colored_label(ERROR, i18n::tr("translator-own-file-missing"))
+                                    .on_hover_text(i18n::tr("translator-own-file-missing-tooltip"));
                             }
                             Err(error) => {
-                                ui.colored_label(ERROR, "File error")
+                                ui.colored_label(ERROR, i18n::tr("translator-common-file-error"))
                                     .on_hover_text(format!("{error:#}"));
                             }
                         }
                         if let Some(stats) = pair.and_then(|pair| {
                             self.translator.pair_result(SELF_HOST, &model.id, pair)
                         }) {
-                            ui.label(dim(&format!(
-                                "{} · {:.0}/min",
-                                stats.rating(),
-                                stats.lines_per_minute
+                            let speed = i18n::format_count(stats.lines_per_minute.round() as u64);
+                            ui.label(dim(&i18n::tr_args(
+                                "translator-own-pair-stats",
+                                &[
+                                    ("rating", rating_label(stats.rating()).into()),
+                                    ("speed", speed.into()),
+                                ],
                             )))
                             .on_hover_text(stats.rating_detail());
                         }
@@ -257,7 +379,10 @@ impl App {
                     self.reset_managed_session();
                 }
                 if let Err(error) = user_model::remove(&config::app_dir(), &id) {
-                    self.settings_error = Some(format!("Could not remove model: {error:#}"));
+                    self.settings_error = Some(i18n::tr_args(
+                        "translator-common-remove-failed",
+                        &[("error", format_user_model_error(&error).into())],
+                    ));
                 }
                 self.translator.own.refresh();
             }
@@ -287,7 +412,7 @@ impl App {
                 *step = text;
             }
         };
-        set("Reading GGUF metadata…".into());
+        set(i18n::tr("translator-own-step-reading"));
         // The load check needs the managed server's lock.
         self.reset_managed_session();
         self.spawn(JobKind::AddModel, move |_, ctl, log| {
@@ -298,18 +423,21 @@ impl App {
                 cpu_only,
                 &mut |progress| {
                     let text = match progress {
-                        AddStep::Reading => "Reading GGUF metadata…".to_owned(),
-                        AddStep::Hashing { done, total } => format!(
-                            "Computing SHA-256 · {} of {}",
-                            file_size(done),
-                            file_size(total)
+                        AddStep::Reading => i18n::tr("translator-own-step-reading"),
+                        AddStep::Hashing { done, total } => i18n::tr_args(
+                            "translator-own-step-hashing",
+                            &[
+                                ("done", file_size(done).into()),
+                                ("total", file_size(total).into()),
+                            ],
                         ),
-                        AddStep::Loading { device } => {
-                            format!("Loading on {device}… up to 90 seconds")
-                        }
+                        AddStep::Loading { device } => i18n::tr_args(
+                            "translator-own-step-loading",
+                            &[("device", device.to_string().into())],
+                        ),
                         AddStep::LoadingOnCpu { reason } => {
                             log(&format!("The GPU could not load the model: {reason}"));
-                            "The GPU could not load it. Trying the CPU…".to_owned()
+                            i18n::tr("translator-own-step-loading-cpu")
                         }
                     };
                     set(text);
@@ -320,7 +448,7 @@ impl App {
                     }
                 },
             )
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| format_user_model_error(&error))?;
             Ok(format!(
                 "Added {} ({}), loaded on {}",
                 model.display_name(),
@@ -355,11 +483,11 @@ impl App {
                         }
                     },
                 )
-                .map_err(|error| format!("{error:#}"))?;
+                .map_err(|error| format_user_model_error(&error))?;
             let stats = runtime::test_managed_pair(&model, &pair, &ctl, log)
-                .map_err(|error| format!("{error:#}"))?;
+                .map_err(|error| format_user_model_error(&error))?;
             send.send((key, stats))
-                .map_err(|_| "The pair test view was closed".to_owned())?;
+                .map_err(|_| i18n::tr("translator-pair-test-closed"))?;
             Ok(format!(
                 "{} · {pair} · {} · {}",
                 model.activity_identity().0,
@@ -372,62 +500,80 @@ impl App {
 
 fn details(ui: &mut egui::Ui, model: &UserModel, profile: &str) {
     let info = &model.gguf;
+    let template_key = match (info.chat_template, info.thinking) {
+        (true, runtime::ThinkingSwitch::Template) => "translator-own-detail-template-file-template",
+        (true, runtime::ThinkingSwitch::Tags) => "translator-own-detail-template-file-tags",
+        (true, runtime::ThinkingSwitch::None) => "translator-own-detail-template-file-none",
+        (false, runtime::ThinkingSwitch::Template) => {
+            "translator-own-detail-template-none-template"
+        }
+        (false, runtime::ThinkingSwitch::Tags) => "translator-own-detail-template-none-tags",
+        (false, runtime::ThinkingSwitch::None) => "translator-own-detail-template-none-none",
+    };
     let rows = [
-        ("File", model.path.display().to_string()),
         (
-            "Architecture",
-            format!(
-                "{} · {:.2} billion parameters · {}",
-                info.architecture,
-                info.parameters as f64 / 1e9,
-                file_size(model.bytes)
+            i18n::tr("translator-own-detail-file"),
+            model.path.display().to_string(),
+        ),
+        (
+            i18n::tr("translator-own-detail-architecture"),
+            i18n::tr_args(
+                "translator-own-detail-architecture-value",
+                &[
+                    ("arch", info.architecture.as_str().into()),
+                    (
+                        "params",
+                        i18n::format_decimal(info.parameters as f64 / 1e9, 2).into(),
+                    ),
+                    ("size", file_size(model.bytes).into()),
+                ],
             ),
         ),
         (
-            "Tokenizer",
+            i18n::tr("translator-own-detail-tokenizer"),
             info.tokenizer.as_ref().map_or_else(
-                || "not described in the file".to_owned(),
+                || i18n::tr("translator-own-detail-tokenizer-missing"),
                 |tokenizer| {
-                    format!(
-                        "{}{} · {} tokens",
-                        tokenizer.model,
-                        tokenizer
-                            .pre
-                            .as_ref()
-                            .map_or_else(String::new, |pre| format!(" / {pre}")),
-                        format_count(tokenizer.tokens as usize)
+                    let model_name = match &tokenizer.pre {
+                        Some(pre) => format!("{} / {pre}", tokenizer.model),
+                        None => tokenizer.model.clone(),
+                    };
+                    i18n::tr_args(
+                        "translator-own-detail-tokenizer-value",
+                        &[
+                            ("count", (tokenizer.tokens as usize).into()),
+                            ("model", model_name.into()),
+                            ("tokens", format_count(tokenizer.tokens as usize).into()),
+                        ],
                     )
                 },
             ),
         ),
         (
-            "Chat template",
-            format!(
-                "{} · thinking switch: {}",
-                if info.chat_template {
-                    "from the file"
-                } else {
-                    "none in the file"
-                },
-                match info.thinking {
-                    runtime::ThinkingSwitch::Template =>
-                        "enable_thinking (RPGT turns thinking off)",
-                    runtime::ThinkingSwitch::Tags => "reasoning tags (RPGT sets a zero budget)",
-                    runtime::ThinkingSwitch::None => "none found",
-                }
-            ),
+            i18n::tr("translator-own-detail-chat-template"),
+            i18n::tr(template_key),
         ),
         (
-            "Loaded on",
+            i18n::tr("translator-own-detail-loaded-on"),
             match &model.cpu_fallback {
-                Some(reason) => {
-                    format!("{} (the GPU could not load it: {reason})", model.loaded_on)
-                }
+                Some(reason) => i18n::tr_args(
+                    "translator-own-detail-loaded-on-fallback",
+                    &[
+                        ("device", model.loaded_on.as_str().into()),
+                        ("reason", reason.as_str().into()),
+                    ],
+                ),
                 None => model.loaded_on.clone(),
             },
         ),
-        ("Prompt profile", profile.to_owned()),
-        ("SHA-256", model.sha256.clone()),
+        (
+            i18n::tr("translator-own-detail-prompt-profile"),
+            profile.to_owned(),
+        ),
+        (
+            i18n::tr("translator-own-detail-sha256"),
+            model.sha256.clone(),
+        ),
     ];
     theme::card().fill(theme::PANEL).show(ui, |ui| {
         egui::Grid::new(("own-model-details", &model.id))
@@ -435,13 +581,13 @@ fn details(ui: &mut egui::Ui, model: &UserModel, profile: &str) {
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
                 for (label, value) in rows {
-                    ui.label(dim(label));
+                    ui.label(dim(&label));
                     ui.label(value);
                     ui.end_row();
                 }
             });
         ui.label(
-            RichText::new(model.recognition.explanation())
+            RichText::new(recognition_explanation(&model.recognition))
                 .color(recognition_color(&model.recognition)),
         );
     });
@@ -455,7 +601,14 @@ fn pair_restriction(
     pair: Option<&LanguagePair>,
 ) -> (Option<String>, Option<String>) {
     let profile = runtime::prompt_profile(&entry.prompt_profile).ok();
-    let only = profile.and_then(|profile| profile.only_label());
+    let only = profile.and_then(|profile| {
+        (!profile.directions.is_empty()).then(|| {
+            i18n::tr_args(
+                "translator-pair-only",
+                &[("pairs", profile.pairs_label().into())],
+            )
+        })
+    });
     let unsupported = pair
         .zip(profile)
         .filter(|(pair, profile)| !pair.supported_by(profile))
@@ -463,17 +616,13 @@ fn pair_restriction(
     (only, unsupported)
 }
 
-fn test_reason<'a>(
-    pair: Option<&LanguagePair>,
-    fit: Fit,
-    unsupported: Option<&'a str>,
-) -> Option<&'a str> {
+fn test_reason(pair: Option<&LanguagePair>, fit: Fit, unsupported: Option<&str>) -> Option<String> {
     if pair.is_none() {
-        Some("Choose a language pair above first.")
+        Some(i18n::tr("translator-own-test-no-pair"))
     } else if fit == Fit::WontFit {
-        Some("This PC can't run this model.")
+        Some(i18n::tr("translator-own-test-wont-fit"))
     } else {
-        unsupported
+        unsupported.map(str::to_owned)
     }
 }
 
@@ -492,7 +641,7 @@ mod tests {
         assert_eq!(only.as_deref(), Some("Translates only Japanese → English"));
         assert_eq!(unsupported, only);
         assert_eq!(
-            test_reason(Some(&french), Fit::Recommended, unsupported.as_deref()),
+            test_reason(Some(&french), Fit::Recommended, unsupported.as_deref()).as_deref(),
             Some("Translates only Japanese → English")
         );
         let (only, unsupported) = pair_restriction(plamo, Some(&english));

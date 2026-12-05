@@ -44,9 +44,10 @@ pub(crate) fn explain(
     cfg: &crate::config::Settings,
     session: &str,
 ) -> anyhow::Result<Explanation> {
-    let source = crate::flow::game_source_language(cfg, None, &game.path)?.ok_or_else(|| {
-        anyhow::anyhow!("This game has no source language yet. Translate it first.")
-    })?;
+    let source =
+        crate::flow::effective_source_language(cfg, None, &game.path)?.ok_or_else(|| {
+            anyhow::anyhow!("This game has no source language yet. Translate it first.")
+        })?;
     let target = crate::flow::target_language(cfg);
     let pair = (source.as_str(), target.as_str());
     let feed = crate::observe::coverage_feed(&game.path, pair.0, pair.1, session)?;

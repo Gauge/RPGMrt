@@ -42,7 +42,7 @@ fn tools(game: &rpgt_unity::Game) -> Result<[packages::Package; 2], &'static str
 pub const IL2CPP_KEY: &str = "unity_il2cpp";
 /// On the game's page, and for the command line.
 pub const IL2CPP_OFF: &str =
-    "This game is built with IL2CPP. Turn on “Unity IL2CPP games” in Settings → Playing games.";
+    "This game is built with IL2CPP. Turn on “Unity IL2CPP games” in Settings → Games.";
 
 /// Whether the game needs the player's setting for IL2CPP games.
 pub(crate) fn is_il2cpp(root: &Path) -> bool {
@@ -206,7 +206,7 @@ impl Scan {
     pub(crate) fn load(game: &Game, cfg: &Settings) -> Result<Self> {
         let seen: Vec<_> = lines::read(&game.path)?.into_iter().enumerate().collect();
         use crate::lang::selection as language;
-        let source = language::game_source_language(cfg, None, &game.path)?;
+        let source = language::effective_source_language(cfg, None, &game.path)?;
         let target = language::target_language(cfg);
         let shipped = shipped::read(&game.path)?.filter(|record| {
             language::same_language(&target, &record.target)

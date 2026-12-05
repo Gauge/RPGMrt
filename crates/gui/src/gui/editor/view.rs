@@ -1,15 +1,13 @@
 use std::{
-    collections::HashMap,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
-mod characters;
 mod render;
 
 use super::{
     chips::DraftText,
-    model::{manual, EditTarget, EditorModel, Filtered, Query},
+    model::{manual, EditorModel, Filtered, Query},
 };
 use crate::{
     cache::{EditSnapshot, Entry, Pass, Provenance},
@@ -17,9 +15,6 @@ use crate::{
     gui::{self, App},
     improve, pipeline,
 };
-use render::Checks;
-
-const DEBOUNCE: Duration = Duration::from_millis(400);
 
 type Task<T> = Receiver<Result<T, String>>;
 
@@ -41,15 +36,15 @@ fn poll<T>(receiver: &Task<T>) -> Option<Result<T, String>> {
     match receiver.try_recv() {
         Ok(result) => Some(result),
         Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => {
-            Some(Err("The editor worker stopped unexpectedly.".into()))
-        }
+        Err(TryRecvError::Disconnected) => Some(Err(gui::i18n::tr("editor-worker-stopped"))),
     }
 }
 
+#[derive(Default)]
+pub(in crate::gui) struct UndoHistory;
+
 pub(in crate::gui) struct Editor {
     path: std::path::PathBuf,
-    title: String,
     source: String,
     target: String,
     loading: Option<Task<EditorModel>>,
@@ -60,64 +55,44 @@ pub(in crate::gui) struct Editor {
     filtering: Option<Filtered>,
     pub(super) selected: Option<usize>,
     pub(super) draft: Option<Draft>,
-    pub(super) choose_scope: Option<Scope>,
-    scopes: HashMap<usize, bool>,
-    undo: UndoHistory,
-    saving: Option<Task<Change>>,
+    saving: Option<Task<Saved>>,
     improving: Option<(usize, Task<improve::ResultLine>, String)>,
-    suggested: Option<(usize, improve::Suggestion)>,
+    pending_improve: Option<(usize, improve::Suggestion)>,
     improve_note: Option<(usize, String)>,
     error: Option<String>,
-    /// The last save failed and nothing has been typed since. Other errors,
-    /// such as Improve's, never hold back a draft.
-    save_failed: bool,
-    characters: characters::Characters,
+    save_error: Option<String>,
     leave: Option<Leave>,
     reselect: bool,
 }
 
 pub(super) struct Draft {
+    pub(super) row: usize,
     pub(super) text: DraftText,
     last_saved: String,
-    changed: Instant,
-    focused: bool,
-    checked: Option<(String, Checks)>,
-    pub(super) pin_in_filter: bool,
+    pub(super) focused: bool,
+    suggested: Option<(String, Provenance)>,
 }
 
 impl Draft {
-    pub(super) fn new(boundaries: &EscapeBoundaries, source: &str, text: &str) -> Self {
+    pub(super) fn new(row: usize, boundaries: &EscapeBoundaries, source: &str, text: &str) -> Self {
         Self {
+            row,
             text: DraftText::new(boundaries, source, text),
             last_saved: text.into(),
-            changed: Instant::now(),
-            focused: true,
-            checked: None,
-            pin_in_filter: false,
+            focused: false,
+            suggested: None,
         }
     }
 
-    fn dirty(&self) -> bool {
+    pub(super) fn dirty(&self) -> bool {
         self.text.text() != self.last_saved
     }
 }
 
-#[derive(Default)]
-pub(in crate::gui) struct UndoHistory(HashMap<String, Vec<Change>>);
-
-#[derive(Clone)]
-struct Change {
+struct Saved {
     index: usize,
     local: bool,
-    before: EditSnapshot,
     after: EditSnapshot,
-    undo: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Scope {
-    Edit,
-    Keep,
 }
 
 #[derive(Clone, Copy)]
@@ -135,20 +110,18 @@ impl Editor {
         target: String,
         cfg: crate::config::Settings,
         positions: Option<std::sync::Arc<super::Sources>>,
-        undo: UndoHistory,
+        _undo: UndoHistory,
     ) -> Self {
-        let mut editor = Self::new(entry.path.clone(), entry.name.clone(), source, target);
-        editor.undo = undo;
+        let mut editor = Self::new(entry.path.clone(), source, target);
         let (path, source, target) = (
             editor.path.clone(),
             editor.source.clone(),
             editor.target.clone(),
         );
         editor.loading = Some(task(ctx, move || {
-            let game = crate::detect::Game::detect(
-                path.to_str()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid game path"))?,
-            )?;
+            let game = crate::detect::Game::detect(path.to_str().ok_or_else(|| {
+                anyhow::anyhow!(gui::i18n::tr("editor-error-invalid-game-path"))
+            })?)?;
             match positions {
                 Some(positions) => EditorModel::from_scan(&game, source, target, &positions),
                 None => EditorModel::open(&game, &cfg, source, target),
@@ -157,15 +130,9 @@ impl Editor {
         editor
     }
 
-    pub(super) fn new(
-        path: std::path::PathBuf,
-        title: String,
-        source: String,
-        target: String,
-    ) -> Self {
+    pub(super) fn new(path: std::path::PathBuf, source: String, target: String) -> Self {
         Self {
             path,
-            title,
             source,
             target,
             loading: None,
@@ -176,60 +143,31 @@ impl Editor {
             filtering: None,
             selected: None,
             draft: None,
-            choose_scope: None,
-            scopes: HashMap::new(),
-            undo: UndoHistory::default(),
             saving: None,
             improving: None,
-            suggested: None,
+            pending_improve: None,
             improve_note: None,
             error: None,
-            save_failed: false,
-            characters: Default::default(),
+            save_error: None,
             leave: None,
             reselect: true,
         }
     }
 
-    #[cfg(all(debug_assertions, not(test)))]
-    pub(super) fn preview_suggestion(&mut self, index: usize, model: &str) {
-        self.suggested = Some((
-            index,
-            improve::Suggestion {
-                entry: Entry::new(
-                    "No entry beyond this point.",
-                    Provenance::new(Pass::Improved, Some(model), false),
-                ),
-                reason: "The sign’s Japanese means “keep out”.".into(),
-            },
-        ));
-    }
-
-    #[cfg(all(debug_assertions, not(test)))]
-    pub(super) fn preview_edit(&mut self, index: usize, text: &str) {
-        self.query.status = super::model::Filter::Failed;
-        self.rendered_query = self.query.clone();
+    #[cfg(any(debug_assertions, test))]
+    pub(super) fn preview_draft(&mut self, index: usize, text: &str) {
+        self.selected = Some(index);
+        self.ensure_draft();
         let row = &self.model.as_ref().unwrap().rows[index];
-        let mut draft = Draft::new(&row.boundaries, &row.original, text);
-        draft.pin_in_filter = true;
-        self.draft = Some(draft);
-        self.undo
-            .0
-            .entry(row.location_hash.clone())
-            .or_default()
-            .push(Change {
-                index,
-                local: false,
-                before: EditSnapshot::default(),
-                after: row.snapshot.clone(),
-                undo: false,
-            });
+        if let Some(draft) = &mut self.draft {
+            draft.text = DraftText::new(&row.boundaries, &row.original, text);
+        }
     }
 
     pub(in crate::gui) fn close(self) -> (gui::PairKey, UndoHistory) {
         (
             gui::PairKey::new(self.path, &self.source, &self.target),
-            self.undo,
+            UndoHistory,
         )
     }
 
@@ -241,17 +179,44 @@ impl Editor {
         self.saving.is_some() || self.working()
     }
 
+    pub(super) fn ensure_draft(&mut self) {
+        let (Some(index), Some(model)) = (self.selected, self.model.as_ref()) else {
+            self.draft = None;
+            return;
+        };
+        let row = &model.rows[index];
+        if !self.draft.as_ref().is_some_and(|draft| draft.row == index) {
+            let answer_text = row.answer.as_ref().map_or("", |answer| &answer.t);
+            self.draft = Some(Draft::new(
+                index,
+                &row.boundaries,
+                &row.original,
+                answer_text,
+            ));
+            self.save_error = None;
+        }
+        if self
+            .pending_improve
+            .as_ref()
+            .is_some_and(|(row_index, _)| *row_index == index)
+        {
+            if let Some((_, suggestion)) = self.pending_improve.take() {
+                if let Some(draft) = &mut self.draft {
+                    draft.text =
+                        DraftText::new(&row.boundaries, &row.original, &suggestion.entry.t);
+                    draft.suggested = Some((suggestion.entry.t, suggestion.entry.meta));
+                    self.save_error = None;
+                }
+            }
+        }
+    }
+
     fn update_filter(&mut self, ctx: &egui::Context) {
         if self.query != self.rendered_query
             || (self.filtering.is_none() && self.filtered.is_none())
         {
             let query_changed = self.query != self.rendered_query;
             self.reselect |= query_changed;
-            if query_changed {
-                if let Some(draft) = &mut self.draft {
-                    draft.pin_in_filter = false;
-                }
-            }
             self.rendered_query = self.query.clone();
             self.filtering = Some(Filtered::new(&self.query));
         }
@@ -262,21 +227,17 @@ impl Editor {
         let start = Instant::now();
         loop {
             if result.step(model, &self.query, 512) {
-                if self.draft.as_ref().is_some_and(|draft| draft.pin_in_filter) {
-                    if let Some(index) = self.selected {
-                        if let Err(at) = result.rows.binary_search(&index) {
-                            result.rows.insert(at, index);
-                        }
-                    }
-                }
                 self.filtered = self.filtering.take();
-                if self.reselect && self.draft.is_none() && !self.busy() {
+                let dirty = self.draft.as_ref().is_some_and(Draft::dirty);
+                if self.reselect && !dirty && !self.busy() {
                     let indices = &self.filtered.as_ref().expect("filter finished").rows;
                     if self
                         .selected
                         .is_none_or(|i| indices.binary_search(&i).is_err())
                     {
                         self.selected = indices.first().copied();
+                        self.draft = None;
+                        self.save_error = None;
                     }
                     self.reselect = false;
                 }
@@ -301,17 +262,17 @@ impl Editor {
             return false;
         }
         if self.draft.as_ref().is_some_and(Draft::dirty) {
-            if !self.save_failed && self.save_draft(ctx, false, true) {
-                return false;
-            }
             let discard = egui::Modal::new(egui::Id::new("editor-discard")).show(ctx, |ui| {
-                ui.heading("Discard unsaved edits?");
-                ui.label("The latest changes to this line could not be saved.");
+                ui.heading(gui::i18n::tr("editor-discard-title"));
+                ui.label(gui::i18n::tr("editor-discard-body"));
                 ui.horizontal(|ui| {
-                    if ui.button("Continue editing").clicked() {
+                    if ui
+                        .button(gui::i18n::tr("editor-discard-continue"))
+                        .clicked()
+                    {
                         self.leave = None;
                     }
-                    ui.button("Discard changes").clicked()
+                    ui.button(gui::i18n::tr("editor-discard-confirm")).clicked()
                 })
                 .inner
             });
@@ -323,10 +284,9 @@ impl Editor {
             }
         }
         self.leave = None;
-        self.choose_scope = None;
-        if self.draft.take().is_some() {
-            self.filtering = Some(Filtered::new(&self.query));
-        }
+        self.draft = None;
+        self.save_error = None;
+        self.improve_note = None;
         match to {
             Leave::Back => true,
             Leave::Select(i) => {
@@ -340,116 +300,83 @@ impl Editor {
         }
     }
 
-    fn save_draft(&mut self, ctx: &egui::Context, reviewed: bool, force: bool) -> bool {
+    pub(super) fn save_draft(&mut self, ctx: &egui::Context) -> bool {
         let (Some(index), Some(draft), Some(model)) = (self.selected, &self.draft, &self.model)
         else {
             return false;
         };
-        if !draft.dirty() && !reviewed {
-            return false;
-        }
-        if !force && draft.changed.elapsed() < DEBOUNCE {
-            ctx.request_repaint_after(DEBOUNCE.saturating_sub(draft.changed.elapsed()));
+        if draft.row != index || !draft.dirty() {
             return false;
         }
         let text = draft.text.text();
         let row = &model.rows[index];
         let original = row.original.clone();
         let boundaries = row.boundaries.clone();
-        if text.trim().is_empty() || !boundaries.raw_ok(&original, &text) {
+        if text.trim().is_empty() {
+            self.save_error = Some(gui::i18n::tr("editor-save-empty"));
             return false;
         }
-        let local = self.scopes.get(&index).copied().unwrap_or(false);
-        self.save(ctx, index, local, move |target| {
-            manual(
-                &boundaries,
-                &original,
-                &text,
-                reviewed,
-                (&target.source, &target.target),
-            )
-        });
+        if !boundaries.raw_ok(&original, &text) {
+            self.save_error = Some(gui::i18n::tr("editor-save-codes-mismatch"));
+            return false;
+        }
+        let local = row
+            .snapshot
+            .local
+            .as_ref()
+            .is_some_and(|local| local.source == row.source_hash);
+        let suggested = draft
+            .suggested
+            .as_ref()
+            .filter(|(suggested_text, _)| suggested_text == &text)
+            .map(|(_, meta)| {
+                let mut meta = meta.clone();
+                if local {
+                    meta.reviewed = row.answer.as_ref().is_some_and(|answer| {
+                        answer.meta.reviewed || answer.meta.pass == Pass::Manual
+                    });
+                }
+                meta
+            });
+        let before = row.snapshot.clone();
+        let target = model.target(index);
+        self.error = None;
+        self.save_error = None;
+        self.saving = Some(task(ctx, move || {
+            let entry = match suggested {
+                Some(meta) => {
+                    anyhow::ensure!(
+                        boundaries.raw_ok(&original, &text),
+                        "{}",
+                        gui::i18n::tr("editor-save-codes-mismatch-before-save")
+                    );
+                    Entry::new(&text, meta)
+                }
+                None => manual(
+                    &boundaries,
+                    &original,
+                    &text,
+                    false,
+                    (&target.source, &target.target),
+                )?,
+            };
+            let mut after = before.clone();
+            after.replace(&target.source_hash, local, entry);
+            target.write(&before, &after, local)?;
+            Ok(Saved {
+                index,
+                local,
+                after,
+            })
+        }));
         true
     }
 
-    fn save(
-        &mut self,
-        ctx: &egui::Context,
-        index: usize,
-        local: bool,
-        entry: impl FnOnce(&EditTarget) -> anyhow::Result<Entry> + Send + 'static,
-    ) {
-        let model = self.model.as_ref().expect("selected row has a model");
-        let before = model.rows[index].snapshot.clone();
-        let target = model.target(index);
-        self.error = None;
-        self.save_failed = false;
-        self.saving = Some(task(ctx, move || {
-            let mut after = before.clone();
-            after.replace(&target.source_hash, local, entry(&target)?);
-            target.write(&before, &after, local)?;
-            Ok(Change {
-                index,
-                local,
-                before,
-                after,
-                undo: false,
-            })
-        }));
-    }
-
-    fn undo(&mut self, ctx: &egui::Context, index: usize) {
-        // Typing that isn't saved yet is the latest change: undo only that.
-        if self.draft.as_ref().is_some_and(Draft::dirty) {
-            self.draft = None;
-            self.error = None;
-            self.save_failed = false;
-            self.filtering = Some(Filtered::new(&self.query));
-            return;
-        }
-        let model = self.model.as_ref().expect("Undo has a model");
-        let selected = &model.rows[index];
-        let Some(change) = self
-            .undo
-            .0
-            .get(&selected.location_hash)
-            .and_then(|changes| changes.last())
-            .cloned()
-        else {
-            return;
-        };
-        let target = model.target(index);
-        // Undo must compare the answer produced by the action, even if the user
-        // has since changed another occurrence of that shared entry.
-        let before = change.after;
-        let after = change.before;
-        let local = change.local;
-        if selected.snapshot != before {
-            self.error = Some("The answer changed again. Undo the newer change first.".into());
-            return;
-        }
-        self.draft = None;
-        self.error = None;
-        self.saving = Some(task(ctx, move || {
-            target.write(&before, &after, local)?;
-            Ok(Change {
-                index,
-                local,
-                before,
-                after,
-                undo: true,
-            })
-        }));
-    }
-
-    pub(in crate::gui) fn pump(&mut self, ctx: &egui::Context) {
+    pub(in crate::gui) fn pump(&mut self, _ctx: &egui::Context) {
         if let Some(result) = self.loading.as_ref().and_then(poll) {
             self.loading = None;
             match result {
-                Ok(model) => {
-                    self.title.clone_from(&model.title);
-                    self.model = Some(model);
-                }
+                Ok(model) => self.model = Some(model),
                 Err(error) => self.error = Some(error),
             }
         }
@@ -468,115 +395,27 @@ impl Editor {
                 Err(error) => self.error = Some(error),
             }
         }
-        if !self.busy() && !self.save_failed {
-            // Saving on its own must not take an error off the screen.
-            let error = self.error.take();
-            self.save_draft(ctx, false, self.leave.is_some());
-            self.error = error;
-        }
     }
 
-    fn updated(&mut self, result: Result<Change, String>) {
-        let change = match result {
-            Ok(change) => change,
+    fn updated(&mut self, result: Result<Saved, String>) {
+        let saved = match result {
+            Ok(saved) => saved,
             Err(error) => {
-                self.error = Some(error);
-                self.save_failed = true;
+                self.save_error = Some(error);
                 return;
             }
         };
         let model = self.model.as_mut().expect("saved row has a model");
-        model.apply(change.index, &change.after, change.local);
-        let row = &model.rows[change.index];
-        if self.selected == Some(change.index) {
-            if let (Some(draft), Some(answer)) = (&mut self.draft, &row.answer) {
+        model.apply(saved.index, &saved.after, saved.local);
+        let row = &model.rows[saved.index];
+        if let (Some(draft), Some(answer)) = (&mut self.draft, &row.answer) {
+            if draft.row == saved.index {
                 draft.last_saved.clone_from(&answer.t);
-                if answer.meta.reviewed && !draft.dirty() {
-                    self.draft = None;
-                }
+                draft.suggested = None;
             }
         }
-        let history = self.undo.0.entry(row.location_hash.clone()).or_default();
-        if change.undo {
-            history.pop();
-        } else {
-            history.push(change);
-        }
+        self.save_error = None;
         self.filtering = Some(Filtered::new(&self.query));
-    }
-
-    fn edit_or_keep(&mut self, ctx: &egui::Context, index: usize, scope: Scope) {
-        let model = self.model.as_ref().expect("selected row has a model");
-        let row = &model.rows[index];
-        // An answer saved only here, such as an accepted suggestion, hides the
-        // shared one, so it is the answer to change.
-        if row
-            .snapshot
-            .local
-            .as_ref()
-            .is_some_and(|local| local.source == row.source_hash)
-        {
-            self.apply_scope(ctx, index, scope, true);
-        } else if let Some(&local) = self.scopes.get(&index) {
-            self.apply_scope(ctx, index, scope, local);
-        } else if model.uses[&row.source_hash].len() > 1 {
-            self.choose_scope = Some(scope);
-        } else {
-            self.apply_scope(ctx, index, scope, false);
-        }
-    }
-
-    fn apply_scope(&mut self, ctx: &egui::Context, index: usize, scope: Scope, local: bool) {
-        self.scopes.insert(index, local);
-        self.choose_scope = None;
-        match scope {
-            Scope::Edit => {
-                let row = &self.model.as_ref().expect("selected row has a model").rows[index];
-                let mut draft = Draft::new(
-                    &row.boundaries,
-                    &row.original,
-                    row.answer.as_ref().map_or("", |answer| &answer.t),
-                );
-                draft.pin_in_filter = self
-                    .filtered
-                    .as_ref()
-                    .is_some_and(|result| result.rows.binary_search(&index).is_ok());
-                self.draft = Some(draft);
-            }
-            Scope::Keep => {
-                self.save(ctx, index, local, move |target| {
-                    anyhow::ensure!(
-                        crate::codes::raw_codes_ok(&target.original, &target.original),
-                        "Codes in the original could not be validated."
-                    );
-                    let mut provenance = Provenance::new(Pass::Manual, None, false);
-                    provenance.kept = true;
-                    Ok(Entry::new(&target.original, provenance))
-                });
-            }
-        }
-    }
-
-    fn review(&mut self, ctx: &egui::Context, index: usize) {
-        if self.draft.is_some() {
-            self.save_draft(ctx, true, true);
-            return;
-        }
-        let row = &self.model.as_ref().expect("selected row has a model").rows[index];
-        let Some(mut answer) = row.answer.clone() else {
-            return;
-        };
-        if !row.boundaries.raw_ok(&row.original, &answer.t) {
-            return;
-        }
-        answer.meta.reviewed = true;
-        answer.meta.time = Some(chrono::Utc::now().to_rfc3339());
-        let local = row
-            .snapshot
-            .local
-            .as_ref()
-            .is_some_and(|local| local.source == row.source_hash);
-        self.save(ctx, index, local, |_| Ok(answer));
     }
 
     fn improve(&mut self, ctx: &egui::Context, app: &App, index: usize) {
@@ -588,7 +427,8 @@ impl Editor {
         let turn = app.translate_turn.clone();
         let name = app.translator_name();
         self.error = None;
-        self.suggested = None;
+        self.save_error = None;
+        self.pending_improve = None;
         self.improve_note = None;
         let receiver = task(ctx, move || {
             #[allow(
@@ -615,7 +455,7 @@ impl Editor {
                 |_| (),
             )?
             .pop()
-            .ok_or_else(|| anyhow::anyhow!("Improve did not return this line"))
+            .ok_or_else(|| anyhow::anyhow!(gui::i18n::tr("editor-improve-missing-line")))
         });
         self.improving = Some((index, receiver, name));
     }
@@ -623,31 +463,27 @@ impl Editor {
     fn receive_suggestion(&mut self, index: usize, result: improve::ResultLine) {
         let row = &self.model.as_ref().expect("Improve row has a model").rows[index];
         if result.snapshot() != &row.snapshot {
-            self.error =
-                Some("This line changed. Reopen the editor to see its current translation.".into());
+            self.error = Some(gui::i18n::tr("editor-improve-line-changed"));
             return;
         }
         match result.outcome {
-            improve::Outcome::Suggestion(suggestion) => self.suggested = Some((index, suggestion)),
+            improve::Outcome::Suggestion(suggestion) => {
+                if self.selected == Some(index) {
+                    self.ensure_draft();
+                    let row = &self.model.as_ref().expect("Improve row has a model").rows[index];
+                    if let Some(draft) = &mut self.draft {
+                        draft.text =
+                            DraftText::new(&row.boundaries, &row.original, &suggestion.entry.t);
+                        draft.suggested = Some((suggestion.entry.t, suggestion.entry.meta));
+                    }
+                    self.save_error = None;
+                } else {
+                    self.pending_improve = Some((index, suggestion));
+                }
+            }
             improve::Outcome::Kept(reason) => self.improve_note = Some((index, reason)),
             improve::Outcome::Failed(reason) => self.error = Some(reason),
         }
-    }
-
-    fn accept_suggestion(&mut self, ctx: &egui::Context, index: usize) {
-        let Some((_, suggestion)) = self.suggested.take().filter(|(row, _)| *row == index) else {
-            return;
-        };
-        let model = self.model.as_ref().expect("Improve row has a model");
-        let row = &model.rows[index];
-        let mut entry = suggestion.entry;
-        // Explicit acceptance can replace a protected answer at this location.
-        // Retain its precedence over a protected shared answer.
-        entry.meta.reviewed = row
-            .answer
-            .as_ref()
-            .is_some_and(|answer| answer.meta.reviewed || answer.meta.pass == Pass::Manual);
-        self.save(ctx, index, true, move |_| Ok(entry));
     }
 }
 
@@ -658,13 +494,13 @@ mod tests {
     use std::{fs, process::Command};
 
     #[test]
-    fn editor_changes_cache_only_after_use_suggestion() {
+    fn editor_improve_fills_draft_without_saving_and_save_persists_across_restart() {
         let home = crate::test_home::TestHome::new();
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
                 "--exact",
-                "gui::editor::view::tests::editor_suggestion_child",
+                "gui::editor::view::tests::editor_save_and_improve_child",
                 "--nocapture",
             ])
             .env("RPGMRT_HOME", home.path())
@@ -675,7 +511,7 @@ mod tests {
 
     #[test]
     #[ignore = "runs as a child with an isolated app home"]
-    fn editor_suggestion_child() {
+    fn editor_save_and_improve_child() {
         use crate::gui::test_server::{Reply, Script};
         let mut script = Script::default();
         script.chat(Reply::chat(r#"["uno","dos","tres","cuatro"]"#));
@@ -690,10 +526,10 @@ mod tests {
         fs::create_dir(path.join("js")).unwrap();
         fs::write(path.join("js/rmmz_core.js"), "// synthetic engine").unwrap();
         let original = "地下室の扉を開けてください。";
-        let on_screen = "入口で待っていてください。";
+        let with_code = r"\N[1]なら直せるかもしれないね。";
         fs::write(
             path.join("data/Map001.json"),
-            json!({"events":[null,{"pages":[{"list":[{"code":401,"parameters":[original]},{"code":401,"parameters":[on_screen]}]}]}]})
+            json!({"events":[null,{"pages":[{"list":[{"code":401,"parameters":[original]},{"code":401,"parameters":[with_code]}]}]}]})
                 .to_string(),
         )
         .unwrap();
@@ -701,21 +537,30 @@ mod tests {
         let mut cfg = crate::config::defaults();
         cfg.insert("api_url".into(), server.url().into());
         cfg.insert("model".into(), crate::gui::test_server::MODEL.into());
-        // The translator writes the candidates and judges them.
         cfg.insert(
             "connections".into(),
             json!([{"id":"t","name":"Test","address":server.url(),"model":crate::gui::test_server::MODEL}]),
         );
         cfg.insert("active_connection".into(), "t".into());
-        let mut editor = Editor::new(
-            game.path.clone(),
-            "Synthetic".into(),
-            "Japanese".into(),
-            "English".into(),
-        );
-        editor.model =
-            Some(EditorModel::open(&game, &cfg, "Japanese".into(), "English".into()).unwrap());
+
+        let reopen =
+            || EditorModel::open(&game, &cfg, "Japanese".into(), "English".into()).unwrap();
+        let ctx = egui::Context::default();
+        let wait_save = |editor: &mut Editor| {
+            let start = Instant::now();
+            while editor.saving.is_some() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(10));
+                editor.pump(&ctx);
+            }
+            assert!(editor.saving.is_none(), "saving did not finish");
+        };
+
+        let mut editor = Editor::new(game.path.clone(), "Japanese".into(), "English".into());
+        editor.model = Some(reopen());
         editor.selected = Some(0);
+        editor.ensure_draft();
+
+        // Improve puts the suggestion in the TRANSLATION box without saving.
         let request = improve::Request {
             selector: editor.model.as_ref().unwrap().rows[0].location_hash.clone(),
             window: None,
@@ -733,87 +578,72 @@ mod tests {
         )
         .unwrap();
         editor.receive_suggestion(0, results.pop().unwrap());
-        assert!(editor.suggested.is_some());
-        let read = || EditorModel::open(&game, &cfg, "Japanese".into(), "English".into()).unwrap();
-        assert!(read().rows[0].answer.is_none());
+        server.finish();
+
+        assert_eq!(
+            editor.draft.as_ref().unwrap().text.text(),
+            "Please open the cellar door."
+        );
+        assert!(editor.draft.as_ref().unwrap().dirty());
+        // Pumping does NOT auto-save; disk and model remain unchanged until Save.
+        editor.pump(&ctx);
+        assert!(editor.saving.is_none());
+        assert!(reopen().rows[0].answer.is_none());
         assert!(editor.model.as_ref().unwrap().rows[0].answer.is_none());
-        let ctx = egui::Context::default();
-        editor.accept_suggestion(&ctx, 0);
-        let start = Instant::now();
-        while editor.saving.is_some() && start.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(10));
-            editor.pump(&ctx);
-        }
-        assert!(editor.saving.is_none(), "saving did not finish");
-        assert!(editor.error.is_none(), "{:?}", editor.error);
-        let answer = read().rows[0].answer.clone().unwrap();
+
+        // Clicking Save persists the suggestion and survives a restart.
+        assert!(editor.save_draft(&ctx));
+        wait_save(&mut editor);
+        assert!(editor.save_error.is_none(), "{:?}", editor.save_error);
+        assert!(!editor.draft.as_ref().unwrap().dirty());
+        let after_restart = reopen();
+        let answer = after_restart.rows[0].answer.clone().unwrap();
         assert_eq!(answer.t, "Please open the cellar door.");
         assert_eq!(answer.meta.pass, Pass::Improved);
 
-        server.finish();
-
-        let save = |editor: &mut Editor, text: &str| {
+        // Manual edit + Save persists across a restart as Manual.
+        {
             let row = &editor.model.as_ref().unwrap().rows[0];
             editor.draft.as_mut().unwrap().text =
-                DraftText::new(&row.boundaries, &row.original, text);
-            editor.request_leave(Leave::Select(0));
-            editor.pump(&ctx);
-            let start = Instant::now();
-            while editor.saving.is_some() && start.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(10));
-                editor.pump(&ctx);
-            }
-            editor.leave = None;
-        };
-        // A line edited by hand, then replaced by a suggestion. Editing it again
-        // changes the accepted answer, not the shared one it hides.
-        editor.edit_or_keep(&ctx, 0, Scope::Edit);
-        save(&mut editor, "Open the cellar.");
-        editor.draft = None;
-        editor.suggested = Some((
-            0,
-            improve::Suggestion {
-                entry: Entry::new(
-                    "Open the basement.",
-                    Provenance::new(Pass::Improved, None, false),
-                ),
-                reason: String::new(),
-            },
-        ));
-        editor.accept_suggestion(&ctx, 0);
-        let start = Instant::now();
-        while editor.saving.is_some() && start.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(10));
-            editor.pump(&ctx);
+                DraftText::new(&row.boundaries, &row.original, "Open the cellar, please.");
         }
-        editor.scopes.insert(0, false);
-        editor.edit_or_keep(&ctx, 0, Scope::Edit);
-        save(&mut editor, "Open the cellar, please.");
-        assert_eq!(
-            read().rows[0].answer.as_ref().unwrap().t,
-            "Open the cellar, please."
-        );
-        assert!(!editor.draft.as_ref().unwrap().dirty());
+        assert!(editor.draft.as_ref().unwrap().dirty());
+        assert!(editor.save_draft(&ctx));
+        wait_save(&mut editor);
+        assert!(editor.save_error.is_none(), "{:?}", editor.save_error);
+        let after_manual = reopen();
+        let answer = after_manual.rows[0].answer.clone().unwrap();
+        assert_eq!(answer.t, "Open the cellar, please.");
+        assert_eq!(answer.meta.pass, Pass::Manual);
 
-        // Improve failing on another line keeps neither the draft unsaved nor
-        // its own error off the screen.
-        editor.error = Some("Improve failed".into());
-        save(&mut editor, "Open the cellar door now.");
-        assert_eq!(
-            read().rows[0].answer.as_ref().unwrap().t,
-            "Open the cellar door now."
-        );
-        assert_eq!(editor.error.as_deref(), Some("Improve failed"));
+        // A translation that breaks control codes is refused and nothing is written.
+        editor.selected = Some(1);
+        editor.draft = None;
+        editor.ensure_draft();
+        {
+            let row = &editor.model.as_ref().unwrap().rows[1];
+            editor.draft.as_mut().unwrap().text =
+                DraftText::new(&row.boundaries, &row.original, "Missing the actor code.");
+        }
+        assert!(!editor.save_draft(&ctx));
+        assert!(editor
+            .save_error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Codes must match")));
+        assert!(reopen().rows[1].answer.is_none());
 
-        // Undo takes back typing that isn't saved yet, and nothing before it.
-        let row = &editor.model.as_ref().unwrap().rows[0];
-        editor.draft.as_mut().unwrap().text =
-            DraftText::new(&row.boundaries, &row.original, "Open the");
-        editor.undo(&ctx, 0);
-        assert!(editor.draft.is_none() && editor.saving.is_none());
+        // Restoring the control code allows Save and persists across a restart.
+        {
+            let row = &editor.model.as_ref().unwrap().rows[1];
+            editor.draft.as_mut().unwrap().text =
+                DraftText::new(&row.boundaries, &row.original, r"Maybe \N[1] could fix it.");
+        }
+        assert!(editor.save_draft(&ctx));
+        wait_save(&mut editor);
+        assert!(editor.save_error.is_none(), "{:?}", editor.save_error);
         assert_eq!(
-            read().rows[0].answer.as_ref().unwrap().t,
-            "Open the cellar door now."
+            reopen().rows[1].answer.as_ref().unwrap().t,
+            r"Maybe \N[1] could fix it."
         );
     }
 }

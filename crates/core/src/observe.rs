@@ -2517,8 +2517,8 @@ pub fn report_game(path: &str, target: Option<&str>, save: Option<&Path>) -> Res
         .as_ref()
         .map(|marker| marker.original.to_string_lossy());
     let game = Game::detect(original.as_deref().unwrap_or(path))?;
-    let src =
-        crate::lang::selection::game_source_language(&cfg, None, &game.path)?.unwrap_or_default();
+    let src = crate::lang::selection::effective_source_language(&cfg, None, &game.path)?
+        .unwrap_or_default();
     let configured = crate::lang::selection::target_language(&cfg);
     let tgt = target
         .or_else(|| copy.as_ref().and_then(|marker| marker.target.as_deref()))
@@ -3461,8 +3461,8 @@ pub fn run(
         let wd = workdir::prepare_with_mode(&g, tgt, &configured, workdir::CopyMode::Reuse, log)?;
         (g, wd, tgt.to_string())
     };
-    let src =
-        crate::lang::selection::game_source_language(&cfg, None, &g.path)?.unwrap_or_else(|| {
+    let src = crate::lang::selection::effective_source_language(&cfg, None, &g.path)?
+        .unwrap_or_else(|| {
             log(crate::lang::selection::SOURCE_NOT_DETECTED);
             String::new()
         });

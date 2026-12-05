@@ -53,9 +53,16 @@ pub(crate) fn available_ram() -> Option<u64> {
     Some(memory_status()?.ullAvailPhys)
 }
 
+fn nvml() -> Option<&'static crate::platform::Nvml> {
+    static NVML: std::sync::OnceLock<Option<crate::platform::Nvml>> = std::sync::OnceLock::new();
+    crate::platform::cached_once(&NVML, || {
+        let library = system_library("nvml.dll").ok()?.into();
+        crate::platform::Nvml::init(library)
+    })
+}
+
 pub(crate) fn available_vram(uuid: &str) -> Option<u64> {
-    let library = system_library("nvml.dll").ok()?.into();
-    crate::platform::available_nvidia_vram(&library, uuid)
+    nvml()?.free_vram(uuid)
 }
 
 pub(crate) fn gpu_available_vram(gpu: &Gpu) -> Option<u64> {
@@ -338,8 +345,19 @@ impl<T> Drop for ComObject<'_, T> {
     }
 }
 
+fn cached_system_library(
+    cell: &'static std::sync::OnceLock<std::result::Result<Library, String>>,
+    name: &str,
+) -> Result<&'static Library> {
+    cell.get_or_init(|| system_library(name).map_err(|error| format!("{error:#}")))
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("{message}"))
+}
+
 fn dxgi() -> Result<Vec<Adapter>> {
-    let library = system_library("dxgi.dll")?;
+    static LIBRARY: std::sync::OnceLock<std::result::Result<Library, String>> =
+        std::sync::OnceLock::new();
+    let library = cached_system_library(&LIBRARY, "dxgi.dll")?;
     // The loader and interfaces stay live through all driver calls. Each call
     // receives the SDK signature and writable storage for its result.
     unsafe {
@@ -349,7 +367,7 @@ fn dxgi() -> Result<Vec<Adapter>> {
             )?;
         let mut factory = ptr::null_mut();
         dxgi_ok(create(&IID_IDXGI_FACTORY1, &mut factory)).context("creating the DXGI factory")?;
-        let factory = ComObject::<FactoryVTable>::new(factory, &library)?;
+        let factory = ComObject::<FactoryVTable>::new(factory, library)?;
         let mut adapters = Vec::new();
         for index in 0.. {
             let mut object = ptr::null_mut();
@@ -358,7 +376,7 @@ fn dxgi() -> Result<Vec<Adapter>> {
                 break;
             }
             dxgi_ok(status).context("enumerating DXGI adapters")?;
-            let adapter = ComObject::<AdapterVTable>::new(object, &library)?;
+            let adapter = ComObject::<AdapterVTable>::new(object, library)?;
             let mut desc = std::mem::MaybeUninit::uninit();
             dxgi_ok((adapter.vtable().get_desc1)(
                 adapter.as_ptr(),
@@ -413,12 +431,32 @@ fn adapter_description(desc: &AdapterDesc) -> Option<Adapter> {
     })
 }
 
+fn cuda_driver() -> Result<&'static Library> {
+    static LIBRARY: std::sync::OnceLock<std::result::Result<Library, String>> =
+        std::sync::OnceLock::new();
+    LIBRARY
+        .get_or_init(|| {
+            (|| -> Result<Library> {
+                // SAFETY: nvcuda.dll stays loaded for the process lifetime and
+                // `cuInit(0)` runs once on first load.
+                unsafe {
+                    let library = system_library("nvcuda.dll")?;
+                    let init = library.get::<unsafe extern "system" fn(u32) -> i32>(b"cuInit")?;
+                    cuda_ok(init(0))?;
+                    Ok(library)
+                }
+            })()
+            .map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("{message}"))
+}
+
 fn cuda() -> Result<Vec<CudaDevice>> {
-    let library = system_library("nvcuda.dll")?;
+    let library = cuda_driver()?;
     // CUDA Driver API entry points use the Windows system convention.
     // The loaded module and all output buffers outlive the calls.
     unsafe {
-        let init = library.get::<unsafe extern "system" fn(u32) -> i32>(b"cuInit")?;
         let version =
             library.get::<unsafe extern "system" fn(*mut i32) -> i32>(b"cuDriverGetVersion")?;
         let count =
@@ -436,7 +474,6 @@ fn cuda() -> Result<Vec<CudaDevice>> {
         let attribute = library
             .get::<unsafe extern "system" fn(*mut i32, i32, i32) -> i32>(b"cuDeviceGetAttribute")?;
 
-        cuda_ok(init(0))?;
         let mut api_version = 0;
         cuda_ok(version(&mut api_version))?;
         ensure!(
@@ -495,7 +532,9 @@ fn cuda_uuid(id: [u8; 16]) -> String {
 }
 
 fn vulkan() -> Result<Vec<VulkanDevice>> {
-    let library = system_library("vulkan-1.dll")?;
+    static LIBRARY: std::sync::OnceLock<std::result::Result<Library, String>> =
+        std::sync::OnceLock::new();
+    let library = cached_system_library(&LIBRARY, "vulkan-1.dll")?;
     // Ash wraps the system Vulkan ABI. The loader remains live until after
     // the instance and all objects used for discovery are gone.
     unsafe {

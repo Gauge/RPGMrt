@@ -647,7 +647,7 @@ impl PendingImport {
             "the game changed while the pack was open; open the pack again"
         );
         let save_source = fingerprint_matches
-            && flow::game_source_language(cfg, None, &self.game.path)?.is_none();
+            && flow::effective_source_language(cfg, None, &self.game.path)?.is_none();
         let (source, target) = (self.pack.manifest.source, self.pack.manifest.target);
         let mut translations = self.pack.translations;
         let mut overrides = self.pack.overrides;

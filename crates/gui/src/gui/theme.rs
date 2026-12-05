@@ -14,26 +14,28 @@ pub(super) const WARN: Color32 = Color32::from_rgb(245, 192, 92);
 pub(super) const ERROR: Color32 = Color32::from_rgb(255, 154, 154);
 pub(super) const TOUCH: f32 = 36.0;
 
+pub(super) const FONT_BYTES: &[(&str, &[u8])] = &[
+    (
+        "latin",
+        include_bytes!("../../../../assets/fonts/RPGMrtLatin.ttf"),
+    ),
+    (
+        "cjk",
+        include_bytes!("../../../../assets/fonts/RPGMrtCJK.ttf"),
+    ),
+    (
+        "symbols",
+        include_bytes!("../../../../assets/fonts/RPGMrtSymbols.ttf"),
+    ),
+    (
+        "thai",
+        include_bytes!("../../../../assets/fonts/RPGMrtThai.ttf"),
+    ),
+];
+
 pub(super) fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    for (name, bytes) in [
-        (
-            "latin",
-            include_bytes!("../../../../assets/fonts/RPGMrtLatin.ttf").as_slice(),
-        ),
-        (
-            "cjk",
-            include_bytes!("../../../../assets/fonts/RPGMrtCJK.ttf").as_slice(),
-        ),
-        (
-            "symbols",
-            include_bytes!("../../../../assets/fonts/RPGMrtSymbols.ttf").as_slice(),
-        ),
-        (
-            "thai",
-            include_bytes!("../../../../assets/fonts/RPGMrtThai.ttf").as_slice(),
-        ),
-    ] {
+    for &(name, bytes) in FONT_BYTES {
         fonts
             .font_data
             .insert(name.into(), FontData::from_static(bytes).into());

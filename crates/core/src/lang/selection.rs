@@ -3,14 +3,35 @@
 use crate::config::{self, Settings};
 use crate::game_store::source_state_path;
 
+fn explicit_source(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty() && !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("unknown")
+        })
+        .map(str::to_owned)
+}
+
 /// An explicit source selection wins over config. An empty value means auto.
 pub fn source_language(cfg: &Settings, pinned: Option<&str>) -> String {
-    pinned
-        .or(cfg.translation.source_language.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("unknown"))
-        .unwrap_or_default()
-        .to_string()
+    explicit_source(pinned.or(cfg.translation.source_language.as_deref())).unwrap_or_default()
+}
+
+/// The player's explicit source choice for `game`: a per-run pinned value
+/// (`--lang`) or the per-game setting (`GameSettings.source_language`).
+/// Does not read the legacy global `source_language` key.
+pub fn game_chosen_source(
+    cfg: &Settings,
+    pinned: Option<&str>,
+    game: &std::path::Path,
+) -> Option<String> {
+    if let Some(pinned) = explicit_source(pinned) {
+        return Some(pinned);
+    }
+    crate::cache::game_key(game)
+        .ok()
+        .and_then(|key| cfg.game(&key))
+        .and_then(|g| explicit_source(g.source_language.as_deref()))
 }
 
 pub const SOURCE_NOT_DETECTED: &str = "source language not detected yet";
@@ -24,14 +45,17 @@ struct DetectedSource {
     source: String,
 }
 
+/// Effective source language for `game`: a per-run pinned value (`--lang`),
+/// else the player's per-game choice (`GameSettings.source_language`), else
+/// the saved detected source. Never falls back to the legacy global
+/// `source_language` setting.
 pub fn game_source_language(
     cfg: &Settings,
     pinned: Option<&str>,
     game: &std::path::Path,
 ) -> anyhow::Result<Option<String>> {
-    let explicit = source_language(cfg, pinned);
-    if !explicit.is_empty() {
-        return Ok(Some(explicit));
+    if let Some(chosen) = game_chosen_source(cfg, pinned, game) {
+        return Ok(Some(chosen));
     }
     let path = source_state_path(game)?;
     let bytes = match std::fs::read(&path) {
@@ -41,8 +65,38 @@ pub fn game_source_language(
     };
     let state: DetectedSource =
         config::parse_versioned(&bytes, "source state", SOURCE_STATE_VERSION.into())?;
-    let source = source_language(&Settings::default(), Some(&state.source));
-    Ok((!source.is_empty()).then_some(source))
+    Ok(explicit_source(Some(&state.source)))
+}
+
+/// Like [`game_source_language`], falling back to the legacy global
+/// `source_language` key when a game has neither a per-game choice nor a saved
+/// detection. Used by scans, estimates, translation, packs, Improve, and CLI
+/// commands; Library display and the game page pair use [`game_source_language`].
+pub fn effective_source_language(
+    cfg: &Settings,
+    pinned: Option<&str>,
+    game: &std::path::Path,
+) -> anyhow::Result<Option<String>> {
+    if let Some(source) = game_source_language(cfg, pinned, game)? {
+        return Ok(Some(source));
+    }
+    Ok(explicit_source(cfg.translation.source_language.as_deref()))
+}
+
+/// Record a per-game source language on an in-memory `Settings` for one run
+/// without touching `config.json`.
+pub fn pin_game_source(cfg: &mut Settings, game: &std::path::Path, source: &str) {
+    let Some(source) = explicit_source(Some(source)) else {
+        return;
+    };
+    if let Ok(key) = crate::cache::game_key(game) {
+        cfg.playing
+            .games
+            .get_or_insert_default()
+            .entry(key)
+            .or_default()
+            .source_language = Some(source);
+    }
 }
 
 pub(crate) fn save_detected_source(game: &std::path::Path, source: &str) -> anyhow::Result<()> {

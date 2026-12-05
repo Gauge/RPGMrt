@@ -406,11 +406,16 @@ pub(crate) fn has_script_of(text: &str, language: &str) -> bool {
     primary_scripts(language).is_none_or(|scripts| contains_script(text, scripts))
 }
 
+/// Local detection over a sample of lines without filtering out a target
+/// language: statistical language ID first, then exclusive-script fallback.
+pub(crate) fn detect_source_from_sample(lines: &[String]) -> Option<String> {
+    detect_source_locally(lines).or_else(|| source_by_script(lines))
+}
+
 /// The language to translate from, when only part of the text is known. `lines`
 /// are those not `written_in` the target.
 pub(crate) fn source_so_far(lines: &[String], target: &str) -> Option<String> {
-    detect_source_locally(lines)
-        .or_else(|| source_by_script(lines))
+    detect_source_from_sample(lines)
         .filter(|found| !crate::lang::selection::same_language(found, target))
 }
 

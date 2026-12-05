@@ -463,7 +463,7 @@ pub(crate) fn request_for(
     seed: u32,
 ) -> anyhow::Result<Request> {
     let target = crate::flow::target_language(cfg);
-    let source = crate::flow::game_source_language(cfg, None, &game.path)?;
+    let source = crate::flow::effective_source_language(cfg, None, &game.path)?;
     let translated = source
         .as_deref()
         .map(|source| {

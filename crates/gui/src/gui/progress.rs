@@ -36,6 +36,9 @@ pub(super) fn is_lookahead(snapshot: &Snapshot) -> bool {
 
 impl RunProgress {
     pub(super) fn observe(&mut self, now: Instant, snapshot: &Snapshot) {
+        if snapshot.stage.starts_with("Switching") {
+            return;
+        }
         if !is_batch(snapshot) {
             self.samples.clear();
             return;
@@ -78,7 +81,7 @@ impl RunProgress {
             || span < MIN_SPAN
             || now.duration_since(last.time) >= WINDOW
             || remaining == 0
-            || !is_batch(snapshot)
+            || !(is_batch(snapshot) || snapshot.stage.starts_with("Switching"))
         {
             return None;
         }
@@ -94,5 +97,25 @@ impl RunProgress {
             lines_per_minute: (last.lines.saturating_sub(first.lines) as f64 / elapsed_minutes)
                 .round() as usize,
         })
+    }
+
+    /// Seed a steady measured speed for tests and developer screenshot scenes.
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn preview(lines_per_minute: usize, batches: usize) -> Self {
+        let now = Instant::now();
+        let mut samples = VecDeque::new();
+        samples.push_back(Sample {
+            time: now - Duration::from_secs(60),
+            batches: 0,
+            lines: 0,
+            processed: 0,
+        });
+        samples.push_back(Sample {
+            time: now,
+            batches: batches.max(MIN_BATCHES + 1),
+            lines: lines_per_minute,
+            processed: lines_per_minute,
+        });
+        Self { samples }
     }
 }

@@ -5,7 +5,7 @@ one is the next step. While **Translate** runs it becomes **Stop**, and
 **Play** stays available. While the game runs, **Play** becomes **Close
 game**. You can also start **Translate** while the game's working copy is
 running. The ▾ menu holds **Translate everything again** and, when Auto fix has
-lines left, **Forget these lines**.
+lines left, **Clear queued lines**.
 **Stop** keeps answers that arrived and passed the checks. It skips further
 requests and leaves unfinished lines for the next Translate. An HTTP request
 already in flight may take time to return. The game continues running.
@@ -43,18 +43,23 @@ reads **Copying…** — with **N%** once there is anything to count —
 while the working copy is built or refreshed, **Starting…** while the game
 comes up, and **Close game** once it is running. It keeps its own width and
 truncates instead of pushing the rest of the row along. An error says so
-under the action row, the way every job's error does. The two tiles at the end
-of the stats strip, **Auto fixed** and **Queued**, are described with
+under the action row, the way every job's error does. Progress is shown in one
+sectioned bar described in [Translation order](#translation-order) and
 [Auto fix](#auto-fix).
 
 ## Translation order
 
-The game page shows Translate and Auto fix in one bar. **On screen** goes
-first while you play. Translate continues through **Menus**, **Story** and
-**Other**. Auto fix on its own shows **On screen** and **This area**. A
-section is **Ready** when its lines have been processed. Failed lines are
-shown below the bar. Once RPGT has measured its speed, the current section
-shows an estimate and the place name if known.
+The game page shows every state — Translate, Auto fix, switching models,
+starting, and idle — in one progress bar with four sections in order:
+**Screen**, **Menus**, **Story** and **Other**. **Screen** is always shown
+(`0 / 0` when Auto fix has found nothing). Text Auto fix finds on screen is
+queued in the section its line belongs to, and lines with no section go to
+**Screen**. Each section fills teal from the left as lines finish; from the
+right edge, red marks failed lines and yellow marks queued lines to their left.
+Every section keeps its `done / total` numbers and lists any queued or failed
+counts underneath. While running, the header shows the overall time left on the
+left and the speed on the right; when idle, it shows the overall percentage
+translated.
 
 RPG Maker MV, MZ and VX Ace use a rough play order, so the start of the
 game is ready first:
@@ -120,9 +125,9 @@ The running game's data files, variables, switches and message queues stay
 as they were at launch.
 
 After translation, the game page waits for the working copy to close before
-updating it. With load-time translation (the default) or **Translate on screen only** that
-rewrites the [translation file](translation-file.md); for a game set to **Write
-translations into a game copy** it applies the cache to the copy's data
+updating it. With load-time translation (the default) or **Change text on draw** that
+rewrites the [translation file](translation-file.md); for a game set to **Full
+copy** it applies the cache to the copy's data
 files. The next launch then loads the translations. The live table stays in the copy until the
 update succeeds. If applying fails, **Retry** applies the saved answers
 again. If RPGT closes before it can apply them, run **Translate** again
@@ -199,22 +204,18 @@ reason `no_live_row`. At
 the next inject they are written into the working copy's backstop table.
 With load-time translation (the default), each answer also goes straight into
 the translation file's live section, and the plugin applies it to the text
-already in memory, so nothing waits for the game to close. With **Translate
-on screen only** the answer goes into the same live section, and the plugin
+already in memory, so nothing waits for the game to close. With **Change text
+on draw** the answer goes into the same live section, and the plugin
 adds it to what it translates on screen; the game's memory still keeps the
 original.
 Text that is already on screen when its answer arrives is redrawn as
 described at the top of this page.
 
-**What you see.** There is no Auto fix panel: the last
-two tiles under the action row carry the numbers. **Queued** is the lines
-Auto fix still has to do. They are kept when the game closes: press
-**Continue**, or play, and they go first.
-**Auto fixed** is every line it has fixed for this game and language
-pair, which survives restarting RPGT and resets with **Clear translations**.
-Hovering **Auto fixed** splits the current or last session out of that total,
-with what it couldn't do: *"This session: 27 fixed, 2 couldn't · Total:
-132"*. Lines it couldn't fix count in neither tile. Activity has an entry for
+**What you see.** Auto fix uses the same four-section progress bar as Translate
+and idle. Lines it queues show in yellow inside their section (or in **Screen**
+when a line has no section), and lines it couldn't translate show in red from
+the right edge. Queued lines are kept when the game closes: press **Continue**,
+or play, and they go first. Activity has an entry for
 each batch and, when the game closes, one **Auto fix session ended** entry
 that lists every line it couldn't translate; **Translate** asks about those
 lines again, and the [editor](editor.md) can fix them by hand. Every runtime-only line it catches is recorded, with the plugin
@@ -226,8 +227,8 @@ redraw is recorded there too, kind `not-redrawn`, with the window class or
 
 **Lines it does not ask** are neither fixed nor couldn't. Each batch's
 Activity entry counts them by reason: `not_source_language` (already in
-English, or a symbol), `not_display_text`, `backstop_off` (plugin text is
-off in Settings), `no_live_row`, `kept_original` (the answer keeps the
+English, or a symbol), `not_display_text`, `backstop_off` (`runtime_backstop` is
+off in config), `no_live_row`, `kept_original` (the answer keeps the
 original on purpose, such as a kept name), and `not_sent` (handed to the translation
 run but never sent, which would be a bug).
 
@@ -257,7 +258,7 @@ outcome row_already_live 4
 
 **When it is on.** Each game remembers its own choice. A game without a
 choice starts with Auto fix on once it has any translation, following
-**Settings → Playing games → Auto fix by default**. On a PC in the low
+**Settings → Games → Auto fix for new games**. On a PC in the low
 hardware tier (no
 dedicated GPU, or one with up to 4 GB) with a Self Host translator, it starts
 off with an explanation: such a PC can't run the game and the model together.

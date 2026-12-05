@@ -15,7 +15,7 @@ pub const INSTALL_GUIDE: &str = include_str!("../../../docs/install-guide.md");
 
 /// The plain reason a Windows build can't be played or diagnosed.
 pub const NO_PROTON: &str = "Proton isn't installed. Install Steam with Proton, or GE-Proton, \
-                             to play Windows games. Translate still works.";
+                             to play Windows games.";
 pub const NO_GAMESCOPE: &str = "Gamescope isn't installed";
 pub const GAMESCOPE_FALLBACK: &str = "Started without Gamescope. Gamescope is turned on in \
                                       Settings but isn't installed, so the game opened in a \
@@ -25,7 +25,7 @@ pub const GAMESCOPE_FALLBACK: &str = "Started without Gamescope. Gamescope is tu
 /// llama-server and Windows doesn't have it either (no internet, a failed
 /// download or checksum). The same words head the System check item.
 pub const VC_REDIST_NEEDED: &str =
-    "The model server needs the Microsoft Visual C++ Redistributable (x64).";
+    "Translation software needs the Microsoft Visual C++ Redistributable (x64).";
 /// How to install it without internet on this PC.
 pub const VC_REDIST_OFFLINE: &str = "No internet on this PC? Download vc_redist.x64.exe on \
                                      another PC, copy it here and run it. Installing it needs \
@@ -125,10 +125,31 @@ impl ItemId {
     }
 }
 
+/// Structured detail for a system-check item so the GUI can localize it
+/// without parsing the English CLI text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemDetail {
+    ProtonInstalled { version: String },
+    ProtonMissing,
+    GamescopeInstalled,
+    GamescopeMissing,
+    VcRuntimeInstalled,
+    VcRuntimeMissing,
+    VcRuntimeUnknown { reason: String },
+    GpuDriverReady { backend: String, gpu: String },
+    GpuDriverMissing { gpu: String },
+    GpuNotFound,
+    DiskSpaceOk { free_gb: String },
+    DiskSpaceLow { free_gb: String },
+    DiskSpaceUnknown { reason: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub id: ItemId,
     pub status: Status,
+    /// Structured payload for GUI localization.
+    pub detail: ItemDetail,
     /// One short line: what was found ("Proton isn't installed", "Bubblewrap 0.11").
     pub title: String,
     /// One line on what this affects.
@@ -142,12 +163,14 @@ impl Item {
     fn new(
         id: ItemId,
         status: Status,
+        detail: ItemDetail,
         title: impl Into<String>,
         affects: impl Into<String>,
     ) -> Self {
         Self {
             id,
             status,
+            detail,
             title: title.into(),
             affects: affects.into(),
             blocking: true,
@@ -212,7 +235,11 @@ pub fn report(items: &[Item], guide: &str) -> String {
             Status::Missing => "missing",
             Status::Unknown => "unknown",
         };
-        text.push_str(&format!("[{mark}] {}: {}\n", item.title, item.affects));
+        if item.affects.is_empty() {
+            text.push_str(&format!("[{mark}] {}\n", item.title));
+        } else {
+            text.push_str(&format!("[{mark}] {}: {}\n", item.title, item.affects));
+        }
         if item.needs_attention() {
             text.push_str(&format!(
                 "          Install guide: {guide}#{}\n",
@@ -230,14 +257,18 @@ pub fn evaluate(facts: &Facts) -> Vec<Item> {
             Some(newest) => Item::new(
                 ItemId::Proton,
                 Status::Ok,
+                ItemDetail::ProtonInstalled {
+                    version: newest.clone(),
+                },
                 newest.clone(),
                 "Plays Windows games.",
             ),
             None => Item::new(
                 ItemId::Proton,
                 Status::Missing,
+                ItemDetail::ProtonMissing,
                 "Proton isn't installed",
-                "Windows games can't be played. Translate still works.",
+                "Windows games can't be played.",
             ),
         });
     }
@@ -247,15 +278,17 @@ pub fn evaluate(facts: &Facts) -> Vec<Item> {
                 Item::new(
                     ItemId::Gamescope,
                     Status::Ok,
+                    ItemDetail::GamescopeInstalled,
                     "Gamescope",
-                    "Runs games inside Gamescope when it's on.",
+                    "",
                 )
             } else {
                 Item::new(
                     ItemId::Gamescope,
                     Status::Missing,
+                    ItemDetail::GamescopeMissing,
                     NO_GAMESCOPE,
-                    "Optional. Needed only if you turn on Gamescope.",
+                    "Needed only if Gamescope is on.",
                 )
             }
             .optional(),
@@ -266,18 +299,23 @@ pub fn evaluate(facts: &Facts) -> Vec<Item> {
             Probe::Found(()) => Item::new(
                 ItemId::VcRuntime,
                 Status::Ok,
+                ItemDetail::VcRuntimeInstalled,
                 "Visual C++ runtime",
                 "Self Host can start local models.",
             ),
             Probe::Missing => Item::new(
                 ItemId::VcRuntime,
                 Status::Missing,
+                ItemDetail::VcRuntimeMissing,
                 VC_REDIST_NEEDED.trim_end_matches('.'),
-                "Self Host can't start local models. Local and External connections still work.",
+                "Self Host can't start local models.",
             ),
             Probe::Unknown(why) => Item::new(
                 ItemId::VcRuntime,
                 Status::Unknown,
+                ItemDetail::VcRuntimeUnknown {
+                    reason: why.clone(),
+                },
                 "Couldn't check the Visual C++ runtime",
                 format!("{why}. Self Host may not start local models."),
             ),
@@ -292,43 +330,64 @@ pub fn evaluate(facts: &Facts) -> Vec<Item> {
                 (Some((name, backend)), _) => Item::new(
                     ItemId::GpuDriver,
                     Status::Ok,
+                    ItemDetail::GpuDriverReady {
+                        backend: backend.clone(),
+                        gpu: name.clone(),
+                    },
                     format!("GPU driver: {backend} on {name}"),
                     "Self Host translates on the GPU.",
                 ),
                 (None, Some((name, _))) => Item::new(
                     ItemId::GpuDriver,
                     Status::Missing,
-                    format!("No GPU driver for local models found on {name}"),
+                    ItemDetail::GpuDriverMissing { gpu: name.clone() },
+                    format!("No GPU driver for Self Host on {name}"),
                     "Self Host translates on the CPU, which is slower. Updating the graphics \
                      driver lets it use the GPU.",
                 ),
                 (None, None) => Item::new(
                     ItemId::GpuDriver,
                     Status::Unknown,
+                    ItemDetail::GpuNotFound,
                     "No GPU found",
-                    "Self Host translates on the CPU, which is slower.",
+                    "Self Host will use the CPU (slower).",
                 ),
             }
             .optional(),
         );
     }
     items.push(match &facts.free_space {
-        Ok(bytes) if *bytes >= LOW_DISK_BYTES => Item::new(
-            ItemId::DiskSpace,
-            Status::Ok,
-            format!("Disk space: {} free", gigabytes(*bytes)),
-            "In the RPGT data folder. A warning appears below 5 GB.",
-        ),
-        Ok(bytes) => Item::new(
-            ItemId::DiskSpace,
-            Status::Missing,
-            format!("Low disk space: {} free", gigabytes(*bytes)),
-            "Downloading a model or making a working copy may fail. Free some space on the \
-             drive that holds the RPGT data folder.",
-        ),
+        Ok(bytes) if *bytes >= LOW_DISK_BYTES => {
+            let free_gb = gigabytes(*bytes);
+            Item::new(
+                ItemId::DiskSpace,
+                Status::Ok,
+                ItemDetail::DiskSpaceOk {
+                    free_gb: free_gb.clone(),
+                },
+                format!("Disk space: {free_gb} free"),
+                "In the RPGT data folder.",
+            )
+        }
+        Ok(bytes) => {
+            let free_gb = gigabytes(*bytes);
+            Item::new(
+                ItemId::DiskSpace,
+                Status::Missing,
+                ItemDetail::DiskSpaceLow {
+                    free_gb: free_gb.clone(),
+                },
+                format!("Low disk space: {free_gb} free"),
+                "Downloading a model or making a working copy may fail. Free some space on the \
+                 drive that holds the RPGT data folder.",
+            )
+        }
         Err(why) => Item::new(
             ItemId::DiskSpace,
             Status::Unknown,
+            ItemDetail::DiskSpaceUnknown {
+                reason: why.clone(),
+            },
             "Couldn't check free disk space",
             format!("{why}."),
         )
@@ -345,16 +404,16 @@ fn gigabytes(bytes: u64) -> String {
 /// whether the popup appears.
 /// The popup's line under its heading, worded by what is missing: the
 /// Visual C++ runtime only affects Self Host, Proton only playing.
-pub fn popup_summary(items: &[Item]) -> &'static str {
+pub fn popup_summary(items: &[Item]) -> Option<&'static str> {
     let missing = || items.iter().filter(|item| item.needs_attention());
     let play = |id| matches!(id, ItemId::Proton | ItemId::Gamescope);
     let self_host = |id| matches!(id, ItemId::VcRuntime | ItemId::GpuDriver);
     if missing().all(|item| play(item.id)) {
-        "Translating works without it. Install it to play games on this PC."
+        Some("Install Proton to play Windows games on this PC.")
     } else if missing().all(|item| self_host(item.id)) {
-        "Self Host needs it to run models on this PC. Connections to other translators, and playing games, work without it."
+        Some("Self Host needs it to run models on this PC.")
     } else {
-        "Each item below says what it affects."
+        None
     }
 }
 
@@ -469,19 +528,22 @@ mod tests {
 
     #[test]
     fn the_popup_summary_names_what_the_missing_items_affect() {
-        let item = |id, status| Item::new(id, status, "title", "affects");
+        let item =
+            |id, status| Item::new(id, status, ItemDetail::ProtonMissing, "title", "affects");
         let proton = item(ItemId::Proton, Status::Missing);
         let vc = item(ItemId::VcRuntime, Status::Missing);
         let gpu = item(ItemId::GpuDriver, Status::Unknown);
         let disk = item(ItemId::DiskSpace, Status::Ok);
-        assert!(popup_summary(&[proton.clone(), disk.clone()]).contains("to play"));
-        let self_host = popup_summary(&[vc.clone(), gpu, disk.clone()]);
-        assert!(self_host.starts_with("Self Host needs it"), "{self_host}");
-        assert!(!self_host.contains("Install it to play"));
         assert_eq!(
-            popup_summary(&[proton, vc]),
-            "Each item below says what it affects."
+            popup_summary(&[proton.clone(), disk.clone()]),
+            Some("Install Proton to play Windows games on this PC.")
         );
+        let self_host = popup_summary(&[vc.clone(), gpu, disk.clone()]);
+        assert_eq!(
+            self_host,
+            Some("Self Host needs it to run models on this PC.")
+        );
+        assert_eq!(popup_summary(&[proton, vc]), None);
     }
 
     fn linux(protons: &[&str], gamescope: bool) -> Facts {
@@ -538,12 +600,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_proton_blocks_and_says_translate_still_works() {
+    fn missing_proton_blocks_play() {
         let items = evaluate(&linux(&[], true));
         let proton = items.iter().find(|item| item.id == ItemId::Proton).unwrap();
         assert_eq!(proton.status, Status::Missing);
         assert!(proton.blocking);
-        assert!(proton.affects.contains("Translate still works"));
+        assert_eq!(proton.affects, "Windows games can't be played.");
         assert_eq!(popup_set(&items), ["proton"]);
     }
 

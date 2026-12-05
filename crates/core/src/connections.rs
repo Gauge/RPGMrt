@@ -16,6 +16,8 @@ pub struct Connection {
     pub price_per_million: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
 }
 
 impl Connection {

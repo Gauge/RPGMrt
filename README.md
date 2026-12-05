@@ -41,8 +41,9 @@ It works out of the box:
 way to use RPGT. While you play, **Auto fix** translates the untranslated
 text you see, and the rest of that map or menu, and swaps the answers in live
 within a few seconds. Lines that failed before are retried with the selected
-model. The game page's **Auto fixed** and **Queued** tiles count
-its work, and Activity lists anything it couldn't translate. See
+model. The game page's progress bar tracks its work (with a **Screen** section for
+text found on screen, and counts of queued and failed lines), and **Activity**
+lists anything it couldn't translate. See
 [Auto fix](docs/live-translation.md#auto-fix). The
 advanced editor can also ask for a suggestion for one line. See
 [Improve](docs/improve.md).
@@ -89,7 +90,7 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   anti-cheat, or games that already have a mod loader.
   See [how Unity games are translated](docs/getting-started.md#unity-games).
   - Games built with IL2CPP are translated only while you play. First turn on
-    **Unity IL2CPP games** in **Settings → Playing games**.
+    **Unity IL2CPP games** in **Settings → Games**.
   - **Not yet:** text in pictures.
 - Folders RPGT cannot translate are listed under **Not supported** with the
   reason or their engine, when the file names show it (Unreal, Godot, Ren'Py,
@@ -116,7 +117,7 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   - A hand-picked catalogue of CPU-capable models and options for dedicated GPUs.
   - The app downloads them, checks them, runs them on llama.cpp and stops them
     again.
-  - RPGT chooses a GPU automatically. Choose a specific GPU or CPU only in Settings.
+  - RPGT chooses a GPU automatically. Choose a specific GPU or **CPU only** under **Translator → Self Host** (**Translation device**).
   - Each model has its own tuned prompting.
   - Compare model ratings by language pair, and test Local or External models
     with synthetic lines before choosing one for a game.
@@ -156,6 +157,11 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   Vietnamese, Indonesian and Thai, in any pair. Other languages can be chosen
   but are unsupported for now, and the app says so. Japanese → English gets
   the best results.
+- **Interface languages:** choose the app's language from the globe in the top
+  bar (English, Japanese, Korean, Simplified Chinese, Traditional Chinese,
+  Spanish, Portuguese (Brazil), French, German and Russian); it follows your
+  system language until you choose one. The CLI, logs and Activity event lines
+  stay English.
 
 ### Coverage in RPG Maker games
 - **Translated today:**
@@ -175,7 +181,7 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   the text is drawn. The engine's own name-entry commands are drawn in the
   target language's core words (for example **Page** and **OK** in English).
   See [runtime text display](docs/text-fit.md).
-- **Active Translation Monitoring** (Settings → Playing games): while you
+- **Active Translation Monitoring** (**Settings → Advanced**): while you
   play, the monitor measures the share of on-screen text that was translated,
   and **Auto fix** uses it to find untranslated text. Gaps the tool can fix are
   queued for the next **Translate**, and gaps it can't fix go into a
@@ -247,8 +253,8 @@ detect → scan → translate (LLM, cached, resumable) → inject → launch
   goes into the cache.
 - **inject**: build the working copy `<app dir>/games/<game>.<target>/` (one
   per target language). For MV and MZ, write the [translation file](docs/translation-file.md)
-  that the copy applies as the game loads. With **Write translations into a
-  game copy**, the translations are written into the copy's files instead, at
+  that the copy applies as the game loads. With **Full copy**, the translations
+  are written into the copy's files instead, at
   their exact locations. Both start from the untouched original every time.
 - **launch**: run the translated copy using the local [platform integration](docs/platforms.md).
 
@@ -314,25 +320,25 @@ language pair. A game moves to **Translated**, at the top, as soon as you
 press Translate on it, with its progress shown until it is complete, and
 leaves only when you clear its translations. The game's title is the first
 thing Translate asks for, and the translated title replaces the original in
-the list (hover for the original). **Auto** identifies the source on your PC first. If it needs
-help, RPGT can ask a general chat model. Choose the source yourself if
-neither can decide. Games already in the target language can go straight to
+the list (hover for the original). The source language is detected and
+remembered per game, showing **Choose…** when it can't be detected so you can
+pick it yourself. Games already in the target language can go straight to
 **Play**. **Translate** fills in missing and failed lines. For MV and MZ it then
 writes the game's translation file, which a thin working copy applies as the game loads
-(or, with **Write translations into a game copy** in the ⋯ menu, writes the
+(or, with **Full copy** in the **⋯** menu, writes the
 translations into a full working copy's files). **Play** launches that copy and creates it if
 needed, including for games you have yet to translate. You can play during
 translation and see new answers as the game redraws its text. See
 [Play while translating](docs/live-translation.md). With **Active
-Translation Monitoring** on (Settings → Playing games), **Auto fix** fixes
-untranslated text as you see it, and the game page's **Auto fixed** and
-**Queued** tiles count its work. The coverage measurement itself is in
-`rpgt coverage` and the ⋯ menu's coverage report.
+Translation Monitoring** on (**Settings → Advanced**), **Auto fix** fixes
+untranslated text as you see it, and the game page's progress bar counts its
+work in the **Screen** section along with queued and failed lines. The coverage
+measurement itself is in `rpgt coverage`.
 Open **Activity** in the top bar to see translations, AI requests, gameplay
 sightings, problems and app events. Choose **This session** or an earlier
 session, filter by type or game, and search messages. Copy the filtered view
 or all events, or use **Save to file** to export the selected session.
-Control local Activity history under [Settings → Activity](docs/configuration.md#saved-activity).
+Control local Activity history under [Settings → Activity and storage](docs/configuration.md#saved-activity).
 
 **CLI.** The same operations, for scripts and for terminals without a display.
 
@@ -412,7 +418,7 @@ another location.
   files themselves stay where they are.
 - `unity/`: the downloaded tools for Unity games.
 - `activity/`: saved Activity history. See
-  [Settings → Activity](docs/configuration.md#saved-activity).
+  [Settings → Activity and storage](docs/configuration.md#saved-activity).
 - `providers.json`, `state/`, `telemetry/`, `observe/`: written automatically.
   Telemetry stays on this machine.
 
@@ -434,7 +440,7 @@ for these:
 - on Windows, downloading Microsoft's Visual C++ runtime files from
   Microsoft's pinned address, when Self Host is first set up;
 - opening a link in your web browser when you press it (for example
-  **Download it from Microsoft** in the System check).
+  **Download from Microsoft** in the System check).
 
 There are no update checks and no telemetry uploads. The System check only
 looks at files and settings on this PC. Activity history,

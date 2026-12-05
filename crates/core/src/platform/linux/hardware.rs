@@ -188,10 +188,17 @@ fn memory_field(info: &str, key: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
+fn nvml() -> Option<&'static crate::platform::Nvml> {
+    static NVML: std::sync::OnceLock<Option<crate::platform::Nvml>> = std::sync::OnceLock::new();
+    crate::platform::cached_once(&NVML, || {
+        // Only the system driver library exposes the NVIDIA device's free VRAM.
+        let library = unsafe { libloading::Library::new("libnvidia-ml.so.1") }.ok()?;
+        crate::platform::Nvml::init(library)
+    })
+}
+
 pub(crate) fn available_vram(uuid: &str) -> Option<u64> {
-    // Only the system driver library exposes the NVIDIA device's free VRAM.
-    let library = unsafe { libloading::Library::new("libnvidia-ml.so.1") }.ok()?;
-    crate::platform::available_nvidia_vram(&library, uuid)
+    nvml()?.free_vram(uuid)
 }
 
 fn inventory(proc: &Path, sys: &Path, hardware: &mut Hardware) -> Vec<Adapter> {
@@ -390,10 +397,23 @@ fn read_hex(path: &Path) -> Option<u32> {
     u32::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok()
 }
 
+fn vulkan_entry() -> Result<&'static Entry> {
+    static ENTRY: std::sync::OnceLock<std::result::Result<Entry, String>> =
+        std::sync::OnceLock::new();
+    ENTRY
+        .get_or_init(|| {
+            // SAFETY: ash loads the system Vulkan implementation once and keeps
+            // it alive for the process so repeated hardware checks do not reload it.
+            unsafe { Entry::load() }
+                .context("loading the Vulkan driver")
+                .map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("{message}"))
+}
+
 fn vulkan() -> Result<Vec<Adapter>> {
-    // SAFETY: ash loads the system Vulkan implementation dynamically. The
-    // instance is destroyed after all driver calls finish.
-    let entry = unsafe { Entry::load() }.context("loading the Vulkan driver")?;
+    let entry = vulkan_entry()?;
     let version = unsafe { entry.try_enumerate_instance_version()? }.unwrap_or(vk::API_VERSION_1_0);
     ensure!(version >= vk::API_VERSION_1_2, "llama.cpp needs Vulkan 1.2");
     let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_2);
@@ -471,12 +491,33 @@ fn physical_kind(kind: vk::PhysicalDeviceType) -> Option<DeviceKind> {
     }
 }
 
+fn cuda_driver() -> Result<&'static libloading::Library> {
+    static DRIVER: std::sync::OnceLock<std::result::Result<libloading::Library, String>> =
+        std::sync::OnceLock::new();
+    DRIVER
+        .get_or_init(|| {
+            (|| -> Result<libloading::Library> {
+                // SAFETY: libcuda.so.1 stays loaded for the process lifetime and
+                // `cuInit(0)` runs once on first load.
+                unsafe {
+                    let driver = libloading::Library::new("libcuda.so.1")
+                        .context("loading the CUDA driver")?;
+                    let init = driver.get::<unsafe extern "C" fn(u32) -> c_int>(b"cuInit")?;
+                    cuda_ok(init(0))?;
+                    Ok(driver)
+                }
+            })()
+            .map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("{message}"))
+}
+
 fn cuda() -> Result<Vec<Adapter>> {
+    let driver = cuda_driver()?;
     // SAFETY: symbols use the signatures from the CUDA Driver API and do not
-    // outlive the loaded library. All output buffers use its required sizes.
+    // outlive the process-lifetime driver library. All output buffers use its required sizes.
     unsafe {
-        let driver = libloading::Library::new("libcuda.so.1").context("loading the CUDA driver")?;
-        let init = driver.get::<unsafe extern "C" fn(u32) -> c_int>(b"cuInit")?;
         let version =
             driver.get::<unsafe extern "C" fn(*mut c_int) -> c_int>(b"cuDriverGetVersion")?;
         let count = driver.get::<unsafe extern "C" fn(*mut c_int) -> c_int>(b"cuDeviceGetCount")?;
@@ -495,7 +536,6 @@ fn cuda() -> Result<Vec<Adapter>> {
             b"cuDeviceGetAttribute",
         )?;
 
-        cuda_ok(init(0))?;
         let mut api_version = 0;
         cuda_ok(version(&mut api_version))?;
         ensure!(
@@ -851,5 +891,56 @@ mod tests {
         assert_eq!(device.selector.as_deref(), Some("3"));
         assert_eq!(hardware.select(true).backend, Backend::Cpu);
         assert!(hardware.report(true).contains("cpu_only is enabled"));
+    }
+
+    #[test]
+    fn repeated_available_vram_queries_do_not_leak_fds() {
+        if unsafe { libloading::Library::new("libnvidia-ml.so.1") }.is_err() {
+            eprintln!("skipping repeated_available_vram_queries_do_not_leak_fds: libnvidia-ml.so.1 not available");
+            return;
+        }
+        let hardware = detect_hardware();
+        let gpu = hardware
+            .gpus
+            .iter()
+            .find(|gpu| gpu.cuda_uuid.is_some())
+            .cloned();
+        // Count only eventfds, the handle NVML's init leaked once per load.
+        // Other tests in this process open and close ordinary files meanwhile.
+        let open_fds = || {
+            fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+                .filter(|target| target.to_string_lossy() == "anon_inode:[eventfd]")
+                .count()
+        };
+        let query = || {
+            if let Some(gpu) = &gpu {
+                gpu_available_vram(gpu)
+            } else {
+                available_vram("GPU-00000000-0000-0000-0000-000000000000")
+            }
+        };
+        // One warmup call initializes NVML once; 300 subsequent calls must not leak.
+        let first = query();
+        if gpu.is_some() {
+            assert!(first.is_some(), "expected free VRAM from NVIDIA GPU");
+        }
+        let before = open_fds();
+        for _ in 0..300 {
+            let _ = query();
+        }
+        let after = open_fds();
+        let growth = after.saturating_sub(before);
+        eprintln!(
+            "NVML fd check (gpu={:?}): before={before}, after={after}, growth={growth}",
+            gpu.as_ref().map(|g| &g.name)
+        );
+        // The leak added one per call (300); allow a little noise from other
+        // tests' runtimes, far below one per call.
+        assert!(
+            growth <= 10,
+            "available_vram leaked file descriptors: before={before}, after={after}, growth={growth}"
+        );
     }
 }

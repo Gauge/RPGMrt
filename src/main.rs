@@ -730,7 +730,7 @@ fn pack(action: PackCommand) -> anyhow::Result<()> {
                 game.to_str()
                     .ok_or_else(|| anyhow::anyhow!("game path is not valid Unicode"))?,
             )?;
-            let source = flow::game_source_language(&cfg, lang.as_deref(), &detected.path)?
+            let source = flow::effective_source_language(&cfg, lang.as_deref(), &detected.path)?
                 .ok_or_else(|| anyhow::anyhow!(flow::SOURCE_NOT_DETECTED))?;
             let target = target.unwrap_or_else(|| flow::target_language(&cfg));
             pack::export(&game, &file, &cfg, &source, &target)?;
@@ -876,6 +876,7 @@ fn main() -> anyhow::Result<()> {
     // tool; the subcommands below are the same operations for scripts and for
     // people ssh'd in.
     rpgt::platform::attach_console();
+    rpgt::platform::raise_nofile_limit();
     let cli = Cli::parse();
     let Some(command) = cli.command else {
         return run_gui();
@@ -962,13 +963,17 @@ fn main() -> anyhow::Result<()> {
         } => {
             use rpgt::improve::{self, Outcome, Request};
             let mut cfg = config::try_load_config()?;
+            let game = detect::Game::detect(&game)?;
             if let Some(lang) = lang {
-                cfg.insert("source_language".into(), lang.into());
+                cfg.insert("source_language".into(), lang.clone().into());
+                flow::pin_game_source(&mut cfg, &game.path, &lang);
+            } else if flow::game_source_language(&cfg, None, &game.path)?.is_none() {
+                let fallback = flow::source_language(&cfg, None);
+                flow::pin_game_source(&mut cfg, &game.path, &fallback);
             }
             if let Some(target) = target {
                 cfg.insert("target_language".into(), target.into());
             }
-            let game = detect::Game::detect(&game)?;
             let requests: Vec<_> = line
                 .into_iter()
                 .map(|selector| Request {
@@ -1006,7 +1011,7 @@ fn main() -> anyhow::Result<()> {
         } => {
             let cfg = config::try_load_config()?;
             let game = detect::Game::detect(&game)?;
-            let source = flow::game_source_language(&cfg, lang.as_deref(), &game.path)?
+            let source = flow::effective_source_language(&cfg, lang.as_deref(), &game.path)?
                 .ok_or_else(|| anyhow::anyhow!(flow::SOURCE_NOT_DETECTED))?;
             let target = target.unwrap_or_else(|| flow::target_language(&cfg));
             let rows = characters::list(&game, &cfg, &source, &target)?;
@@ -1045,7 +1050,7 @@ fn main() -> anyhow::Result<()> {
             use gui::editor::{EditorModel, Filter};
             let cfg = config::try_load_config()?;
             let game = detect::Game::detect(&game)?;
-            let source = flow::game_source_language(&cfg, None, &game.path)?
+            let source = flow::effective_source_language(&cfg, None, &game.path)?
                 .ok_or_else(|| anyhow::anyhow!(flow::SOURCE_NOT_DETECTED))?;
             let target = flow::target_language(&cfg);
             let model = EditorModel::open(&game, &cfg, source, target)?;
@@ -1245,7 +1250,7 @@ fn main() -> anyhow::Result<()> {
                     ex.script_seen, ex.script_display, ex.script_refused
                 );
             }
-            if flow::game_source_language(&cfgmap, None, &g.path)?.is_none() {
+            if flow::effective_source_language(&cfgmap, None, &g.path)?.is_none() {
                 println!("{}", flow::SOURCE_NOT_DETECTED);
             }
             for (file, n) in &ex.stats {
@@ -1353,7 +1358,11 @@ fn main() -> anyhow::Result<()> {
                 cfgmap.insert("translation_gpu".into(), gpu.into());
             }
             if let Some(l) = lang {
+                flow::pin_game_source(&mut cfgmap, &g.path, &l);
                 cfgmap.insert("source_language".into(), serde_json::Value::String(l));
+            } else if flow::game_source_language(&cfgmap, None, &g.path)?.is_none() {
+                let fallback = flow::source_language(&cfgmap, None);
+                flow::pin_game_source(&mut cfgmap, &g.path, &fallback);
             }
             let mut log = |m: &str| println!("{m}");
             // The same per-call ledger the window shows: one line for what was
@@ -1438,7 +1447,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 cfgmap.playing.translation_mode = Some(mode);
             }
-            let src = flow::game_source_language(&cfgmap, lang.as_deref(), &g.path)?
+            let src = flow::effective_source_language(&cfgmap, lang.as_deref(), &g.path)?
                 .ok_or_else(|| anyhow::anyhow!(flow::SOURCE_NOT_DETECTED))?;
             let tgt = target.unwrap_or_else(|| flow::target_language(&cfgmap));
             let mode = match (fresh, replace_saves) {
@@ -1498,7 +1507,7 @@ fn main() -> anyhow::Result<()> {
                 switch_mode(&cfg, &g, mode, None, true)?;
                 cfg.playing.translation_mode = Some(mode);
                 // The plugin's mode parameter follows the choice.
-                let source = flow::game_source_language(&cfg, None, &g.path)?;
+                let source = flow::effective_source_language(&cfg, None, &g.path)?;
                 let mut g_cfg = cfg.clone();
                 rpgt::game_mode::apply(&mut g_cfg, &g);
                 flow::prepare_for_play(
@@ -1559,7 +1568,7 @@ fn switch_mode(
         rpgt::game_mode::save_mode(&game.path, mode)?;
         return Ok(false);
     }
-    let source = flow::game_source_language(cfg, lang, &game.path)?;
+    let source = flow::effective_source_language(cfg, lang, &game.path)?;
     let mut cfg = cfg.clone();
     cfg.playing.translation_mode = Some(mode);
     let done = rpgt::game_mode::switch(

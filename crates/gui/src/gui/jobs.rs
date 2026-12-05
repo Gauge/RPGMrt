@@ -19,8 +19,9 @@ enum AutoFixDone {
 }
 
 impl App {
-    pub(super) const AUTO_FIX_WAIT: &str =
-        "Wait for Auto fix to finish saving or loading its lines.";
+    pub(super) fn auto_fix_wait_reason() -> &'static str {
+        tr_static("game-wait-autofix-io")
+    }
 
     // Taking the session gives the worker exclusive ownership. Its completion
     // is published only after end() (including the seen writer's drop) returns.
@@ -141,7 +142,10 @@ impl App {
                 self.auto_fix_changed(&path, on);
             }
             AutoFixDone::Toggled(_, Err(error)) => {
-                self.settings_error = Some(format!("Could not save Auto fix. {error:#}"));
+                self.settings_error = Some(i18n::tr_args(
+                    "game-error-save-autofix",
+                    &[("error", format!("{error:#}").into())],
+                ));
             }
         }
         self.advance_auto_fix();
@@ -266,6 +270,16 @@ impl App {
                 self.error = None;
             }
         }
+        let (base_translated, base_total) = if kind == JobKind::Translate && !self.again {
+            self.entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .and_then(|entry| entry.progress.as_ref())
+                .filter(|p| !p.unscanned)
+                .map_or((0, 0), |p| (p.translated, p.total))
+        } else {
+            (0, 0)
+        };
         let jobs = if kind == JobKind::Launch {
             &mut self.launch_jobs
         } else {
@@ -279,6 +293,8 @@ impl App {
                 started: std::time::Instant::now(),
                 progress: progress::RunProgress::default(),
                 messages,
+                base_translated,
+                base_total,
             },
         );
         run_worker(kind, tx, ctl, work);
@@ -530,19 +546,7 @@ impl App {
             .is_some_and(|session| !session.playing() && (!session.stopped || session.running))
     }
 
-    /// How long the running job has been going, for the line that says so.
-    pub(super) fn elapsed(&self) -> String {
-        let Some(t) = self
-            .active_game_job()
-            .map(|job| job.started)
-            .or(self.started)
-        else {
-            return String::new();
-        };
-        let s = t.elapsed().as_secs();
-        format!("{:02}:{:02}", s / 60, s % 60)
-    }
-
+    /// Refresh the library on a background worker.
     pub(super) fn refresh_library(&mut self) {
         if let Some(ctl) = &self.library_ctl {
             self.library_dirty = true;
@@ -570,7 +574,7 @@ impl App {
                 refresh_entries(&cfg, &pairs, &tx, &ctl, &mut log)
             }));
             let _ = tx.send(Msg::LibraryDone(
-                result.map_err(|_| "The library refresh thread panicked".into()),
+                result.map_err(|_| i18n::tr("game-error-library-panicked")),
             ));
         });
     }
@@ -608,9 +612,7 @@ where
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             work(tx.clone(), ctl, &mut log)
         }));
-        let result = out.unwrap_or_else(|_| {
-            Err("the worker thread panicked; the log shows how far it got".into())
-        });
+        let result = out.unwrap_or_else(|_| Err(i18n::tr("game-error-worker-panicked")));
         let _ = tx.send(Msg::Done(kind, result));
     });
 }
@@ -652,9 +654,10 @@ impl FollowedGame {
                             })
                             .unwrap_or_else(|error| {
                                 let mut report = runner::BootReport::default();
-                                report
-                                    .problems
-                                    .push(format!("Could not read the game error log: {error:#}"));
+                                report.problems.push(i18n::tr_args(
+                                    "game-error-read-boot-log",
+                                    &[("error", format!("{error:#}").into())],
+                                ));
                                 report
                             });
                     let message = Msg::BootReport {
@@ -684,7 +687,7 @@ impl FollowedGame {
     }
 }
 
-fn refresh_entries(
+pub(super) fn refresh_entries(
     cfg: &Settings,
     pairs: &std::collections::HashMap<PathBuf, (String, String)>,
     tx: &Sender<Msg>,
@@ -693,19 +696,36 @@ fn refresh_entries(
 ) {
     let mut entries = library::discover(cfg);
     for (entry, _) in &mut entries {
-        if let Some((source, target)) = pairs.get(&entry.path) {
-            let mut pair_cfg = cfg.clone();
-            pair_cfg.insert("source_language".into(), source.clone().into());
-            match flow::game_source_language(&pair_cfg, None, &entry.path) {
-                Ok(source) => entry.source = source,
-                Err(error) => log(&format!(
-                    "could not read the source language for {}: {error:#}",
-                    entry.path.display()
-                )),
+        let saved = cache::game_key(&entry.path)
+            .ok()
+            .and_then(|key| cfg.game(&key));
+        let pair = pairs.get(&entry.path).cloned().or_else(|| {
+            saved
+                .filter(|g| g.source_language.is_some() || g.target_language.is_some())
+                .map(|g| {
+                    (
+                        g.source_language.clone().unwrap_or_default(),
+                        g.target_language
+                            .clone()
+                            .unwrap_or_else(|| flow::target_language(cfg)),
+                    )
+                })
+        });
+        if let Some((source, target)) = pair {
+            if !source.trim().is_empty() && !source.eq_ignore_ascii_case("auto") {
+                match flow::game_source_language(cfg, Some(&source), &entry.path) {
+                    Ok(source) => entry.source = source,
+                    Err(error) => log(&format!(
+                        "could not read the source language for {}: {error:#}",
+                        entry.path.display()
+                    )),
+                }
             }
-            entry.target.clone_from(target);
-            let copy = workdir::copy_path_for(&entry.path, target);
-            entry.copy = workdir::has_target_copy(&copy, &entry.path, target).then_some(copy);
+            if !target.trim().is_empty() {
+                entry.target.clone_from(&target);
+                let copy = workdir::copy_path_for(&entry.path, &target);
+                entry.copy = workdir::has_target_copy(&copy, &entry.path, &target).then_some(copy);
+            }
         }
     }
     let _ = tx.send(Msg::Library(
@@ -738,7 +758,8 @@ pub(super) fn scan_on_worker(
     }
     ctl.stage("Scanning game data");
     flow::take_in_translation_files(g, cfg, log);
-    let source = flow::game_source_language(cfg, None, &g.path).map_err(|e| format!("{e:#}"))?;
+    let source =
+        flow::effective_source_language(cfg, None, &g.path).map_err(|e| format!("{e:#}"))?;
     if source.is_none() {
         log(flow::SOURCE_NOT_DETECTED);
     }
@@ -760,6 +781,7 @@ pub(super) fn scan_on_worker(
         refused: progress.refused,
         unscanned: progress.unscanned,
         tokens: progress.tokens,
+        sections: progress.sections,
     })
 }
 
@@ -800,6 +822,45 @@ impl App {
         let hardware = self.translator.hardware.clone();
         let turn = self.translate_turn.clone();
         let guests = self.translate_guests.clone();
+        let default_target = flow::target_language(&cfg);
+        let title_targets: Vec<flow::LibraryTitleTarget> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                e.is_game()
+                    && !e.is_copy
+                    && e.progress
+                        .as_ref()
+                        .and_then(|p| p.title.as_deref())
+                        .is_none()
+            })
+            .filter_map(|e| {
+                let title = library_panel::original_title(e).to_owned();
+                if title.trim().is_empty() {
+                    return None;
+                }
+                let (source_lang, target_lang) = match self.pairs.get(&e.path) {
+                    Some((s, t)) => (s.clone(), t.clone()),
+                    None => (
+                        e.source.clone().unwrap_or_default(),
+                        if e.target.is_empty() {
+                            default_target.clone()
+                        } else {
+                            e.target.clone()
+                        },
+                    ),
+                };
+                if source_lang.is_empty() || source_lang.eq_ignore_ascii_case("auto") {
+                    return None;
+                }
+                Some(flow::LibraryTitleTarget {
+                    path: e.path.clone(),
+                    title,
+                    source_lang,
+                    target_lang,
+                })
+            })
+            .collect();
         // Pressing Translate starts the game for this pair: it
         // moves to the top of Translated now, while it may still be queued.
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == path) {
@@ -811,7 +872,7 @@ impl App {
             let g = detect_on_worker(&path)?;
             // Persist it before waiting for the translator. A first run whose
             // source is still undetected is marked once detection finishes.
-            if let Ok(Some(src)) = flow::game_source_language(&cfg, None, &g.path) {
+            if let Ok(Some(src)) = flow::effective_source_language(&cfg, None, &g.path) {
                 let tgt = flow::target_language(&cfg);
                 if !flow::same_language(&src, &tgt) {
                     crate::pipeline::mark_started(&src, &tgt, &g, log);
@@ -835,6 +896,17 @@ impl App {
             };
             let hardware =
                 hardware.unwrap_or_else(|| std::sync::Arc::new(crate::runtime::Hardware::detect()));
+            if !title_targets.is_empty() && !ctl.cancelled() {
+                for (game_path, title) in flow::translate_library_titles(
+                    &title_targets,
+                    &cfg,
+                    log,
+                    &ctl,
+                    Some((&session, &hardware)),
+                ) {
+                    let _ = tx.send(Msg::LibraryTitle(game_path, title));
+                }
+            }
             ctl.guests = Some(guests);
             flow::enable_live_translation(&g, &cfg, &mut ctl, log)
                 .map_err(|error| format!("{error:#}"))?;
@@ -1446,7 +1518,7 @@ impl App {
                 runner::require_playable(&g.path).map_err(|e| e.to_string())?;
             }
             let source =
-                flow::game_source_language(&cfg, None, &g.path).map_err(|e| e.to_string())?;
+                flow::effective_source_language(&cfg, None, &g.path).map_err(|e| e.to_string())?;
             let wd = flow::prepare_for_play(
                 &g,
                 &cfg,
@@ -1564,8 +1636,8 @@ impl App {
         self.spawn_game(path.clone(), JobKind::Rebuild, move |tx, ctl, log| {
             let game = detect_on_worker(&path)?;
             let target = flow::target_language(&cfg);
-            let source =
-                flow::game_source_language(&cfg, None, &game.path).map_err(|e| format!("{e:#}"))?;
+            let source = flow::effective_source_language(&cfg, None, &game.path)
+                .map_err(|e| format!("{e:#}"))?;
             let copy = if let Some(source) = source {
                 let report =
                     flow::inject_game_with_mode(&game, &cfg, &source, &target, mode, log, &ctl)
@@ -1593,8 +1665,8 @@ impl App {
         self.spawn_game(path.clone(), JobKind::Switch, move |tx, ctl, log| {
             let path = game_path;
             let game = detect_on_worker(&path)?;
-            let source =
-                flow::game_source_language(&cfg, None, &game.path).map_err(|e| format!("{e:#}"))?;
+            let source = flow::effective_source_language(&cfg, None, &game.path)
+                .map_err(|e| format!("{e:#}"))?;
             let done = crate::game_mode::switch(&game, &cfg, to_copy, source.as_deref(), log, &ctl)
                 .map_err(|e| format!("{e:#}"))?;
             let _ = tx.send(Msg::TranslationNotice(path.clone(), done.notice.clone()));
@@ -1622,9 +1694,8 @@ impl App {
         }
     }
 
-    /// The cache surface is this one button. It clears a language pair — the pair
-    /// chosen on the Game row — and one pair is shared by every game that uses
-    /// it, which is why the click asks first before moving the active cache.
+    /// Clear translations for the selected game and its active language pair.
+    /// Other games keep their translation files and cache entries.
     pub(super) fn clear_cache(&mut self) {
         if self.busy() {
             return;
@@ -1637,11 +1708,14 @@ impl App {
         let cfg = self.cfg_form();
         let tgt = flow::target_language(&cfg);
         self.spawn(JobKind::ClearCache, move |tx, _ctl, log| {
-            let src = flow::game_source_language(&cfg, None, &path)
+            let src = flow::effective_source_language(&cfg, None, &path)
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| flow::SOURCE_NOT_DETECTED.to_owned())?;
-            let n = format_count(cache::clear_pair(&src, &tgt).map_err(|e| e.to_string())?);
-            let _ = tx.send(Msg::PairCleared(src.clone(), tgt.clone()));
+            let n = format_count(
+                flow::clear_game_translations(&path, &cfg, &src, &tgt)
+                    .map_err(|e| e.to_string())?,
+            );
+            let _ = tx.send(Msg::GameCleared(path.clone(), src.clone(), tgt.clone()));
             log(&format!(
                 "cleared {n} cached translation(s) for {src} → {tgt}"
             ));
@@ -1788,14 +1862,19 @@ impl App {
                         self.save_game_copy(&path, copy);
                     }
                 }
-                Msg::PairCleared(source, target) => {
+                Msg::GameCleared(path, source, target) => {
                     self.invalidate_pair_disk();
-                    // Every game's lines and edits for the pair are gone.
-                    let pair = PairKey::new(PathBuf::new(), &source, &target);
-                    let other =
-                        |key: &PairKey| key.source != pair.source || key.target != pair.target;
-                    self.untranslated.retain(|key, _| other(key));
-                    self.editor_undo.retain(|key, _| other(key));
+                    let pair = PairKey::new(path.clone(), &source, &target);
+                    self.untranslated.retain(|key, _| *key != pair);
+                    self.editor_undo.retain(|key, _| *key != pair);
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.path == path) {
+                        entry.started = false;
+                        entry.last_started = None;
+                        entry.progress = None;
+                    }
+                    if self.scan.as_ref().is_some_and(|scan| scan.path == path) {
+                        self.scan = None;
+                    }
                 }
                 Msg::AutoFix(result) => self.auto_fix_result(*result),
                 Msg::HandedDone(path, done) => self.handed_done = Some((path, done)),
@@ -1855,24 +1934,52 @@ impl App {
                             refused: info.refused,
                             unscanned: info.unscanned,
                             tokens: info.tokens.clone(),
+                            sections: info.sections.clone(),
                         });
                     }
                     if self
                         .selected_entry()
                         .is_some_and(|entry| entry.path == info.path)
                     {
+                        if self.source.trim().is_empty() || self.source.eq_ignore_ascii_case("auto")
+                        {
+                            if let Some(src) = &info.source {
+                                self.source = display_language(src);
+                            }
+                        }
                         self.scan = Some(info);
                     }
                 }
                 Msg::EntryProgress(mut entry) if !self.library_dirty => {
-                    if let Some(current) = self.entries.iter_mut().find(|e| e.path == entry.path) {
-                        if translating(&self.game_jobs, &entry.path) {
+                    let entry_path = entry.path.clone();
+                    let detected_source = entry.source.clone();
+                    if let Some(current) = self.entries.iter_mut().find(|e| e.path == entry_path) {
+                        if translating(&self.game_jobs, &entry_path) {
                             keep_started(&mut entry, current);
                         }
                         *current = *entry;
                     }
+                    if self
+                        .selected_entry()
+                        .is_some_and(|selected| selected.path == entry_path)
+                        && (self.source.trim().is_empty()
+                            || self.source.eq_ignore_ascii_case("auto"))
+                    {
+                        if let Some(src) = detected_source {
+                            self.source = display_language(&src);
+                        }
+                    }
                 }
                 Msg::EntryProgress(_) => {}
+                Msg::LibraryTitle(path, title) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.path == path) {
+                        let progress = entry.progress.get_or_insert_with(Default::default);
+                        progress.title = Some(title.clone());
+                    }
+                    if let Some(scan) = self.scan.as_mut().filter(|scan| scan.path == path) {
+                        scan.translated_title = Some(title);
+                    }
+                }
                 Msg::Untranslated(pair, left) => {
                     self.untranslated.insert(pair, left);
                 }
@@ -1880,6 +1987,26 @@ impl App {
                 Msg::Hardware(hardware) => self.set_detected_hardware(hardware),
                 Msg::Local(services) => self.translator.local = Some(services),
                 Msg::ConnectionSelected(changes) => self.apply_connection(changes),
+                Msg::ConnectionModels(id, models) => {
+                    self.translator.online_connections.insert(id.clone());
+                    self.translator.connection_models.insert(id, models);
+                }
+                Msg::PickerAvailability(available) => {
+                    self.picker_available = Some(available);
+                }
+                Msg::FolderPicked(path) => {
+                    self.picking_folder = false;
+                    if let Some(path) = path {
+                        self.start_library_folder(path.to_string_lossy().into_owned(), ctx);
+                    }
+                }
+                Msg::GgufPicked(path) => {
+                    self.picking_gguf = false;
+                    if let Some(path) = path {
+                        self.translator.own.input = path.to_string_lossy().into_owned();
+                        self.start_add_model();
+                    }
+                }
                 Msg::EndpointReady => {
                     self.translator.tested = true;
                     if !self.translator.connecting {
@@ -2120,23 +2247,70 @@ impl App {
         }
     }
 
-    /// Show a running Translate's title answer as soon as it is cached.
+    /// Show a running Translate's title answer and live line progress as soon
+    /// as they arrive, so Library rows update in real time.
     fn apply_live_titles(&mut self) {
-        let titles: Vec<_> = self
+        let updates: Vec<_> = self
             .game_jobs
             .iter()
             .filter(|(_, job)| job.kind == JobKind::Translate)
-            .filter_map(|(path, job)| Some((path.clone(), job.ctl.snapshot().title?)))
+            .map(|(path, job)| {
+                (
+                    path.clone(),
+                    job.base_translated,
+                    job.base_total,
+                    job.ctl.snapshot(),
+                )
+            })
             .collect();
-        for (path, title) in titles {
+        for (path, base_translated, base_total, snapshot) in updates {
+            let (sec_done, sec_total): (usize, usize) = snapshot
+                .sections
+                .progress
+                .iter()
+                .fold((0, 0), |(d, t), r| (d + r.done.min(r.total), t + r.total));
+            let (live_translated, live_total) = if sec_total > 0 {
+                (sec_done, sec_total)
+            } else {
+                let translated = base_translated.saturating_add(snapshot.translated);
+                let total = base_total
+                    .max(base_translated.saturating_add(snapshot.pending))
+                    .max(translated);
+                (translated, total)
+            };
             if let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == path) {
                 let progress = entry.progress.get_or_insert_with(Default::default);
-                if progress.title.as_deref() != Some(title.as_str()) {
-                    progress.title = Some(title.clone());
+                if let Some(title) = snapshot.title.as_deref() {
+                    if progress.title.as_deref() != Some(title) {
+                        progress.title = Some(title.to_owned());
+                    }
+                }
+                if sec_total > 0 {
+                    progress.sections = snapshot.sections.clone();
+                }
+                if live_total > 0
+                    && (sec_total > 0 || snapshot.translated > 0 || snapshot.pending > 0)
+                {
+                    progress.total = live_total;
+                    progress.translated = live_translated.min(live_total);
+                    progress.unscanned = false;
                 }
             }
             if let Some(scan) = self.scan.as_mut().filter(|scan| scan.path == path) {
-                scan.translated_title = Some(title);
+                if let Some(title) = snapshot.title {
+                    scan.translated_title = Some(title);
+                }
+                if sec_total > 0 {
+                    scan.sections = snapshot.sections;
+                }
+                if live_total > 0
+                    && (sec_total > 0 || snapshot.translated > 0 || snapshot.pending > 0)
+                {
+                    scan.unique = live_total;
+                    scan.cached = live_translated.min(live_total);
+                    scan.pending = live_total.saturating_sub(scan.cached);
+                    scan.unscanned = false;
+                }
             }
         }
     }
@@ -2314,30 +2488,22 @@ impl App {
 }
 
 impl App {
-    pub(super) fn job_line(&self, s: &pipeline::Snapshot) -> String {
-        let phase = self.visible_phase();
-        let what = match phase {
-            JobKind::Scan | JobKind::Inject => format!(
-                "{} of {} files",
-                format_count(s.done),
-                format_count(s.total)
-            ),
-            JobKind::Translate if progress::is_lookahead(s) => s.stage.clone(),
-            JobKind::Translate if progress::is_batch(s) => {
-                format!("batch {}/{}", format_count(s.done), format_count(s.total))
-            }
-            _ => s.stage.clone(),
-        };
-        format!("{} · {} · {what}", phase.label(), self.elapsed())
-    }
-
     pub(super) fn snapshot(&self) -> pipeline::Snapshot {
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         if self.screenshot_scene("translating")
+            || self.screenshot_scene("translating-switch")
             || self.screenshot_scene("autofix-translating")
             || self.screenshot_scene("autofix-together")
+            || self.screenshot_scene("activity-badge")
         {
-            return screenshots::translation_preview(self.screenshot_scene("autofix-together"));
+            let mut snap = screenshots::translation_preview(
+                self.screenshot_scene("autofix-together")
+                    || self.screenshot_scene("autofix-translating"),
+            );
+            if self.screenshot_scene("translating-switch") {
+                snap.stage = "Switching to Index-Translate 9B…".into();
+            }
+            return snap;
         }
         self.active_game_job()
             .map(|job| &job.ctl)

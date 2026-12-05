@@ -78,13 +78,13 @@ GE-Proton is a community build of Proton. RPGT uses it like Valve's.
 3. Start **ProtonUp-Qt**, choose your Steam install at the top, press
    **Add version**, choose **GE-Proton** and the newest version, then
    **Install**.
-4. In RPGT, press **Check again**. **Settings → Playing games → Proton**
+4. In RPGT, press **Check again**. **Settings → Playing → Proton**
    lists it; **Newest installed** picks the newest stable build.
 
 ## Gamescope
 
 Linux only, and optional. Gamescope is needed only if you turn on
-**Settings → Playing games → Gamescope**. Without it, games open in a normal
+**Settings → Playing → Gamescope**. Without it, games open in a normal
 window.
 
 RPGT looks for `gamescope` on your `PATH`, so install your distribution's
@@ -155,14 +155,14 @@ sets up Self Host, so normally there is nothing to do. This section is the
 fallback for when that doesn't work: the PC has no internet, the download
 failed or didn't match its checksum, or antivirus removed the files. If
 Windows already has the runtime, Self Host uses that copy. Otherwise RPGT
-says "The model server needs the Microsoft Visual C++ Redistributable (x64)."
+says "Translation software needs the Microsoft Visual C++ Redistributable (x64)."
 Local and External connections still work.
 
 1. Download the **x64** installer from Microsoft:
    `https://aka.ms/vc14/vc_redist.x64.exe`
    (Microsoft's permalink for the latest supported x64 version, listed on its
    "Latest supported Visual C++ Redistributable downloads" page). RPGT's
-   **Download it from Microsoft** button opens the same link.
+   **Download from Microsoft** button opens the same link.
    Or, in a terminal: `winget install Microsoft.VCRedist.2015+.x64`
 2. Run it and click **Install**. Windows asks for administrator approval.
 3. In RPGT, press **Check again**. Self Host setup carries on.
@@ -211,7 +211,7 @@ less than 5 GB free. A model download can be several GB, and so can a working
 copy of a large game, so either may fail when space runs out.
 
 - The data folder is `~/.rpg-translator` on Linux and `%LOCALAPPDATA%\RPGMrt` on
-  Windows (**Settings → RPGT data → Open** shows it and its size).
+  Windows (**Settings → Activity and storage → RPGT data → Open** shows it and its size).
 - Free space on that drive, or remove models you no longer use
   (**Translator → Self Host**).
 - Press **Check again** afterwards.

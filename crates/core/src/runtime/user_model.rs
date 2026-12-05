@@ -93,23 +93,65 @@ pub struct UserFile {
     pub cpu_fallback: Option<String>,
 }
 
+/// Structured user-model errors so the GUI can localize them while the CLI
+/// prints the exact English message via `Display`.
+#[derive(Debug)]
+pub enum UserModelError {
+    Missing { path: PathBuf },
+    Changed { path: PathBuf },
+    NotFound { id: String },
+    Removed { id: String },
+    NotAFile { path: PathBuf },
+    ContextTooSmall { context: u64, minimum: u64 },
+    Cancelled,
+}
+
+impl std::fmt::Display for UserModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { path } => write!(
+                f,
+                "{} is missing. Add it again under Translator → Self Host → Your models.",
+                path.display()
+            ),
+            Self::Changed { path } => write!(
+                f,
+                "{} changed after it was added. Add it again so RPGT can check it.",
+                path.display()
+            ),
+            Self::NotFound { id } => write!(f, "No added model has the ID {id}"),
+            Self::Removed { id } => write!(
+                f,
+                "The added model {id} was removed from Your models. Choose another translator."
+            ),
+            Self::NotAFile { path } => write!(f, "{} is not a file", path.display()),
+            Self::ContextTooSmall { context, minimum } => write!(
+                f,
+                "This model has a context of {context} tokens. RPGT needs at least {minimum}."
+            ),
+            Self::Cancelled => f.write_str("Adding the model was cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for UserModelError {}
+
 impl UserFile {
     /// Refuse a file that changed after it was checked: its settings and
     /// recognition belong to the bytes that were hashed.
     pub(super) fn verify(&self) -> Result<()> {
-        let metadata = std::fs::metadata(&self.path).with_context(|| {
-            format!(
-                "{} is missing. Add it again under Translator → Self Host → Your models.",
-                self.path.display()
-            )
+        let metadata = std::fs::metadata(&self.path).with_context(|| UserModelError::Missing {
+            path: self.path.clone(),
         })?;
-        ensure!(
-            metadata.is_file()
-                && metadata.len() == self.bytes
-                && modified_ms(&metadata) == self.modified_ms,
-            "{} changed after it was added. Add it again so RPGT can check it.",
-            self.path.display()
-        );
+        if !(metadata.is_file()
+            && metadata.len() == self.bytes
+            && modified_ms(&metadata) == self.modified_ms)
+        {
+            return Err(UserModelError::Changed {
+                path: self.path.clone(),
+            }
+            .into());
+        }
         Ok(())
     }
 }
@@ -189,7 +231,7 @@ pub fn remove(app_dir: &Path, id: &str) -> Result<UserModel> {
             .models
             .iter()
             .position(|model| model.id == id)
-            .with_context(|| format!("No added model has the ID {id}"))?;
+            .ok_or_else(|| UserModelError::NotFound { id: id.to_owned() })?;
         Ok(registry.models.remove(index))
     })
 }
@@ -219,9 +261,7 @@ pub(super) fn entry(app_dir: &Path, id: &str) -> Result<&'static CatalogueEntry>
         .models
         .into_iter()
         .find(|model| model.id == id)
-        .with_context(|| {
-            format!("The added model {id} was removed from Your models. Choose another translator.")
-        })?;
+        .ok_or_else(|| UserModelError::Removed { id: id.to_owned() })?;
     let entry: &'static CatalogueEntry = Box::leak(Box::new(model.entry()));
     cache().lock().expect("user model cache").insert(key, entry);
     Ok(entry)
@@ -519,22 +559,27 @@ pub fn add_with(
     progress: &mut dyn FnMut(AddStep) -> ControlFlow<()>,
     load: &mut LoadCheck<'_>,
 ) -> Result<UserModel> {
-    let cancelled = || anyhow::anyhow!("Adding the model was cancelled");
+    let cancelled = || anyhow::Error::new(UserModelError::Cancelled);
     let path = crate::library::expand_tilde(&path.to_string_lossy());
     let path = path
         .canonicalize()
         .with_context(|| format!("Could not open {}", path.display()))?;
     let metadata = std::fs::metadata(&path)?;
-    ensure!(metadata.is_file(), "{} is not a file", path.display());
+    if !metadata.is_file() {
+        return Err(UserModelError::NotAFile { path }.into());
+    }
     if progress(AddStep::Reading).is_break() {
         return Err(cancelled());
     }
     let info = gguf::read(&path)?;
     let context = info.context_length.unwrap_or(MINIMUM_CONTEXT);
-    ensure!(
-        context >= MINIMUM_CONTEXT,
-        "This model has a context of {context} tokens. RPGT needs at least {MINIMUM_CONTEXT}."
-    );
+    if context < MINIMUM_CONTEXT {
+        return Err(UserModelError::ContextTooSmall {
+            context,
+            minimum: MINIMUM_CONTEXT,
+        }
+        .into());
+    }
     let sha256 = hash(&path, metadata.len(), progress)?.ok_or_else(cancelled)?;
     let recognition = recognise(&sha256, &info)?;
     let mut model = UserModel {

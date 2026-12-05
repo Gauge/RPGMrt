@@ -1711,6 +1711,95 @@ fn games_seen_in(dir: &Path, source_lang: &str, target_lang: &str) -> Result<Has
     Ok(games)
 }
 
+/// Clear one game's translations for `(source_lang, target_lang)`: its lines
+/// in the shared pair cache, its location overrides, its Auto fix tally, and
+/// its started marker. Other games keep their entries and files, and every
+/// modified file is backed up on the same filesystem first.
+pub fn clear_game(
+    game: &Path,
+    source_lang: &str,
+    target_lang: &str,
+    hashes: &HashSet<String>,
+) -> Result<usize> {
+    anyhow::ensure!(
+        lang::canonical_lang_key(source_lang) != "unknown",
+        "source language not detected yet"
+    );
+    clear_game_in(&config::cache_dir(), game, source_lang, target_lang, hashes)
+}
+
+fn clear_game_in(
+    dir: &Path,
+    game: &Path,
+    source_lang: &str,
+    target_lang: &str,
+    hashes: &HashSet<String>,
+) -> Result<usize> {
+    let path = dir.join(lang::cache_file_name(source_lang, target_lang));
+    let _lock = lock_pair(&path)?;
+    let key = game_key(game)?;
+    let name = started_name(game);
+    let prefix = format!("/{key}/");
+    let mut removed_keys = HashSet::new();
+
+    for pair in std::iter::once(path.clone()).chain(legacy_paths(&path, source_lang, target_lang)) {
+        if let Some(body) = read_body(&pair)? {
+            let matching: Vec<String> = body
+                .entries
+                .keys()
+                .filter(|k| hashes.contains(*k))
+                .cloned()
+                .collect();
+            if !matching.is_empty() {
+                backup_bytes(&pair, "cleared", &body.bytes)?;
+                let mut kept = body.entries.clone();
+                for k in &matching {
+                    kept.shift_remove(k);
+                    removed_keys.insert(k.clone());
+                }
+                write_cache(&pair, &kept, Some(&body), None)?;
+            }
+        }
+        if let Some(text) = read_seen(&pair)? {
+            let mut changed = false;
+            let kept_lines: Vec<&str> = seen_names(&text)
+                .filter(|line| {
+                    let is_this_game = line.starts_with(&prefix) || *line == name;
+                    if is_this_game {
+                        changed = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            if changed {
+                let sidecar_path = sidecar(&pair);
+                backup_bytes(&sidecar_path, "cleared", text.as_bytes())?;
+                let mut out = kept_lines.join("\n");
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                config::atomic_write(&sidecar_path, out.as_bytes()).with_context(|| {
+                    format!("could not update started games {}", sidecar_path.display())
+                })?;
+            }
+        }
+    }
+
+    let mut override_count = 0;
+    let override_file = override_dir(&path).join(format!("{key}.json"));
+    if override_file.try_exists()? {
+        override_count = read_overrides(&override_file)?.len();
+        retire(&override_file, "cleared")?;
+    }
+    let autofixed_file = autofixed_dir(&path).join(format!("{key}.json"));
+    if autofixed_file.try_exists()? {
+        retire(&autofixed_file, "cleared")?;
+    }
+    Ok(removed_keys.len() + override_count)
+}
+
 /// Clear one active pair. Keep its old files as backups, and leave other pairs alone.
 pub fn clear_pair(source_lang: &str, target_lang: &str) -> Result<usize> {
     anyhow::ensure!(
@@ -2628,5 +2717,62 @@ mod tests {
         let error = games_seen_in(&dir.0, "ko", "en").unwrap_err().to_string();
         assert!(error.contains("version 2"), "{error}");
         assert!(note_game_in(&dir.0, "ko", "en", "Another").is_err());
+    }
+
+    #[test]
+    fn clear_game_removes_only_that_games_entries_and_keeps_other_games_and_backups() {
+        let dir = crate::platform::tests::TestDir::new();
+        let game_a = dir.0.join("GameA");
+        let game_b = dir.0.join("GameB");
+        fs::create_dir_all(&game_a).unwrap();
+        fs::create_dir_all(&game_b).unwrap();
+
+        let pair = dir.0.join(lang::cache_file_name("Japanese", "English"));
+        let mut cache = TranslationCache::at(pair.clone(), "Japanese", "English").unwrap();
+        cache.put("ゲームAの台詞", "Line from game A");
+        cache.put("ゲームBの台詞", "Line from game B");
+        cache.flush().unwrap();
+
+        let key_a = game_key(&game_a).unwrap();
+        let key_b = game_key(&game_b).unwrap();
+        write_started(&dir.0, "Japanese", "English", "GameA", Some(&key_a)).unwrap();
+        write_started(&dir.0, "Japanese", "English", "GameB", Some(&key_b)).unwrap();
+
+        let ov_dir = override_dir(&pair);
+        fs::create_dir_all(&ov_dir).unwrap();
+        let ov_a = ov_dir.join(format!("{key_a}.json"));
+        let ov_b = ov_dir.join(format!("{key_b}.json"));
+        let sample_ov = serde_json::json!({
+            "version": 1,
+            "entries": {
+                "loc1": { "source": crate::rpgmaker::text_key("ゲームAの台詞"), "entry": { "t": "Override A", "meta": { "pass": "manual", "reviewed": true } } }
+            }
+        });
+        fs::write(&ov_a, serde_json::to_vec(&sample_ov).unwrap()).unwrap();
+        fs::write(&ov_b, serde_json::to_vec(&sample_ov).unwrap()).unwrap();
+
+        let hashes_a = HashSet::from([crate::rpgmaker::text_key("ゲームAの台詞")]);
+        let cleared = clear_game_in(&dir.0, &game_a, "Japanese", "English", &hashes_a).unwrap();
+        assert_eq!(cleared, 2); // 1 shared line + 1 override
+
+        // Game A's shared line and override are gone; Game B's remain intact.
+        let reloaded = TranslationCache::at(pair.clone(), "Japanese", "English").unwrap();
+        assert_eq!(reloaded.get("ゲームAの台詞"), None);
+        assert_eq!(reloaded.get("ゲームBの台詞"), Some("Line from game B"));
+        assert!(!ov_a.exists());
+        assert!(ov_b.exists());
+
+        // Started list keeps Game B and drops Game A.
+        let seen =
+            StartedGames::from_records(games_seen_in(&dir.0, "Japanese", "English").unwrap());
+        assert!(!seen.matches(&game_a, true));
+        assert!(seen.matches(&game_b, true));
+
+        // Backups were created on disk for the pair cache and Game A's override.
+        let has_cache_backup = fs::read_dir(&dir.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains(".cleared-"));
+        assert!(has_cache_backup, "pair cache backup must be kept");
     }
 }

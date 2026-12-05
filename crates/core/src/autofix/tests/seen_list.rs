@@ -315,14 +315,52 @@ fn the_card_says_where_the_lines_come_from_and_how_long_is_left() {
     );
     let progress = session.progress(Instant::now());
     assert_eq!((progress.done, progress.total), (12, 40));
-    assert_eq!(
-        progress.sections.current.as_ref().unwrap().place.as_deref(),
-        Some("this map")
-    );
     let section = progress.sections.current.as_ref().unwrap();
-    assert_eq!(section.section, pipeline::Section::Area);
     assert_eq!(section.time_left.map(|time| time.as_secs()), Some(112));
+    let screen = progress.sections.get(pipeline::Section::OnScreen).unwrap();
+    assert_eq!((screen.done, screen.total, screen.queued), (12, 40, 28));
     assert!(!progress.finishing);
+}
+
+#[test]
+fn queued_and_failed_lines_land_in_their_section_or_screen() {
+    use crate::pipeline::{Section, SectionRank};
+    struct EmptyAssets;
+    impl crate::engine::AssetIndex for EmptyAssets {
+        fn is_asset(&self, _value: &str) -> bool {
+            false
+        }
+    }
+    static EMPTY: EmptyAssets = EmptyAssets;
+    let game_dir = crate::platform::tests::TestDir::new();
+    let mut ex = crate::extract::Extraction::new(&EMPTY);
+    ex.sections
+        .insert("MenuLabel".into(), SectionRank::base(Section::Menus));
+    ex.sections
+        .insert("HeroLine".into(), SectionRank::base(Section::Story));
+    ex.sections
+        .insert("VillainLine".into(), SectionRank::base(Section::Story));
+    ex.sections
+        .insert("OtherLine".into(), SectionRank::base(Section::Other));
+    let mut session = Session::preview(game_dir.0.clone(), 0, 0, 0);
+    session.scan.seed_for_test(ex);
+
+    let now = Instant::now();
+    session.queue.offer(area_item("MenuLabel".into()), now);
+    session.queue.offer(area_item("HeroLine".into()), now);
+    session.queue.offer(line("RuntimeHud", true), now);
+    session.queue.couldnt.push("VillainLine".into());
+    session.queue.couldnt.push("RuntimeFail".into());
+
+    let progress = session.progress(now);
+    let menus = progress.sections.get(Section::Menus).unwrap();
+    let story = progress.sections.get(Section::Story).unwrap();
+    let other = progress.sections.get(Section::Other).unwrap();
+    let screen = progress.sections.get(Section::OnScreen).unwrap();
+    assert_eq!((menus.queued, menus.failed), (1, 0));
+    assert_eq!((story.queued, story.failed), (1, 1));
+    assert_eq!((other.queued, other.failed), (0, 0));
+    assert_eq!((screen.queued, screen.failed), (1, 1));
 }
 
 /// A store that takes a while to write, like a large translation file.

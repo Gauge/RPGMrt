@@ -190,6 +190,64 @@ fn source_from_evidence(
         .or_else(|| known_target.then(|| target.to_owned()))
 }
 
+/// Collect up to `limit` translatable lines from a Unity game for fast local
+/// source-language detection during Library scanning. Uses already-saved play
+/// or shipped lines when available, otherwise reads assets until `limit` lines
+/// are seen (or `ctl` is cancelled).
+pub(crate) fn sample_lines(game: &Game, limit: usize, ctl: &Ctl) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    for line in super::lines::read(&game.path)? {
+        if lines.len() >= limit {
+            return Ok(lines);
+        }
+        let text = Coded::new(&super::lines::display(&line)).text;
+        if crate::engine::is_translatable(&text) {
+            lines.push(text);
+        }
+    }
+    if let Some(record) = read(&game.path)? {
+        for line in record.lines {
+            if lines.len() >= limit {
+                return Ok(lines);
+            }
+            let text = Coded::new(&super::lines::display(&line)).text;
+            if crate::engine::is_translatable(&text) {
+                lines.push(text);
+            }
+        }
+    }
+    if lines.len() >= limit {
+        return Ok(lines);
+    }
+    let seen = std::sync::atomic::AtomicUsize::new(lines.len());
+    let report = assets::read_game_until(
+        &game.path,
+        Options {
+            source_locale: None,
+            locale_key: None,
+            is_translatable: &|text| {
+                let text = Coded::new(text).text;
+                if crate::engine::is_translatable(&text) {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            },
+        },
+        &|| ctl.cancelled() || seen.load(std::sync::atomic::Ordering::Relaxed) >= limit,
+    );
+    ensure!(!ctl.cancelled(), "scan cancelled");
+    lines.extend(
+        report
+            .lines
+            .into_iter()
+            .take(limit.saturating_sub(lines.len()))
+            .map(|line| Coded::new(&line.display_text()).text),
+    );
+    Ok(lines)
+}
+
 /// The languages of the game's text, the likeliest first. Each has its own
 /// script. Keeps none of the text.
 pub(super) fn languages(game: &Game, target: &str, ctl: &Ctl) -> Result<Vec<String>> {

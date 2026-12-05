@@ -191,6 +191,7 @@ pub struct Queue {
     handed: Vec<Item>,
     since: Option<Instant>,
     fixed: usize,
+    fixed_lines: Vec<String>,
     couldnt: Vec<String>,
     /// Lines not asked this session, by reason.
     skipped: Skipped,
@@ -374,6 +375,7 @@ impl Queue {
         }
         self.in_flight.clear();
         self.fixed += result.fixed.len();
+        self.fixed_lines.extend(result.fixed.iter().cloned());
         self.couldnt.extend(result.failed.iter().cloned());
         self.skip_all(&result.skipped);
     }
@@ -524,27 +526,6 @@ pub struct Progress {
     pub stopped: bool,
     pub lines_per_minute: Option<usize>,
     pub sections: pipeline::Sections,
-}
-
-/// How the card names an area.
-pub(crate) fn area_words(area: &Area) -> String {
-    match area {
-        Area::Map(_) => "this map".into(),
-        Area::Scene(scene) => match scene.as_str() {
-            "Scene_Item" => "the item menu".into(),
-            "Scene_Skill" => "the skill menu".into(),
-            "Scene_Equip" => "the equipment menu".into(),
-            "Scene_Status" => "the status menu".into(),
-            "Scene_Options" => "the options".into(),
-            "Scene_Save" | "Scene_Load" => "the save menu".into(),
-            "Scene_Shop" => "the shop".into(),
-            "Scene_Battle" => "the battle".into(),
-            "Scene_Menu" => "the main menu".into(),
-            "Scene_Title" => "the title screen".into(),
-            "Scene_GameEnd" => "the game end menu".into(),
-            _ => "a menu".into(),
-        },
-    }
 }
 
 /// The background read of the load-time log's mismatches.
@@ -847,39 +828,69 @@ impl Session {
         let left = self.queue.counts().queued;
         let processed = tally.done.saturating_sub(self.base.done);
         let done = processed + self.carried;
-        use pipeline::Section::{Area, OnScreen};
-        let mut sections = pipeline::Sections::with_sections([OnScreen, Area]);
-        let screen_done =
-            (tally.screen_done.saturating_sub(self.base.screen_done) + self.carried).min(done);
-        let screen_left = self.queue.screen_waiting;
-        sections.count(OnScreen).done = screen_done;
-        sections.count(OnScreen).total = screen_done + screen_left;
-        sections.count(Area).done = done - screen_done;
-        sections.count(Area).total = done - screen_done + left.saturating_sub(screen_left);
+        let map = self
+            .scan
+            .current()
+            .map(|scan| pipeline::section_map(&scan.ex))
+            .unwrap_or_default();
+        let sec_of = |text: &str| {
+            map.get(text)
+                .copied()
+                .unwrap_or(pipeline::Section::OnScreen)
+        };
+        let mut sections = pipeline::Sections::standard();
+        for item in self
+            .queue
+            .pending
+            .iter()
+            .chain(&self.queue.in_flight)
+            .chain(&self.queue.handed)
+        {
+            let key = item.source.as_deref().unwrap_or(item.text.as_str());
+            let sec = sec_of(key);
+            let row = sections.count(sec);
+            row.queued += 1;
+            if sec == pipeline::Section::OnScreen {
+                row.total += 1;
+            }
+        }
+        for text in &self.queue.couldnt {
+            let sec = sec_of(text);
+            let row = sections.count(sec);
+            row.failed += 1;
+            if sec == pipeline::Section::OnScreen {
+                row.total += 1;
+            }
+        }
+        for text in &self.queue.fixed_lines {
+            let sec = sec_of(text);
+            let row = sections.count(sec);
+            row.done += 1;
+            if sec == pipeline::Section::OnScreen {
+                row.total += 1;
+            }
+        }
+        let extra_fixed = self
+            .queue
+            .fixed
+            .saturating_sub(self.queue.fixed_lines.len());
+        if extra_fixed > 0 {
+            let row = sections.count(pipeline::Section::OnScreen);
+            row.done += extra_fixed;
+            row.total += extra_fixed;
+        }
         let elapsed = now.saturating_duration_since(self.started);
         let speed =
             (processed > 0 && !elapsed.is_zero()).then(|| processed as f64 / elapsed.as_secs_f64());
-        if !self.stopped {
-            let current = self
-                .queue
-                .in_flight
-                .first()
-                .or_else(|| self.queue.pending.front())
-                .or_else(|| self.queue.handed.first());
-            if let Some(item) = current {
-                sections.work(
-                    if item.seen { OnScreen } else { Area },
-                    self.areas
-                        .first()
-                        .map(|area| match (area, &self.map_place) {
-                            (crate::autofix::Area::Map(id), Some((map, place))) if id == map => {
-                                place.clone()
-                            }
-                            _ => area_words(area),
-                        }),
-                    speed,
-                );
-            }
+        if !self.stopped && left > 0 {
+            let time_left = speed
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .and_then(|s| Duration::try_from_secs_f64(left as f64 / s).ok());
+            sections.current = Some(pipeline::CurrentWork {
+                section: pipeline::Section::OnScreen,
+                place: None,
+                time_left,
+            });
         }
         Progress {
             done,
@@ -1587,18 +1598,18 @@ pub fn prewarm(
     Ok(Some(crate::flow::translator_name(cfg)))
 }
 
-/// Whether Auto fix is on for a game: its own remembered choice, else on for
-/// a game with any translation unless the setting or the hardware says no.
+/// Whether Auto fix is on for a game: its own remembered choice, else on by
+/// default unless the setting or the hardware says no.
 pub fn enabled_for(
     cfg: &Settings,
     game_key: &str,
-    translated: bool,
+    _translated: bool,
     hardware_blocked: bool,
 ) -> bool {
     if let Some(choice) = cfg.game(game_key).and_then(|game| game.auto_fix) {
         return choice;
     }
-    cfg.playing.auto_fix_default.unwrap_or(true) && translated && !hardware_blocked
+    cfg.playing.auto_fix_default.unwrap_or(true) && !hardware_blocked
 }
 
 #[cfg(test)]

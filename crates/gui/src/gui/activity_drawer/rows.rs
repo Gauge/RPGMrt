@@ -1,6 +1,6 @@
 //! Variable-height indexing and layout for the Activity rows.
 
-use super::{GameTitles, Title, BLUE, DIM, GREEN, INK, MUTED, RED, VIOLET, YELLOW};
+use super::{i18n, GameTitles, Title, BLUE, DIM, GREEN, INK, MUTED, RED, VIOLET, YELLOW};
 use crate::activity::{ActivityEvent, ActivityKind, Location, TranslationResult};
 use egui::text::LayoutJob;
 use egui::{pos2, vec2, Color32, FontId, Rect, Stroke};
@@ -171,7 +171,7 @@ pub(super) fn draw_row(
                 .to_string()
         })
         .unwrap_or_else(|| event.time.to_string());
-    let (tag, color) = match &event.kind {
+    let (tag_key, color) = match &event.kind {
         ActivityKind::Translation(line)
             if matches!(
                 line.result,
@@ -181,13 +181,13 @@ pub(super) fn draw_row(
                     | TranslationResult::Refused
             ) =>
         {
-            ("NOTE", YELLOW)
+            ("activity-tag-note", YELLOW)
         }
-        ActivityKind::Translation(_) => ("TRANSLATED", GREEN),
-        ActivityKind::Ai(_) => ("AI", BLUE),
-        ActivityKind::Gameplay(_) => ("GAMEPLAY", VIOLET),
-        ActivityKind::Problem(_) => ("PROBLEM", RED),
-        ActivityKind::App(_) => ("APP", MUTED),
+        ActivityKind::Translation(_) => ("activity-tag-translated", GREEN),
+        ActivityKind::Ai(_) => ("activity-tag-ai", BLUE),
+        ActivityKind::Gameplay(_) => ("activity-tag-gameplay", VIOLET),
+        ActivityKind::Problem(_) => ("activity-tag-problem", RED),
+        ActivityKind::App(_) => ("activity-tag-app", MUTED),
     };
     let anchor = at + vec2(14.0, 5.0);
     painter.text(
@@ -197,7 +197,7 @@ pub(super) fn draw_row(
         FontId::monospace(11.5),
         DIM,
     );
-    let tag = painter.layout_no_wrap(tag.into(), FontId::proportional(11.0), color);
+    let tag = painter.layout_no_wrap(i18n::tr(tag_key), FontId::proportional(11.0), color);
     let tag_at = anchor + vec2(80.0, 0.0);
     painter.rect_filled(
         Rect::from_min_size(tag_at, tag.size() + vec2(12.0, 4.0)),
@@ -229,8 +229,25 @@ pub(super) fn draw_row(
     );
     game_text.wrap.max_width = 120.0;
     game_text.wrap.max_rows = 1;
+    let max_tag_w = [
+        "activity-tag-note",
+        "activity-tag-translated",
+        "activity-tag-ai",
+        "activity-tag-gameplay",
+        "activity-tag-problem",
+        "activity-tag-app",
+    ]
+    .into_iter()
+    .map(|key| {
+        painter
+            .layout_no_wrap(i18n::tr(key), FontId::proportional(11.0), color)
+            .size()
+            .x
+    })
+    .fold(0.0_f32, f32::max);
+    let game_offset = (80.0 + max_tag_w + 12.0 + 12.0).max(186.0);
     let game = painter.layout_job(game_text);
-    let game_at = anchor + vec2(186.0, 0.0);
+    let game_at = anchor + vec2(game_offset, 0.0);
     let title_rect = Rect::from_min_size(game_at, vec2(120.0, game.size().y));
     painter.galley(game_at, game, MUTED);
     if event.game.is_some() {
@@ -242,12 +259,16 @@ pub(super) fn draw_row(
         .on_hover_text(title.plain());
     }
 
-    let left = anchor.x + 316.0;
+    let left = anchor.x + game_offset + 130.0;
     let mut message = message_text(&event.kind);
     if let Some(copy) = &event.working_copy {
+        append(&mut message, " · ", DIM);
         append(
             &mut message,
-            &format!(" · Working copy: {}", copy.display()),
+            &i18n::tr_args(
+                "activity-row-working-copy",
+                &[("path", copy.display().to_string().into())],
+            ),
             DIM,
         );
     }
@@ -271,7 +292,7 @@ pub(super) fn draw_row(
     );
     let msg = text_ui.add(egui::Label::new(galley).selectable(true));
     msg.context_menu(|ui| {
-        if ui.button("Copy row").clicked() {
+        if ui.button(i18n::tr("activity-row-copy")).clicked() {
             ui.ctx().copy_text(event.to_string());
             ui.close_menu();
         }
@@ -325,18 +346,37 @@ fn message_text(kind: &ActivityKind) -> LayoutJob {
                 line.translation.as_deref(),
                 &line.location,
             );
-            let (result, color) = match line.result {
+            let (result, color) = match &line.result {
                 TranslationResult::Accepted => ("✓".into(), GREEN),
-                TranslationResult::QualityEdited { .. } => ("Quality edit · ✓".into(), GREEN),
-                TranslationResult::Improved { ref reason, .. } => {
-                    (format!("✓ Improved · {reason}"), GREEN)
+                TranslationResult::QualityEdited { .. } => {
+                    (i18n::tr("activity-result-quality-edited"), GREEN)
                 }
-                TranslationResult::FixedOnRetry => ("fixed on retry · ✓".into(), GREEN),
-                TranslationResult::KeptUnchanged { .. } => (format!("{} · ✓", line.result), YELLOW),
-                TranslationResult::Partial | TranslationResult::Refused => {
-                    (line.result.to_string(), YELLOW)
+                TranslationResult::Improved { reason, .. } => (
+                    i18n::tr_args(
+                        "activity-result-improved",
+                        &[("reason", reason.as_str().into())],
+                    ),
+                    GREEN,
+                ),
+                TranslationResult::FixedOnRetry => {
+                    (i18n::tr("activity-result-fixed-on-retry"), GREEN)
                 }
-                TranslationResult::Failed { .. } => (line.result.to_string(), RED),
+                TranslationResult::KeptUnchanged { reason } => (
+                    i18n::tr_args(
+                        "activity-result-kept-unchanged",
+                        &[("reason", reason.as_str().into())],
+                    ),
+                    YELLOW,
+                ),
+                TranslationResult::Partial => (i18n::tr("activity-result-partial"), YELLOW),
+                TranslationResult::Refused => (i18n::tr("activity-result-refused"), YELLOW),
+                TranslationResult::Failed { reason } => (
+                    i18n::tr_args(
+                        "activity-result-failed",
+                        &[("reason", reason.as_str().into())],
+                    ),
+                    RED,
+                ),
             };
             append(&mut job, "  ·  ", DIM);
             append(&mut job, &result, color);

@@ -20,7 +20,7 @@ pub use catalogue::{
     prompt_profile, synthetic_reference, test_connection_pair, test_managed_pair,
     BenchmarkEvidence, CatalogueEntry, Fit, HardwareMatch, LanguagePair, Licence,
     LicenceAcceptance, ManagedModel, NativeRequest, OutputConstraint, PairEvidence,
-    PairMeasurement, PairRating, PromptProfile, ReasoningOff, Tier, GENERIC_PROFILE,
+    PairMeasurement, PairMetric, PairRating, PromptProfile, ReasoningOff, Tier, GENERIC_PROFILE,
     TESTED_LANGUAGES,
 };
 pub(crate) use catalogue::{endpoint_prompt_profile, endpoint_translation_only};

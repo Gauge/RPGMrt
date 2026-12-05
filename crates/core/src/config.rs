@@ -542,6 +542,7 @@ fn migrate_connection(
                 model,
                 price_per_million: None,
                 has_key,
+                thinking: None,
             },
         );
     }
@@ -559,6 +560,7 @@ fn migrate_connection(
             model: String::new(),
             price_per_million: None,
             has_key: true,
+            thinking: None,
         });
     }
     // Keep the only durable copy of the key in place until the keychain accepts
@@ -617,8 +619,40 @@ pub fn connection_id(name: &str, address: &str, model: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
+/// Structured keychain warning so the GUI can localize it while the CLI keeps
+/// the English text via [`connection_key_warning`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeychainWarning {
+    SessionOnly,
+    ReadFailed,
+    DeferredMigration,
+}
+
+impl std::fmt::Display for KeychainWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SessionOnly => f.write_str(keychain::SESSION_ONLY),
+            Self::ReadFailed => f.write_str(
+                "The API key could not be read from the OS keychain. Re-enter it in Translator.",
+            ),
+            Self::DeferredMigration => f.write_str(DEFERRED_KEY_WARNING),
+        }
+    }
+}
+
 pub fn connection_key_warning(cfg: &Settings) -> Option<&str> {
     cfg.connection.connection_key_warning.as_deref()
+}
+
+pub fn connection_key_warning_kind(cfg: &Settings) -> Option<KeychainWarning> {
+    match connection_key_warning(cfg)? {
+        w if w == keychain::SESSION_ONLY => Some(KeychainWarning::SessionOnly),
+        w if w == DEFERRED_KEY_WARNING => Some(KeychainWarning::DeferredMigration),
+        "The API key could not be read from the OS keychain. Re-enter it in Translator." => {
+            Some(KeychainWarning::ReadFailed)
+        }
+        _ => None,
+    }
 }
 
 fn apply_connection(
@@ -632,6 +666,9 @@ fn apply_connection(
     };
     cfg.connection.api_url = Some(profile.address);
     cfg.connection.model = Some(profile.model);
+    if let Some(level) = profile.thinking.as_deref() {
+        apply_thinking_level(cfg, level);
+    }
     cfg.remove("api_key");
     cfg.remove(KEY_WARNING);
     if profile.has_key && translator(cfg)? == Translator::Endpoint {
@@ -676,6 +713,9 @@ fn save_connection_on_disk(
         // An empty field keeps an existing key on a retest of this profile.
         let mut profile = profile;
         profile.has_key |= profiles[index].has_key;
+        profile.thinking = profile
+            .thinking
+            .or_else(|| profiles[index].thinking.clone());
         profiles[index] = profile;
     } else {
         profiles.push(profile);
@@ -722,7 +762,39 @@ pub fn endpoint_key(cfg: &Settings) -> Result<String> {
     Ok(String::new())
 }
 
-pub(crate) fn connection_key(connection: &Connection) -> Result<String> {
+pub fn save_connection_thinking(profile: Connection, choice: &str) -> Result<Map<String, Value>> {
+    ensure_dirs()?;
+    let path = config_path();
+    update_connections_at(
+        &path,
+        keychain::set,
+        keychain::get,
+        keychain::session_only,
+        |disk| save_connection_thinking_on_disk(disk, profile, choice),
+    )
+}
+
+fn save_connection_thinking_on_disk(
+    disk: &mut Map<String, Value>,
+    mut profile: Connection,
+    choice: &str,
+) -> Result<()> {
+    let mut profiles = connections(&Settings::from(disk.clone()))?;
+    let id = profile.id.clone();
+    if let Some(saved) = profiles.iter_mut().find(|saved| saved.id == id) {
+        saved.thinking = Some(choice.to_owned());
+    } else {
+        profile.thinking = Some(choice.to_owned());
+        profiles.push(profile);
+    }
+    disk.insert(CONNECTIONS.into(), serde_json::to_value(profiles)?);
+    if disk.get(ACTIVE_CONNECTION).and_then(Value::as_str) == Some(id.as_str()) {
+        write_thinking_to_disk(disk, choice);
+    }
+    Ok(())
+}
+
+pub fn connection_key(connection: &Connection) -> Result<String> {
     if !connection.has_key {
         return Ok(String::new());
     }
@@ -732,10 +804,66 @@ pub(crate) fn connection_key(connection: &Connection) -> Result<String> {
         .context(message)
 }
 
+fn apply_thinking_level(cfg: &mut Settings, choice: &str) {
+    match choice {
+        "off" => cfg.translation.no_thinking = Some(true),
+        "on" => {
+            cfg.translation.no_thinking = Some(false);
+            if thinking_level(cfg) == "off" {
+                cfg.translation.thinking_effort = Some(DEFAULT_THINKING_EFFORT.into());
+            }
+        }
+        level => {
+            cfg.translation.no_thinking = Some(false);
+            cfg.translation.thinking_effort = Some(level.into());
+        }
+    }
+}
+
+fn write_thinking_to_disk(disk: &mut Map<String, Value>, choice: &str) {
+    disk.insert("no_thinking".into(), (choice == "off").into());
+    match choice {
+        "off" => (),
+        "on" => {
+            let current = thinking_level(&Settings::from(disk.clone()));
+            if current == "off" {
+                disk.insert("thinking_effort".into(), DEFAULT_THINKING_EFFORT.into());
+            }
+        }
+        level => {
+            disk.insert("thinking_effort".into(), level.into());
+        }
+    }
+}
+
 fn select_connection_on_disk(disk: &mut Map<String, Value>, id: &str) -> Result<()> {
+    let current_settings = Settings::from(disk.clone());
+    // Preserve an existing global thinking choice on the outgoing connection
+    // if it did not yet have a per-connection thinking field.
+    if let Some(prev_id) = current_settings
+        .connection
+        .active_connection
+        .as_deref()
+        .filter(|prev| *prev != id)
+    {
+        if current_settings.translation.no_thinking == Some(false) {
+            let mut profiles = connections(&current_settings)?;
+            if let Some(prev) = profiles
+                .iter_mut()
+                .find(|p| p.id == prev_id && p.thinking.is_none())
+            {
+                prev.thinking = Some(thinking_level(&current_settings).to_owned());
+                disk.insert(CONNECTIONS.into(), serde_json::to_value(profiles)?);
+            }
+        }
+    }
     disk.insert(ACTIVE_CONNECTION.into(), id.into());
-    active_connection(&Settings::from(disk.clone()))?;
+    let selected = active_connection(&Settings::from(disk.clone()))?;
     disk.insert(TRANSLATOR_KEY.into(), Translator::Endpoint.setting());
+    if let Some(profile) = selected {
+        let level = profile.thinking.as_deref().unwrap_or("off");
+        write_thinking_to_disk(disk, level);
+    }
     Ok(())
 }
 
@@ -764,6 +892,8 @@ fn update_connections_at(
             "api_url",
             "model",
             "api_key",
+            "no_thinking",
+            "thinking_effort",
         ]
         .contains(&key.as_str())
     });
@@ -797,6 +927,21 @@ pub fn with_accepted_licence(cfg: &Settings, licence: &crate::runtime::Licence) 
 pub fn save_config(changes: &Map<String, Value>) -> Result<()> {
     ensure_dirs()?;
     save_config_at(&config_path(), changes)
+}
+
+pub fn remove_config_key(key: &str) -> Result<()> {
+    ensure_dirs()?;
+    remove_config_key_at(&config_path(), key)
+}
+
+fn remove_config_key_at(path: &Path, key: &str) -> Result<()> {
+    let _lock = lock_file(&path.with_extension("json.lock"))?;
+    let mut disk = read_config(path)?;
+    if disk.remove(key).is_none() {
+        return Ok(());
+    }
+    migrate_connection(path, &mut disk, keychain::set)?;
+    write_config(path, &disk)
 }
 
 fn save_config_at(path: &Path, changes: &Map<String, Value>) -> Result<()> {
@@ -1210,6 +1355,7 @@ mod tests {
             model: "fixture-model".into(),
             price_per_million: None,
             has_key: true,
+            thinking: None,
         };
         let session = std::cell::RefCell::new(None);
         let cfg = update_connections_at(

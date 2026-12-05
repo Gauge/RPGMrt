@@ -129,6 +129,8 @@ pub struct Progress {
     /// Unity game before Translate scans its assets).
     pub unscanned: bool,
     pub tokens: crate::connections::TokenEstimate,
+    /// Per-section counts (`Screen`, `Menus`, `Story`, `Other`) for the unified bar.
+    pub sections: crate::pipeline::Sections,
 }
 
 impl Progress {
@@ -328,10 +330,17 @@ fn unity_folder(path: &Path) -> bool {
 }
 
 pub fn list(cfg: &Settings) -> Vec<Entry> {
-    discover(cfg).into_iter().map(|(entry, _)| entry).collect()
+    discover_with_fallback(cfg, true)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect()
 }
 
 pub fn discover(cfg: &Settings) -> Vec<DiscoveredEntry> {
+    discover_with_fallback(cfg, false)
+}
+
+fn discover_with_fallback(cfg: &Settings, fallback_global: bool) -> Vec<DiscoveredEntry> {
     let mut seen = std::collections::HashSet::new();
     let tgt = crate::lang::selection::target_language(cfg);
     let mut games: Vec<_> = library_paths(cfg)
@@ -349,7 +358,7 @@ pub fn discover(cfg: &Settings) -> Vec<DiscoveredEntry> {
             seen.insert(path)
         })
         .collect();
-    mark_started(&mut games, cfg, &tgt);
+    mark_started(&mut games, cfg, &tgt, fallback_global);
     sort_entries(&mut games);
     emit_library_loaded(&games);
     games
@@ -358,7 +367,7 @@ pub fn discover(cfg: &Settings) -> Vec<DiscoveredEntry> {
 pub fn list_dir_with_config(root: &Path, cfg: &Settings) -> Vec<Entry> {
     let tgt = crate::lang::selection::target_language(cfg);
     let mut entries = collect_dir(root, &Default::default(), &tgt);
-    mark_started(&mut entries, cfg, &tgt);
+    mark_started(&mut entries, cfg, &tgt, false);
     sort_entries(&mut entries);
     emit_library_loaded(&entries);
     entries.into_iter().map(|(entry, _)| entry).collect()
@@ -373,7 +382,7 @@ pub fn unique_started_name<'a>(game: &Path, entries: impl Iterator<Item = &'a En
         .any(|entry| entry.path != game && crate::cache::started_name(&entry.path) == name)
 }
 
-fn mark_started(entries: &mut [DiscoveredEntry], cfg: &Settings, tgt: &str) {
+fn mark_started(entries: &mut [DiscoveredEntry], cfg: &Settings, tgt: &str, fallback_global: bool) {
     let mut names = std::collections::HashMap::new();
     for (entry, _) in entries.iter().filter(|(entry, _)| entry.is_game()) {
         *names
@@ -382,7 +391,12 @@ fn mark_started(entries: &mut [DiscoveredEntry], cfg: &Settings, tgt: &str) {
     }
     let mut by_source = std::collections::HashMap::new();
     for (entry, _) in entries.iter_mut().filter(|(entry, _)| entry.is_game()) {
-        match crate::lang::selection::game_source_language(cfg, None, &entry.path) {
+        let source = if fallback_global {
+            crate::lang::selection::effective_source_language(cfg, None, &entry.path)
+        } else {
+            crate::lang::selection::game_source_language(cfg, None, &entry.path)
+        };
+        match source {
             Ok(Some(src)) => {
                 entry.source = Some(src.clone());
                 let games = by_source
@@ -543,10 +557,41 @@ pub fn check_progress(
         if ctl.cancelled() {
             return;
         }
+        let mut detected_now = false;
+        if entry.source.is_none() {
+            match detect_game_source(&game, cfg, ctl) {
+                Ok(Some(source)) => {
+                    if let Err(error) =
+                        crate::lang::selection::save_detected_source(&game.path, &source)
+                    {
+                        emit(CheckUpdate::Error(format!(
+                            "could not save detected source language for {}: {error:#}",
+                            entry.path.display()
+                        )));
+                    }
+                    entry.source = Some(source);
+                    let suffix = format!(" · {}", crate::lang::selection::SOURCE_NOT_DETECTED);
+                    if entry.note.ends_with(&suffix) {
+                        let new_len = entry.note.len() - suffix.len();
+                        entry.note.truncate(new_len);
+                    }
+                    detected_now = true;
+                }
+                Ok(None) => {}
+                Err(_) if ctl.cancelled() => return,
+                Err(error) => emit(CheckUpdate::Error(format!(
+                    "could not detect source language for {}: {error:#}",
+                    entry.path.display()
+                ))),
+            }
+        }
         if game.engine == crate::engine::EngineKind::Unity
             && !crate::engine::unity::shipped_file(&game).is_ok_and(|path| path.is_file())
             && !crate::engine::unity::scanned_file(&game).is_ok_and(|path| path.is_file())
         {
+            if detected_now {
+                emit(CheckUpdate::Game(Box::new(entry)));
+            }
             done += 1;
             emit(CheckUpdate::Count(done, games));
             continue;
@@ -571,6 +616,9 @@ pub fn check_progress(
                     "could not prepare scan summary for {}: {error:#}",
                     entry.path.display()
                 )));
+                if detected_now {
+                    emit(CheckUpdate::Game(Box::new(entry)));
+                }
                 done += 1;
                 emit(CheckUpdate::Count(done, games));
                 continue;
@@ -585,19 +633,32 @@ pub fn check_progress(
                         entry.progress = Some(progress);
                         emit(CheckUpdate::Game(Box::new(entry.clone())));
                     }
-                    Err(error) => emit(CheckUpdate::Error(format!(
-                        "could not read translations for {}: {error:#}",
-                        entry.path.display()
-                    ))),
+                    Err(error) => {
+                        emit(CheckUpdate::Error(format!(
+                            "could not read translations for {}: {error:#}",
+                            entry.path.display()
+                        )));
+                        if detected_now {
+                            emit(CheckUpdate::Game(Box::new(entry.clone())));
+                        }
+                    }
                 }
                 Some(summary.fingerprint)
             }
-            Ok(None) => None,
+            Ok(None) => {
+                if detected_now {
+                    emit(CheckUpdate::Game(Box::new(entry.clone())));
+                }
+                None
+            }
             Err(error) => {
                 emit(CheckUpdate::Error(format!(
                     "could not read scan summary for {}: {error:#}",
                     entry.path.display()
                 )));
+                if detected_now {
+                    emit(CheckUpdate::Game(Box::new(entry.clone())));
+                }
                 None
             }
         };
@@ -651,6 +712,34 @@ pub fn check_progress(
     }
 }
 
+/// Detect a game's source language locally from a bounded sample of its text,
+/// without running a model or extracting the whole game.
+fn detect_game_source(
+    game: &Game,
+    cfg: &Settings,
+    ctl: &crate::pipeline::Ctl,
+) -> anyhow::Result<Option<String>> {
+    const SAMPLE_LIMIT: usize = 120;
+    if game.engine == EngineKind::Unity {
+        let lines = crate::engine::unity::shipped::sample_lines(game, SAMPLE_LIMIT, ctl)?;
+        return Ok(crate::scriptcheck::detect_source_from_sample(&lines));
+    }
+    let engine = crate::engine::data_for(game);
+    engine.check_scan(game)?;
+    let scan = crate::engine::scan_cfg(cfg, game)?;
+    let assets = game.assets();
+    let mut ex = crate::extract::Extraction::new(assets.as_ref());
+    for fname in engine.data_files(game) {
+        anyhow::ensure!(!ctl.cancelled(), "scan cancelled");
+        scan.scan_file(game, &fname, &mut ex);
+        if ex.unique.len() >= SAMPLE_LIMIT {
+            break;
+        }
+    }
+    anyhow::ensure!(!ctl.cancelled(), "scan cancelled");
+    Ok(crate::scriptcheck::detect_source_from_sample(&ex.unique))
+}
+
 /// Measure the current game's extracted strings and pass the positions on
 /// to the caller when the editor needs them.
 pub fn measure_and_retain(
@@ -692,16 +781,18 @@ pub fn measure_and_retain(
         && !crate::engine::unity::is_il2cpp(&game.path)
         && extracted.unique.is_empty()
         && !crate::engine::unity::has_shipped(&game.path, source, target)?;
+    let is_translated = |text: &str| {
+        locations
+            .get(text)
+            .map_or_else(|| cached(text).is_some(), |flags| flags.0)
+    };
+    let sections = crate::pipeline::sections_from_extraction(&extracted, is_translated);
     let progress = Progress {
         total: extracted.unique.len(),
         translated: extracted
             .unique
             .iter()
-            .filter(|text| {
-                locations
-                    .get(text.as_str())
-                    .map_or_else(|| cached(text).is_some(), |flags| flags.0)
-            })
+            .filter(|text| is_translated(text))
             .count(),
         title: cached(&game.title)
             .filter(|title| *title != game.title)
@@ -716,6 +807,7 @@ pub fn measure_and_retain(
                 .map(String::as_str),
             cfg,
         ),
+        sections,
     };
     retain(extracted);
     Ok(progress)

@@ -132,7 +132,7 @@ pub fn cli(
     log: &mut dyn FnMut(&str),
 ) -> Result<Vec<ResultLine>> {
     let target = flow::target_language(cfg);
-    let source = flow::game_source_language(cfg, None, &game.path)?
+    let source = flow::effective_source_language(cfg, None, &game.path)?
         .context("Choose a source language or translate the game first")?;
     let ctl = Ctl::silent();
     let copy = crate::workdir::copy_path_for(&game.path, &target);

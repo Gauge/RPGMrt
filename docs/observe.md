@@ -1,11 +1,11 @@
 # Screen-text monitor (`observe`)
 
-**Active Translation Monitoring** (Settings → Playing games) is on by
+**Active Translation Monitoring** (Settings → Advanced) is on by
 default for Play, and
 [Auto fix](live-translation.md#auto-fix) turns it on for a play session when
 it needs it. The monitor installs a capture
-plugin in the working copy. **Stop watching** ends capture while the game
-continues. At the command line, `rpgt observe <game> [--target <language>]`
+plugin in the working copy. Watching ends automatically when the game
+closes. At the command line, `rpgt observe <game> [--target <language>]`
 prints the measurement when the game exits or when Ctrl-C ends capture.
 Ctrl-C leaves the game running. Both stop paths disable the plugin in the copy.
 A plain Play disables an observer left enabled by an interrupted session.
@@ -118,14 +118,12 @@ reviewed answers keep their existing precedence. Failed attempts stay queued
 for the next run. The yellow game page banner includes runtime-only gaps
 recorded by the monitor. Translate also checks earlier captured sessions.
 
-**View coverage report** in the game page's ⋯ menu shows gaps the scanner
+The CLI command `rpgt coverage <game> [--target <language>]` shows gaps the scanner
 couldn't match to extracted text, including those queued for the draw-time
 backstop. The report includes the event, command and JSON location when
-available, or the window or bitmap that drew the text.
-The CLI command is `rpgt coverage <game> [--target <language>]`. Use
-**Save to file** in the report window or `--save <file>` in the CLI to write
-a copy. Choose a new file outside the original game. The app assembles this
-report on demand from the local capture data.
+available, or the window or bitmap that drew the text. Use `--save <file>` in
+the CLI to write a copy to a new file outside the original game. The app
+assembles this report on demand from the local capture data.
 
 Activity records the start and end of coverage and the first sightings that
 go into the queue or the report.

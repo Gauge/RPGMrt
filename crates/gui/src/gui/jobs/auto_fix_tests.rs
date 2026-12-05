@@ -209,3 +209,21 @@ fn disabling_the_old_game_leaves_the_replacement_watchs_restart_queued() {
     app.stop_watch();
     settle(&mut app);
 }
+
+#[test]
+fn closing_the_game_still_ends_watching() {
+    let fixture = Fixture::new();
+    let mut app = App::default();
+    fixture.launch(&mut app);
+    settle(&mut app);
+    assert!(app.watch.is_some());
+    assert_eq!(app.running.len(), 1);
+    app.boot_report(
+        &fixture.game.path,
+        crate::runner::BootReport::default(),
+        true,
+    );
+    assert!(app.watch.is_none());
+    assert!(app.running.is_empty());
+    settle(&mut app);
+}

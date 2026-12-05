@@ -1,6 +1,6 @@
 # Contributing to RPGT
 
-Thank you for helping. RPGT translates RPG Maker games with a language model
+Thank you for helping. RPGT translates RPG Maker and Unity games with a language model
 and produces a playable translated copy, without ever modifying the original.
 Read the [README](README.md) first: its priorities are what every rule below
 serves.
@@ -11,7 +11,7 @@ Contributions are accepted under the project's [MIT license](LICENSE).
 ## Reporting issues
 
 - **Bugs:** open an issue with the **Bug report** template. Give the RPGT
-  version (`rpgt --version`), your OS, GPU, the game's engine (MV, MZ or VX Ace),
+  version (`rpgt --version`), your OS, GPU, the game's engine (MV, MZ, VX Ace or Unity),
   the steps, and the relevant part of the **Activity** log.
 - **Ideas:** use the **Feature request** template. Check the README's
   *Out of scope, permanently* list first.

@@ -1,44 +1,32 @@
 # Edit translations
 
 Choose **Edit translations…** from the game page’s **⋯** menu after scanning
-the selected game and language pair. **← Game page** returns to the game.
+the selected game and language pair. **Back** returns to the game page.
 
 Every occurrence has a row, including repeated text and Script-command
 literals that extraction has proven safe to translate. Search matches the
-original or the answer without regard to case. The status counts describe the
-whole scan. **Not reviewed** includes pending and failed lines. **Failed**
-shows recorded failures. A line with no recorded answer or failure reads
-**No answer yet**. The editor shows nearby lines from the same conversation,
-choice branch, or common event, and any other locations using the same text.
-**Last change** shows the retained pass, model, timestamp and review flag.
+original or the translation without regard to case. The **All**, **Failed**,
+and **Partly** filters and their counts describe the whole scan. **Failed**
+shows recorded failures, and **Partly** shows lines where source text remains.
+A line with no recorded answer or failure reads **No answer yet**.
 
-## Editing and review
+## Editing lines
 
-Choose **Edit** to change the answer. Click a code chip, then click in the
-text to move it. Delete or Backspace removes a selected chip whole. Use
-**Insert code** to restore a missing chip. Changes save after a short pause
-when all control codes pass validation. **Undo** restores the preceding
-saved answer for that line until you close the application.
+Select any line to see its **ORIGINAL**, editable **TRANSLATION**, and
+**Translation Source** in the side panel. Failed and partly translated lines
+use the same panel.
 
-The language check reuses the translator’s completeness and language
-identification. Short labels and names can have inconclusive results.
-The window check is a character-width and line-count estimate. Actual
-game measurements depend on the font, window, and runtime values expanded
-by control codes. See [text fit](text-fit.md).
+Click a control-code chip, then click in the text to move it. Delete or
+Backspace removes a selected chip whole. Use **Insert code** to restore a
+missing chip. Nothing is saved until you press **Save**. A translation that
+breaks control codes is refused with a short message beside **Save**. A newer
+on-disk answer causes the editor to report a conflict while retaining the
+unsaved text; reopen the editor to see the current answer.
 
-When multiple locations use the same original, choose the shared translation
-or create an override for this location. Existing overrides keep their
-location scope. **Keep original** stores a manual answer with the original
-text and marks it as intentional. On a translated line, find this action
-by right-clicking **Edit**. **Mark reviewed** records human approval.
-A newer on-disk answer causes the editor to report a conflict while retaining
-the unsaved text. Reopen the editor to see the current answer.
-
-**Improve** checks the selected line using [the Improve process](improve.md):
-scene context, two candidates and a judge. The line list remains usable during the request. **Use
-suggestion** saves the proposed text as a location override. **Keep current**
-dismisses it. Use **Translate** or the CLI’s **Inject** to apply saved edits
-to the working copy and the translation file.
+**Improve** checks the selected line using [the Improve process](improve.md)
+and puts the model’s suggestion into the **TRANSLATION** box. Edit it if
+needed and press **Save** to keep it. Use **Translate** or the CLI’s
+**Inject** to apply saved edits to the working copy and the translation file.
 
 ## Command line
 

@@ -71,6 +71,8 @@ pub(super) struct TranslatorPage {
     pub scan_results: Option<Vec<LocalService>>,
     pub scan_error: Option<String>,
     pub online_connections: std::collections::HashSet<String>,
+    pub connection_models: std::collections::HashMap<String, Vec<String>>,
+    connection_models_fetched: std::collections::HashSet<String>,
     /// A model drawn as downloaded, for screenshots and GUI tests.
     #[cfg(debug_assertions)]
     pub preview_downloaded: Option<&'static str>,
@@ -131,9 +133,27 @@ impl App {
             return None;
         }
         let entry = self.managed_entry().ok().flatten()?;
-        runtime::prompt_profile(&entry.prompt_profile)
-            .ok()?
-            .pair_refusal(source, target)
+        let profile = runtime::prompt_profile(&entry.prompt_profile).ok()?;
+        if profile.supports(source, target) {
+            return None;
+        }
+        let from = llm::detect_display_name(source);
+        let to = llm::detect_display_name(target);
+        if profile.directions.is_empty() {
+            Some(i18n::tr_args(
+                "translator-pair-refusal-generic",
+                &[("source", from.into()), ("target", to.into())],
+            ))
+        } else {
+            Some(i18n::tr_args(
+                "translator-pair-refusal-only",
+                &[
+                    ("pairs", profile.pairs_label().into()),
+                    ("source", from.into()),
+                    ("target", to.into()),
+                ],
+            ))
+        }
     }
 
     /// The pair the Translator page's picker shows.
@@ -163,12 +183,12 @@ impl App {
                 automatic.gpu_preference = None;
                 can_download(model, &automatic, false)
             };
-            let next = if fits_on_gpu {
-                "Choose Automatic or a GPU under Translation hardware."
+            let key = if fits_on_gpu {
+                "translator-fit-wont-fit-try-gpu"
             } else {
-                "Choose a smaller model."
+                "translator-fit-wont-fit-smaller"
             };
-            format!("{} {next}", fit.reason)
+            i18n::tr_args(key, &[("reason", fit.reason.as_str().into())])
         })
     }
 
@@ -326,7 +346,7 @@ impl App {
         }
         self.translator.download = Some(model);
         self.spawn(JobKind::Download, move |_tx, ctl, log| {
-            ctl.stage("Downloading model");
+            ctl.stage(&i18n::tr("translator-download-stage"));
             log(&format!("Downloading {}", model.display_name));
             DownloadStore::new(config::app_dir())
                 .download_model(model, &hardware, cpu_only, |progress| {
@@ -344,10 +364,16 @@ impl App {
     pub(super) fn translator_location(&self) -> (SourceTab, String) {
         if let Ok(Some(model)) = self.managed_entry() {
             if let Some(device) = self.active_translation_device() {
-                return (SourceTab::SelfHost, format!("Translating on {device}"));
+                return (
+                    SourceTab::SelfHost,
+                    i18n::tr_args(
+                        "translator-hardware-translating-on",
+                        &[("device", device.to_string().into())],
+                    ),
+                );
             }
             let location = self.translator.hardware.as_ref().map_or_else(
-                || "This PC".into(),
+                || i18n::tr("translator-location-this-pc"),
                 |hardware| model.device_label(hardware, self.cpu_only()),
             );
             return (SourceTab::SelfHost, location);
@@ -383,14 +409,32 @@ impl App {
 
     pub(super) fn translator_summary(&self) -> String {
         let (source, place) = self.translator_location();
-        let mut summary = self.translator_name();
-        if !place.is_empty() {
-            summary.push_str(&format!(" · {} · {place}", source.label()));
+        let name = self.translator_name();
+        let speed = self.translator.last_speed.map(format_count);
+        match (!place.is_empty(), speed) {
+            (true, Some(speed)) => i18n::tr_args(
+                "translator-summary-place-speed",
+                &[
+                    ("name", name.into()),
+                    ("source", source.label().into()),
+                    ("place", place.into()),
+                    ("speed", speed.into()),
+                ],
+            ),
+            (true, None) => i18n::tr_args(
+                "translator-summary-place",
+                &[
+                    ("name", name.into()),
+                    ("source", source.label().into()),
+                    ("place", place.into()),
+                ],
+            ),
+            (false, Some(speed)) => i18n::tr_args(
+                "translator-summary-speed",
+                &[("name", name.into()), ("speed", speed.into())],
+            ),
+            (false, None) => name,
         }
-        if let Some(speed) = self.translator.last_speed {
-            summary.push_str(&format!(" · {} lines/min last run", format_count(speed)));
-        }
-        summary
     }
 
     pub(super) fn test_active(&mut self) {
@@ -445,7 +489,7 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        ui.heading("Translator");
+        ui.heading(i18n::tr("translator-heading"));
         self.in_use_strip(ui);
         ui.horizontal(|ui| {
             for tab in [SourceTab::SelfHost, SourceTab::Local, SourceTab::External] {
@@ -455,18 +499,36 @@ impl App {
                         let catalogue = runtime::catalogue_models()
                             .map_or(0, |models| models.filter(|m| store.offered(m)).count());
                         match self.translator.own.models().as_ref().map_or(0, Vec::len) {
-                            0 => format!("Self Host   {catalogue}"),
-                            own => format!("Self Host   {catalogue} + {own}"),
+                            0 => i18n::tr_args(
+                                "translator-tab-self-host",
+                                &[("catalogue", format_count(catalogue).into())],
+                            ),
+                            own => i18n::tr_args(
+                                "translator-tab-self-host-own",
+                                &[
+                                    ("catalogue", format_count(catalogue).into()),
+                                    ("own", format_count(own).into()),
+                                ],
+                            ),
                         }
                     }
-                    SourceTab::Local => format!(
-                        "Local   {}",
-                        self.translator.local.as_ref().map_or(0, Vec::len)
+                    SourceTab::Local => i18n::tr_args(
+                        "translator-tab-local",
+                        &[(
+                            "count",
+                            format_count(self.translator.local.as_ref().map_or(0, Vec::len)).into(),
+                        )],
                     ),
-                    SourceTab::External => format!(
-                        "External   {}",
-                        self.external_connections()
-                            .map_or(0, |profiles| profiles.len())
+                    SourceTab::External => i18n::tr_args(
+                        "translator-tab-external",
+                        &[(
+                            "count",
+                            format_count(
+                                self.external_connections()
+                                    .map_or(0, |profiles| profiles.len()),
+                            )
+                            .into(),
+                        )],
                     ),
                 };
                 tab_button(ui, tab, label, &mut self.translator.tab);
@@ -478,7 +540,18 @@ impl App {
             SourceTab::Local => self.local_tab(ui),
             SourceTab::External => self.external_tab(ui),
         }
-        if let Some(warning) = config::connection_key_warning(&self.cfg) {
+        if let Some(warning) = config::connection_key_warning_kind(&self.cfg) {
+            let text = match warning {
+                config::KeychainWarning::SessionOnly => {
+                    i18n::tr("translator-keychain-session-only")
+                }
+                config::KeychainWarning::ReadFailed => i18n::tr("translator-keychain-read-failed"),
+                config::KeychainWarning::DeferredMigration => {
+                    i18n::tr("translator-keychain-deferred-migration")
+                }
+            };
+            ui.colored_label(WARN, text);
+        } else if let Some(warning) = config::connection_key_warning(&self.cfg) {
             ui.colored_label(WARN, warning);
         }
         if let Some(error) = &self.settings_error {
@@ -503,50 +576,43 @@ impl App {
 
     fn in_use_strip(&mut self, ui: &mut egui::Ui) {
         let (source, place) = self.translator_location();
-        let support = if source != SourceTab::SelfHost && !place.is_empty() {
-            let model = self.cfg.connection.model.as_deref().unwrap_or_default();
-            provider::cached_thinking_support(&place, model).unwrap_or(ThinkingSupport::None)
-        } else {
-            ThinkingSupport::None
-        };
         theme::card().show(ui, |ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), theme::TOUCH),
                 Layout::right_to_left(Align::Center),
                 |ui| {
-                    let status = if place.is_empty() {
-                        "Set up a translator"
+                    let status = i18n::tr(if place.is_empty() {
+                        "translator-status-setup"
                     } else if self.managed_fit_issue().is_some() {
-                        "Can't run on this PC"
+                        "translator-status-cant-run"
                     } else if self.model_pending().is_ok_and(|model| model.is_some()) {
-                        "Download needed"
+                        "translator-status-download-needed"
                     } else if self.translator.tested || self.translator.last_speed.is_some() {
-                        "Ready"
+                        "translator-status-ready"
                     } else {
-                        "Selected"
-                    };
+                        "translator-status-selected"
+                    });
                     let setup = self.translation_setup_reason();
+                    let choose_first = place
+                        .is_empty()
+                        .then(|| i18n::tr("translator-in-use-choose-first"));
                     if available(
                         ui,
                         setup
                             .as_deref()
-                            .or_else(|| place.is_empty().then_some("Choose a translator first."))
+                            .or(choose_first.as_deref())
                             .or_else(|| self.busy_reason()),
-                        egui::Button::new("Test"),
+                        egui::Button::new(i18n::tr("translator-common-test")),
                     )
                     .clicked()
                     {
                         self.test_active();
                     }
-                    compact_pill(ui, status, self.status_color());
-                    if let Some(choice) = thinking_menu(ui, &self.cfg, support, self.busy_reason())
-                    {
-                        self.save_thinking_choice(choice);
-                    }
+                    compact_pill(ui, &status, self.status_color());
                     // Draw the actions first so long model names and addresses
                     // can only use the space left over on the strip.
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.colored_label(ACCENT, "IN USE");
+                        ui.colored_label(ACCENT, i18n::tr("translator-in-use-label"));
                         let max_text = ui.available_width() / 3.0;
                         let name = self.translator_name();
                         ui.scope(|ui| {
@@ -558,7 +624,7 @@ impl App {
                             .on_hover_text(name);
                         });
                         if !place.is_empty() {
-                            pill(ui, source.label(), theme::MUTED);
+                            pill(ui, &source.label(), theme::MUTED);
                             ui.scope(|ui| {
                                 ui.set_max_width(max_text);
                                 ui.add(egui::Label::new(dim(&place)).truncate())
@@ -567,9 +633,9 @@ impl App {
                         }
                         if let Some(speed) = self.translator.last_speed {
                             ui.add(
-                                egui::Label::new(dim(&format!(
-                                    "{} lines/min last run",
-                                    format_count(speed)
+                                egui::Label::new(dim(&i18n::tr_args(
+                                    "translator-in-use-last-speed",
+                                    &[("speed", format_count(speed).into())],
                                 )))
                                 .truncate(),
                             );
@@ -583,37 +649,91 @@ impl App {
             if let Some(issue) = self.managed_pair_issue(&source, &target) {
                 ui.colored_label(WARN, issue);
             }
-            ui.label(dim(ONE_MODEL)).on_hover_text(ONE_MODEL_DETAIL);
         });
     }
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "The legacy model controls apply the confirmed preference before the next job"
-    )]
-    fn save_thinking_choice(&mut self, choice: &str) {
-        let mut changes = Map::from_iter([("no_thinking".into(), (choice == "off").into())]);
-        match choice {
-            "off" => (),
-            "on" => {
-                if config::thinking_level(&self.cfg) == "off" {
-                    changes.insert(
-                        "thinking_effort".into(),
-                        config::DEFAULT_THINKING_EFFORT.into(),
-                    );
-                }
-            }
-            level => {
-                changes.insert("thinking_effort".into(), level.into());
-            }
-        }
-        match config::save_config(&changes) {
-            Ok(()) => {
+    fn save_row_thinking(&mut self, profile: Connection, choice: &str) {
+        match config::save_connection_thinking(profile, choice) {
+            Ok(changes) => {
                 self.cfg.extend(changes);
                 self.settings_error = None;
             }
-            Err(error) => self.settings_error = Some(format!("Could not save Thinking. {error:#}")),
+            Err(error) => {
+                self.settings_error = Some(i18n::tr_args(
+                    "translator-error-save-thinking",
+                    &[("error", format!("{error:#}").into())],
+                ))
+            }
         }
+    }
+
+    fn effective_thinking<'a>(&'a self, profile: Option<&'a Connection>, in_use: bool) -> &'a str {
+        if let Some(level) = profile.and_then(|p| p.thinking.as_deref()) {
+            return level;
+        }
+        if in_use && self.cfg.translation.no_thinking == Some(false) {
+            return config::thinking_level(&self.cfg);
+        }
+        "off"
+    }
+
+    fn select_local_model(&mut self, service: &LocalService, model: &str) -> bool {
+        let profile = Connection {
+            id: config::connection_id("", &service.address, model),
+            name: service.name.into(),
+            address: service.address.clone(),
+            model: model.to_owned(),
+            price_per_million: None,
+            has_key: false,
+            thinking: None,
+        };
+        match config::save_connection(profile, "") {
+            Ok(changes) => {
+                self.apply_connection(changes);
+                true
+            }
+            Err(error) => {
+                self.settings_error = Some(format!("{error:#}"));
+                false
+            }
+        }
+    }
+
+    fn select_external_model(&mut self, mut profile: Connection, model: String) {
+        profile.model = model;
+        match config::save_connection(profile, "") {
+            Ok(changes) => {
+                self.apply_connection(changes);
+            }
+            Err(error) => {
+                self.settings_error = Some(format!("{error:#}"));
+            }
+        }
+    }
+
+    fn fetch_connection_models(&mut self, profile: &Connection, ctx: &egui::Context) {
+        if !self
+            .translator
+            .connection_models_fetched
+            .insert(profile.id.clone())
+        {
+            return;
+        }
+        #[cfg(any(debug_assertions, test))]
+        if self.screenshot.is_some() {
+            return;
+        }
+        let profile = profile.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let key = config::connection_key(&profile).unwrap_or_default();
+            if let Ok(models) = provider::list_models(&profile.address, &key) {
+                let ids = models.into_iter().map(|m| m.id).collect();
+                let _ = tx.send(Msg::ConnectionModels(profile.id, ids));
+                ctx.request_repaint();
+            }
+        });
     }
 
     fn pair_picker(&mut self, ui: &mut egui::Ui) -> Result<LanguagePair, String> {
@@ -629,10 +749,10 @@ impl App {
             .unwrap_or_else(|| self.target.clone());
         let initial_source = source.clone();
         let initial_target = target.clone();
-        ui.label(dim("Language pair"));
-        language_combo(ui, "translator_pair_source", &mut source, false);
+        ui.label(dim(&i18n::tr("translator-pair-label")));
+        language_combo(ui, "translator_pair_source", &mut source);
         ui.label(dim("→"));
-        language_combo(ui, "translator_pair_target", &mut target, false);
+        language_combo(ui, "translator_pair_target", &mut target);
         if source != initial_source {
             self.translator.pair_source = Some(source.clone());
         }
@@ -640,36 +760,20 @@ impl App {
             self.translator.pair_target = Some(target.clone());
         }
         if source.is_empty() {
-            return Err("Choose a source language first.".into());
+            return Err(i18n::tr("translator-pair-choose-source"));
         }
         LanguagePair::new(&source, &target).map_err(|error| error.to_string())
     }
 
     fn self_host(&mut self, ui: &mut egui::Ui) {
         let Some(hardware) = self.translator.hardware.clone() else {
-            ui.label(dim("Detecting the hardware on this PC…"));
+            ui.label(dim(&i18n::tr("translator-hardware-detecting")));
             return;
         };
         self.translation_hardware(ui, "self-host-device");
         let hardware = self.translator.hardware.clone().unwrap_or(hardware);
         let cpu_only = self.cpu_only();
-        let pair = ui
-            .horizontal(|ui| {
-                let pair = self.pair_picker(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    pill(
-                        ui,
-                        &format!(
-                            "CPU · {} · {}",
-                            hardware.cpu_model.as_deref().unwrap_or("unknown"),
-                            memory(hardware.ram_bytes)
-                        ),
-                        theme::MUTED,
-                    );
-                });
-                pair
-            })
-            .inner;
+        let pair = ui.horizontal(|ui| self.pair_picker(ui)).inner;
         if let Err(reason) = &pair {
             ui.label(dim(reason));
         }
@@ -700,7 +804,10 @@ impl App {
             Err(error) => {
                 ui.colored_label(
                     WARN,
-                    format!("Could not read this PC's model speeds: {error:#}"),
+                    i18n::tr_args(
+                        "translator-error-read-speeds",
+                        &[("error", format!("{error:#}").into())],
+                    ),
                 );
                 &empty
             }
@@ -729,15 +836,36 @@ impl App {
             }
         };
         let active = self.managed_entry().ok().flatten();
+        let show_quality = rows.iter().any(|row| row.quality_score().is_some());
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             let width = ui.available_width();
-            const COLUMNS: [f32; 6] = [0.31, 0.12, 0.11, 0.12, 0.12, 0.22];
-            table_row(ui, width, COLUMNS, 24.0, |column, ui| {
-                ui.label(dim(
-                    ["MODEL", "RATING", "SIZE", "SPEED", "QUALITY", ""][column]
-                ));
-            });
+            const COLS_WITH_QUALITY: [f32; 6] = [0.31, 0.12, 0.11, 0.12, 0.12, 0.22];
+            const COLS_NO_QUALITY: [f32; 5] = [0.35, 0.14, 0.12, 0.17, 0.22];
+            if show_quality {
+                let headers = [
+                    i18n::tr("translator-col-model"),
+                    i18n::tr("translator-col-rating"),
+                    i18n::tr("translator-col-size"),
+                    i18n::tr("translator-col-speed"),
+                    i18n::tr("translator-col-quality"),
+                    String::new(),
+                ];
+                table_row(ui, width, COLS_WITH_QUALITY, 24.0, |column, ui| {
+                    ui.label(dim(&headers[column]));
+                });
+            } else {
+                let headers = [
+                    i18n::tr("translator-col-model"),
+                    i18n::tr("translator-col-rating"),
+                    i18n::tr("translator-col-size"),
+                    i18n::tr("translator-col-speed"),
+                    String::new(),
+                ];
+                table_row(ui, width, COLS_NO_QUALITY, 24.0, |column, ui| {
+                    ui.label(dim(&headers[column]));
+                });
+            }
             for row in rows {
                 ui.separator();
                 let model = row.entry;
@@ -750,8 +878,22 @@ impl App {
                     .is_some_and(|active| active.id == model.id);
                 let evidence = row.evidence;
                 let speed = row.speed;
-                let unsupported = row.unsupported.as_deref();
-                table_row(ui, width, COLUMNS, 48.0, |column, ui| match column {
+                let unsupported = row.unsupported.as_ref().map(|fallback| {
+                    runtime::prompt_profile(&model.prompt_profile)
+                        .ok()
+                        .filter(|profile| !profile.directions.is_empty())
+                        .map_or_else(
+                            || fallback.clone(),
+                            |profile| {
+                                i18n::tr_args(
+                                    "translator-pair-only",
+                                    &[("pairs", profile.pairs_label().into())],
+                                )
+                            },
+                        )
+                });
+                let unsupported = unsupported.as_deref();
+                let mut draw_cell = |column: usize, ui: &mut egui::Ui| match column {
                     0 => {
                         let name = ui
                             .add(
@@ -774,26 +916,31 @@ impl App {
                             let color = if fit.fit == Fit::WontFit { ERROR } else { WARN };
                             compact_pill(ui, "!", color).on_hover_text(&fit.reason);
                         } else if speed.is_some_and(|speed| speed.low_vram) {
-                            compact_pill(ui, "!", WARN).on_hover_text(speed::LOW_VRAM_WARNING);
+                            compact_pill(ui, "!", WARN)
+                                .on_hover_text(i18n::tr("translator-speed-low-vram"));
                         }
                         if model.cpu_only_option() && unsupported.is_none() {
-                            compact_pill(ui, "fastest on CPU", ACCENT);
+                            compact_pill(ui, &i18n::tr("translator-badge-fastest-cpu"), ACCENT);
                         }
                         if recommended.is_some_and(|entry| entry.id == model.id) {
-                            compact_pill(ui, "best for this pair", ACCENT)
-                                .on_hover_text(model.licence.notice());
+                            compact_pill(ui, &i18n::tr("translator-badge-best-pair"), ACCENT)
+                                .on_hover_text(licence_notice_text(&model.licence));
                         }
                     }
                     1 => {
                         if let Some(reason) = unsupported {
-                            ui.label(dim("Other pair")).on_hover_text(reason);
+                            ui.label(dim(&i18n::tr("translator-rating-other-pair")))
+                                .on_hover_text(reason);
                         } else if let Some(row) = evidence {
-                            let mut details =
-                                format!("Synthetic {}", row.synthetic.rating_detail());
+                            let mut details = i18n::tr_args(
+                                "translator-rating-synthetic-detail",
+                                &[("detail", localized_rating_detail(&row.synthetic).into())],
+                            );
                             if let Some(human) = row.human {
-                                details.push_str(&format!(
-                                    "\nHuman reference {}",
-                                    human.rating_detail()
+                                details.push('\n');
+                                details.push_str(&i18n::tr_args(
+                                    "translator-rating-human-detail",
+                                    &[("detail", localized_rating_detail(&human).into())],
                                 ));
                             }
                             rating_pill(ui, row.rating()).on_hover_text(&details);
@@ -801,7 +948,7 @@ impl App {
                                 compact_pill(ui, "!", WARN).on_hover_text(details);
                             }
                         } else {
-                            ui.label(dim("Unrated"));
+                            ui.label(dim(&i18n::tr("translator-rating-unrated")));
                         }
                     }
                     2 => {
@@ -814,23 +961,33 @@ impl App {
                                 .filter(|&cutoff| speed.lines_per_minute >= cutoff)
                                 .count()
                                 + 1;
-                            metric_meter(ui, filled, &speed.absolute(), speed.tooltip());
+                            let speed_value =
+                                i18n::format_count(speed.lines_per_minute.max(1.0).round() as u64);
+                            let speed_label = i18n::tr_args(
+                                if speed.measured {
+                                    "translator-speed-measured"
+                                } else {
+                                    "translator-speed-estimated"
+                                },
+                                &[("speed", speed_value.into())],
+                            );
+                            metric_meter(ui, filled, &speed_label, speed.tooltip());
                         } else {
                             ui.label(dim("—"))
                                 .on_hover_text(if fit.fit == Fit::WontFit {
-                                    &fit.reason
+                                    fit.reason.clone()
                                 } else {
-                                    "No speed benchmark for this model"
+                                    i18n::tr("translator-speed-no-benchmark")
                                 });
                         }
                     }
-                    4 => {
+                    4 if show_quality => {
                         if let Some(quality) = row.quality_score() {
                             metric_meter(
                                 ui,
                                 (quality / 20.0).round() as usize,
-                                &format!("{quality:.1}"),
-                                "Composite quality score from the held-out benchmark",
+                                &i18n::format_decimal(quality, 1),
+                                &i18n::tr("translator-quality-tooltip"),
                             );
                         } else {
                             ui.label(dim("—"));
@@ -839,7 +996,7 @@ impl App {
                     _ => {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if download_now {
-                                pill(ui, "downloading", ACCENT);
+                                pill(ui, &i18n::tr("translator-status-downloading"), ACCENT);
                             } else {
                                 self.model_actions(
                                     ui,
@@ -852,12 +1009,17 @@ impl App {
                             }
                         });
                     }
-                });
+                };
+                if show_quality {
+                    table_row(ui, width, COLS_WITH_QUALITY, 48.0, &mut draw_cell);
+                } else {
+                    table_row(ui, width, COLS_NO_QUALITY, 48.0, &mut draw_cell);
+                }
             }
         });
         // The pair captures show the end of the table, where pair-specific
         // models are listed.
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         if self.screenshot_scene("translator-pair-ja-en")
             || self.screenshot_scene("translator-pair-ja-fr")
         {
@@ -868,20 +1030,27 @@ impl App {
             let fraction = snapshot.done as f32 / snapshot.total.max(1) as f32;
             theme::card().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Downloading {}", model.display_name)).strong());
-                    ui.label(dim(&format!(
-                        "{} of {}",
-                        file_size(snapshot.done as u64),
-                        file_size(model.download_bytes())
+                    ui.label(
+                        RichText::new(i18n::tr_args(
+                            "translator-download-heading",
+                            &[("model", model.display_name.as_str().into())],
+                        ))
+                        .strong(),
+                    );
+                    ui.label(dim(&i18n::tr_args(
+                        "translator-download-progress",
+                        &[
+                            ("done", file_size(snapshot.done as u64).into()),
+                            ("total", file_size(model.download_bytes()).into()),
+                        ],
                     )));
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(i18n::tr("translator-common-cancel")).clicked() {
                         if let Some(cancel) = &self.cancel {
                             cancel();
                         }
                     }
                 });
                 ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                ui.label(dim("Resumes if interrupted · checked before first use"));
                 licence_notice(ui, &model.licence);
             });
         }
@@ -900,22 +1069,25 @@ impl App {
         let state = match state {
             Ok(state) => *state,
             Err(error) => {
-                pill(ui, "File error", ERROR).on_hover_text(format!("{error:#}"));
+                pill(ui, &i18n::tr("translator-common-file-error"), ERROR)
+                    .on_hover_text(format!("{error:#}"));
                 return;
             }
         };
         if state != ModelState::Missing {
             available_ui(ui, self.busy_reason(), |ui| {
                 ui.menu_button("⋯", |ui| {
-                    if ui.button("Remove").clicked() {
+                    if ui.button(i18n::tr("translator-common-remove")).clicked() {
                         if selected {
                             self.reset_managed_session();
                         }
                         if let Err(error) =
                             DownloadStore::new(config::app_dir()).remove_catalogue_model(model)
                         {
-                            self.settings_error =
-                                Some(format!("Could not remove model: {error:#}"));
+                            self.settings_error = Some(i18n::tr_args(
+                                "translator-common-remove-failed",
+                                &[("error", format!("{error:#}").into())],
+                            ));
                         }
                         ui.close_menu();
                     }
@@ -924,7 +1096,7 @@ impl App {
         }
         if state == ModelState::Downloaded {
             if selected {
-                pill(ui, "✓ in use", theme::OK);
+                pill(ui, &i18n::tr("translator-common-in-use"), theme::OK);
             } else if available(
                 ui,
                 unsupported
@@ -932,18 +1104,19 @@ impl App {
                     .or_else(|| self.model_fit_reason(model, hardware))
                     .as_deref()
                     .or_else(|| self.switch_reason()),
-                egui::Button::new("Use"),
+                egui::Button::new(i18n::tr("translator-common-use")),
             )
             .clicked()
             {
                 self.select_managed(model);
             }
         } else {
-            let label = if matches!(state, ModelState::Partial(_)) {
-                "Resume"
+            let label = i18n::tr(if matches!(state, ModelState::Partial(_)) {
+                "translator-model-resume"
             } else {
-                "Download"
-            };
+                "translator-model-download"
+            });
+            let notice = licence_notice_text(&model.licence);
             if available(
                 ui,
                 unsupported
@@ -952,8 +1125,8 @@ impl App {
                     .as_deref(),
                 egui::Button::new(label),
             )
-            .on_hover_text(model.licence.notice())
-            .on_disabled_hover_text(model.licence.notice())
+            .on_hover_text(&notice)
+            .on_disabled_hover_text(&notice)
             .clicked()
             {
                 self.download_model(model);
@@ -971,13 +1144,19 @@ impl App {
             .horizontal(|ui| {
                 let pair = self.pair_picker(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let checking = self
+                        .translator
+                        .local
+                        .is_none()
+                        .then(|| i18n::tr("translator-local-checking-reason"));
                     if available(
                         ui,
-                        self.translator
-                            .local
-                            .is_none()
-                            .then_some("Wait for the local service check to finish."),
-                        egui::Button::new("↻ Check again").min_size(egui::vec2(0.0, theme::TOUCH)),
+                        checking.as_deref(),
+                        egui::Button::new(i18n::tr_args(
+                            "translator-local-check-again",
+                            &[("icon", "↻".into())],
+                        ))
+                        .min_size(egui::vec2(0.0, theme::TOUCH)),
                     )
                     .clicked()
                     {
@@ -990,41 +1169,113 @@ impl App {
             })
             .inner;
         let Some(services) = self.translator.local.clone() else {
-            ui.label(dim("Checking services on this PC…"));
+            ui.label(dim(&i18n::tr("translator-local-checking")));
             return;
         };
+        let saved_connections = config::connections(&self.cfg).unwrap_or_default();
+        let active = config::active_connection(&self.cfg).ok().flatten();
+        let endpoint_active = matches!(config::translator(&self.cfg), Ok(Translator::Endpoint));
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             let width = ui.available_width();
-            const COLUMNS: [f32; 5] = [0.22, 0.24, 0.23, 0.17, 0.14];
+            const COLUMNS: [f32; 5] = [0.23, 0.28, 0.16, 0.18, 0.15];
+            let headers = [
+                i18n::tr("translator-col-service"),
+                i18n::tr("translator-col-model"),
+                i18n::tr("translator-col-thinking"),
+                i18n::tr("translator-col-pair-test"),
+                String::new(),
+            ];
             table_row(ui, width, COLUMNS, 24.0, |column, ui| {
-                ui.label(dim(
-                    ["SERVICE", "ADDRESS", "MODELS", "PAIR TEST", ""][column]
-                ));
+                ui.label(dim(&headers[column]));
             });
             for &(expected, port) in PORTS {
                 let address = format!("http://127.0.0.1:{port}");
                 let service = services.iter().find(|service| service.address == address);
+                let in_use = endpoint_active
+                    && active
+                        .as_ref()
+                        .is_some_and(|current| current.address == address);
+                let current_model = if in_use {
+                    active
+                        .as_ref()
+                        .map(|current| current.model.clone())
+                        .unwrap_or_default()
+                } else {
+                    saved_connections
+                        .iter()
+                        .find(|saved| saved.address == address && !saved.model.is_empty())
+                        .map(|saved| saved.model.clone())
+                        .or_else(|| service.and_then(|service| service.models.first()).cloned())
+                        .unwrap_or_default()
+                };
+                let saved_profile = saved_connections
+                    .iter()
+                    .find(|saved| saved.id == config::connection_id("", &address, &current_model));
                 ui.separator();
                 table_row(ui, width, COLUMNS, 36.0, |column, ui| match column {
                     0 => {
                         let name = service.map_or(expected, |service| service.name);
-                        ui.label(RichText::new(name).strong().color(theme::INK));
+                        ui.label(RichText::new(name).strong().color(theme::INK))
+                            .on_hover_text(&address);
                         let (label, color) = if service.is_some() {
-                            ("running", theme::OK)
+                            (i18n::tr("translator-local-running"), theme::OK)
                         } else {
-                            ("not running", theme::MUTED)
+                            (i18n::tr("translator-local-not-running"), theme::MUTED)
                         };
-                        pill(ui, label, color);
+                        pill(ui, &label, color);
                     }
                     1 => {
-                        ui.label(mono(&address));
+                        if let Some(service) = service {
+                            if service.models.is_empty() && current_model.is_empty() {
+                                ui.label(dim(&i18n::tr("translator-local-no-models")));
+                            } else {
+                                let chosen = model_dropdown(
+                                    ui,
+                                    (&service.address, "local_model"),
+                                    &current_model,
+                                    &service.models,
+                                    self.switch_reason(),
+                                );
+                                if let Some(model) = chosen {
+                                    self.select_local_model(service, &model);
+                                }
+                            }
+                        } else {
+                            ui.label(dim(&i18n::tr_args(
+                                "translator-local-start-service",
+                                &[("service", expected.into())],
+                            )));
+                        }
                     }
                     2 => {
-                        if let Some(service) = service {
-                            service_models(ui, &service.models);
+                        if let Some(service) = service.filter(|_| !current_model.is_empty()) {
+                            let support =
+                                provider::cached_thinking_support(&service.address, &current_model)
+                                    .unwrap_or(ThinkingSupport::None);
+                            let level = self.effective_thinking(saved_profile, in_use).to_owned();
+                            if let Some(choice) = thinking_dropdown(
+                                ui,
+                                (&service.address, "local_thinking"),
+                                &level,
+                                support,
+                                self.busy_reason(),
+                            ) {
+                                let profile = Connection {
+                                    id: config::connection_id("", &service.address, &current_model),
+                                    name: service.name.into(),
+                                    address: service.address.clone(),
+                                    model: current_model.clone(),
+                                    price_per_million: None,
+                                    has_key: false,
+                                    thinking: Some(choice.into()),
+                                };
+                                self.save_row_thinking(profile, choice);
+                            } else if support == ThinkingSupport::None {
+                                ui.label(dim("—"));
+                            }
                         } else {
-                            ui.label(dim(&format!("Start {expected} to see its models")));
+                            ui.label(dim("—"));
                         }
                     }
                     3 => {
@@ -1036,8 +1287,22 @@ impl App {
                     }
                     _ => {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(service) = service {
-                                self.service_picker(ui, service);
+                            if in_use {
+                                pill(ui, &i18n::tr("translator-common-in-use"), theme::OK);
+                            } else if let Some(service) = service {
+                                let load_reason = current_model
+                                    .is_empty()
+                                    .then(|| i18n::tr("translator-local-load-model-reason"));
+                                if available(
+                                    ui,
+                                    load_reason.as_deref().or_else(|| self.switch_reason()),
+                                    egui::Button::new(i18n::tr("translator-common-use"))
+                                        .min_size(egui::vec2(0.0, theme::TOUCH)),
+                                )
+                                .clicked()
+                                {
+                                    self.select_local_model(service, &current_model);
+                                }
                             } else {
                                 ui.label(dim("—"));
                             }
@@ -1046,41 +1311,23 @@ impl App {
                 });
             }
         });
-        theme::card().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(dim("First use of a model runs a short probe to check how it answers and which settings it accepts."));
-        });
     }
 
     pub(super) fn service_picker(&mut self, ui: &mut egui::Ui, service: &LocalService) -> bool {
         let mut selected = false;
+        let load_reason = service
+            .models
+            .is_empty()
+            .then(|| i18n::tr("translator-local-load-model-reason"));
         available_ui(
             ui,
-            service
-                .models
-                .is_empty()
-                .then_some("Load a model in this service, then check again.")
-                .or_else(|| self.switch_reason()),
+            load_reason.as_deref().or_else(|| self.switch_reason()),
             |ui| {
                 ui.push_id(&service.address, |ui| {
-                    ui.menu_button("Use ▾", |ui| {
+                    ui.menu_button(i18n::tr("translator-local-use-menu"), |ui| {
                         for model in &service.models {
                             if ui.button(model).clicked() {
-                                let profile = Connection {
-                                    id: config::connection_id("", &service.address, model),
-                                    name: service.name.into(),
-                                    address: service.address.clone(),
-                                    model: model.clone(),
-                                    price_per_million: None,
-                                    has_key: false,
-                                };
-                                match config::save_connection(profile, "") {
-                                    Ok(changes) => {
-                                        self.apply_connection(changes);
-                                        selected = true;
-                                    }
-                                    Err(error) => self.settings_error = Some(format!("{error:#}")),
-                                }
+                                selected = self.select_local_model(service, model);
                                 ui.close_menu();
                             }
                         }
@@ -1107,29 +1354,25 @@ impl App {
                 return;
             }
         };
-        let internet_tests = profiles
-            .iter()
-            .any(|profile| profile.privacy() == Privacy::Internet);
         let active = config::active_connection(&self.cfg).ok().flatten();
         let pair = ui
             .horizontal(|ui| {
                 let pair = self.pair_picker(ui);
-                if internet_tests {
-                    ui.colored_label(WARN, "Internet tests send synthetic text.");
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if available(ui, self.busy_reason(), primary_button("＋ Add connection"))
-                        .clicked()
-                    {
+                    let add_label = i18n::tr("translator-external-add-button");
+                    if available(ui, self.busy_reason(), primary_button(&add_label)).clicked() {
                         self.begin_connection("", "", "");
                     }
+                    let scan_busy = self
+                        .translator
+                        .scan
+                        .is_some()
+                        .then(|| i18n::tr("translator-external-scan-busy"));
                     if available(
                         ui,
-                        self.translator
-                            .scan
-                            .is_some()
-                            .then_some("Wait for this scan to finish or press Cancel."),
-                        egui::Button::new("Scan network").min_size(egui::vec2(0.0, theme::TOUCH)),
+                        scan_busy.as_deref(),
+                        egui::Button::new(i18n::tr("translator-external-scan-button"))
+                            .min_size(egui::vec2(0.0, theme::TOUCH)),
                     )
                     .clicked()
                     {
@@ -1139,31 +1382,46 @@ impl App {
                 pair
             })
             .inner;
+        for profile in &profiles {
+            self.fetch_connection_models(profile, ui.ctx());
+        }
         theme::card().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             let width = ui.available_width();
-            const COLUMNS: [f32; 6] = [0.20, 0.23, 0.19, 0.11, 0.13, 0.14];
+            const COLUMNS: [f32; 7] = [0.15, 0.17, 0.19, 0.13, 0.10, 0.13, 0.13];
+            let headers = [
+                i18n::tr("translator-col-connection"),
+                i18n::tr("translator-col-address"),
+                i18n::tr("translator-col-model"),
+                i18n::tr("translator-col-thinking"),
+                i18n::tr("translator-col-privacy"),
+                i18n::tr("translator-col-pair-test"),
+                String::new(),
+            ];
             table_row(ui, width, COLUMNS, 24.0, |column, ui| {
-                ui.label(dim([
-                    "CONNECTION",
-                    "ADDRESS",
-                    "MODEL",
-                    "PRIVACY",
-                    "PAIR TEST",
-                    "",
-                ][column]));
+                ui.label(dim(&headers[column]));
             });
             if profiles.is_empty() {
                 ui.separator();
-                ui.label(dim("No saved connections"));
+                ui.label(dim(&i18n::tr("translator-external-empty")));
             }
             for profile in profiles {
+                let in_use = matches!(config::translator(&self.cfg), Ok(Translator::Endpoint))
+                    && active
+                        .as_ref()
+                        .is_some_and(|current| current.id == profile.id);
+                let available_models = self
+                    .translator
+                    .connection_models
+                    .get(&profile.id)
+                    .cloned()
+                    .unwrap_or_default();
                 ui.separator();
                 table_row(ui, width, COLUMNS, 36.0, |column, ui| match column {
                     0 => {
                         ui.add(egui::Label::new(RichText::new(&profile.name).strong()).truncate());
                         if self.translator.online_connections.contains(&profile.id) {
-                            pill(ui, "online", theme::OK);
+                            pill(ui, &i18n::tr("translator-external-online"), theme::OK);
                         }
                     }
                     1 => {
@@ -1171,38 +1429,62 @@ impl App {
                             .on_hover_text(&profile.address);
                     }
                     2 => {
-                        ui.add(egui::Label::new(&profile.model).truncate())
-                            .on_hover_text(&profile.model);
+                        if let Some(model) = model_dropdown(
+                            ui,
+                            (&profile.id, "external_model"),
+                            &profile.model,
+                            &available_models,
+                            self.switch_reason(),
+                        ) {
+                            self.select_external_model(profile.clone(), model);
+                        }
                     }
                     3 => {
+                        let support =
+                            provider::cached_thinking_support(&profile.address, &profile.model)
+                                .unwrap_or(ThinkingSupport::None);
+                        let level = self.effective_thinking(Some(&profile), in_use).to_owned();
+                        if let Some(choice) = thinking_dropdown(
+                            ui,
+                            (&profile.id, "external_thinking"),
+                            &level,
+                            support,
+                            self.busy_reason(),
+                        ) {
+                            self.save_row_thinking(profile.clone(), choice);
+                        } else if support == ThinkingSupport::None {
+                            ui.label(dim("—"));
+                        }
+                    }
+                    4 => {
                         let privacy = profile.privacy();
                         let color = if privacy == Privacy::Internet {
                             WARN
                         } else {
                             theme::MUTED
                         };
-                        pill(ui, privacy.label(), color);
+                        pill(ui, &privacy_label(privacy), color);
                     }
-                    4 => {
+                    5 => {
                         self.connection_pair_test(ui, &profile, &pair);
                     }
                     _ => {
-                        let in_use =
-                            matches!(config::translator(&self.cfg), Ok(Translator::Endpoint))
-                                && active
-                                    .as_ref()
-                                    .is_some_and(|current| current.id == profile.id);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.push_id(&profile.id, |ui| {
                                 ui.menu_button("⋯", |ui| {
-                                    if ui.button("Copy address").clicked() {
+                                    if ui
+                                        .button(i18n::tr("translator-external-copy-address"))
+                                        .clicked()
+                                    {
                                         ui.ctx().copy_text(profile.address.clone());
                                         ui.close_menu();
                                     }
                                     if available(
                                         ui,
                                         self.busy_reason(),
-                                        egui::Button::new("Edit connection"),
+                                        egui::Button::new(i18n::tr(
+                                            "translator-external-edit-connection",
+                                        )),
                                     )
                                     .clicked()
                                     {
@@ -1221,19 +1503,22 @@ impl App {
                                 });
                             });
                             if in_use {
-                                pill(ui, "✓ in use", theme::OK);
-                            } else if available(
-                                ui,
-                                profile
+                                pill(ui, &i18n::tr("translator-common-in-use"), theme::OK);
+                            } else {
+                                let no_address = profile
                                     .address
                                     .is_empty()
-                                    .then_some("Add a connection with a server address.")
-                                    .or_else(|| self.switch_reason()),
-                                egui::Button::new("Use").min_size(egui::vec2(0.0, theme::TOUCH)),
-                            )
-                            .clicked()
-                            {
-                                self.use_connection(profile.id.clone(), profile.name.clone());
+                                    .then(|| i18n::tr("translator-external-no-address-reason"));
+                                if available(
+                                    ui,
+                                    no_address.as_deref().or_else(|| self.switch_reason()),
+                                    egui::Button::new(i18n::tr("translator-common-use"))
+                                        .min_size(egui::vec2(0.0, theme::TOUCH)),
+                                )
+                                .clicked()
+                                {
+                                    self.use_connection(profile.id.clone(), profile.name.clone());
+                                }
                             }
                         });
                     }
@@ -1260,7 +1545,7 @@ impl App {
             let stats = runtime::test_connection_pair(&cfg, Some(&connection), &pair, &ctl, log)
                 .map_err(|error| format!("{error:#}"))?;
             send.send((key, stats))
-                .map_err(|_| "The pair test view was closed".to_owned())?;
+                .map_err(|_| i18n::tr("translator-pair-test-closed"))?;
             Ok(format!(
                 "{} · {pair} · {}",
                 connection.model,
@@ -1278,22 +1563,22 @@ impl App {
         let reason = pair
             .as_ref()
             .err()
-            .map(String::as_str)
+            .cloned()
             .or_else(|| {
                 connection
                     .model
                     .trim()
                     .is_empty()
-                    .then_some("Set a model for this connection first.")
+                    .then(|| i18n::tr("translator-external-test-no-model"))
             })
             .or_else(|| {
                 connection
                     .address
                     .trim()
                     .is_empty()
-                    .then_some("Set a server address first.")
+                    .then(|| i18n::tr("translator-external-test-no-address"))
             })
-            .or_else(|| self.busy_reason());
+            .or_else(|| self.busy_reason().map(str::to_owned));
         if let Ok(pair) = pair {
             if let Some(stats) =
                 self.translator
@@ -1302,9 +1587,13 @@ impl App {
                 rating_pill(ui, stats.rating()).on_hover_text(stats.rating_detail());
             }
         }
-        if available(ui, reason, egui::Button::new("Test"))
-            .on_hover_text("Translate synthetic lines for the chosen pair")
-            .clicked()
+        if available(
+            ui,
+            reason.as_deref(),
+            egui::Button::new(i18n::tr("translator-common-test")),
+        )
+        .on_hover_text(i18n::tr("translator-external-test-tooltip"))
+        .clicked()
         {
             if let Ok(pair) = pair {
                 self.start_pair_test(connection.clone(), pair.clone());
@@ -1321,14 +1610,14 @@ impl App {
         let reason = pair
             .as_ref()
             .err()
-            .map(String::as_str)
+            .cloned()
             .or_else(|| {
                 service
                     .models
                     .is_empty()
-                    .then_some("Load a model in this service, then check again.")
+                    .then(|| i18n::tr("translator-local-load-model-reason"))
             })
-            .or_else(|| self.busy_reason());
+            .or_else(|| self.busy_reason().map(str::to_owned));
         let mut test = None;
         if let Ok(pair) = pair {
             if let Some(model) = self
@@ -1346,8 +1635,8 @@ impl App {
                 }
             }
         }
-        available_ui(ui, reason, |ui| {
-            ui.menu_button("Test ▾", |ui| {
+        available_ui(ui, reason.as_deref(), |ui| {
+            ui.menu_button(i18n::tr("translator-local-test-menu"), |ui| {
                 for model in &service.models {
                     ui.horizontal(|ui| {
                         if let Ok(pair) = pair {
@@ -1375,6 +1664,7 @@ impl App {
                     model,
                     price_per_million: None,
                     has_key: false,
+                    thinking: None,
                 },
                 pair,
             );
@@ -1400,18 +1690,19 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
             theme::card().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong(if ctl.cancelled() {
-                        "Cancelling network scan…"
+                    ui.strong(i18n::tr(if ctl.cancelled() {
+                        "translator-scan-cancelling"
                     } else {
-                        "Scanning your network…"
-                    });
+                        "translator-scan-scanning"
+                    }));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let stopping = ctl
+                            .cancelled()
+                            .then(|| i18n::tr("translator-scan-stopping-reason"));
                         if available(
                             ui,
-                            ctl.cancelled().then_some(
-                                "The scan is stopping. Start another scan to cancel it.",
-                            ),
-                            egui::Button::new("Cancel"),
+                            stopping.as_deref(),
+                            egui::Button::new(i18n::tr("translator-common-cancel")),
                         )
                         .clicked()
                         {
@@ -1421,10 +1712,12 @@ impl App {
                 });
                 ui.add(
                     egui::ProgressBar::new(snapshot.done as f32 / snapshot.total.max(1) as f32)
-                        .text(format!(
-                            "{} of {} addresses and ports",
-                            format_count(snapshot.done),
-                            format_count(snapshot.total)
+                        .text(i18n::tr_args(
+                            "translator-scan-progress",
+                            &[
+                                ("done", format_count(snapshot.done).into()),
+                                ("total", format_count(snapshot.total).into()),
+                            ],
                         )),
                 );
             });
@@ -1434,16 +1727,19 @@ impl App {
         }
         if let Some(results) = self.translator.scan_results.clone() {
             theme::card().show(ui, |ui| {
-                ui.strong("Services found on your network");
+                ui.strong(i18n::tr("translator-scan-results-heading"));
                 if results.is_empty() {
-                    ui.label(dim("No AI services answered."));
+                    ui.label(dim(&i18n::tr("translator-scan-results-empty")));
                 }
                 for service in results {
                     ui.horizontal(|ui| {
                         ui.strong(service.name);
                         ui.label(mono(&service.address));
-                        pill(ui, "your network", theme::MUTED);
-                        if ui.button("Add connection").clicked() {
+                        pill(ui, &i18n::tr("translator-privacy-network"), theme::MUTED);
+                        if ui
+                            .button(i18n::tr("translator-external-add-connection"))
+                            .clicked()
+                        {
                             self.begin_connection(
                                 service.name,
                                 &service.address,
@@ -1501,49 +1797,45 @@ impl App {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if self.translator.draft_connection.is_some() {
-                        "Edit connection"
+                    RichText::new(i18n::tr(if self.translator.draft_connection.is_some() {
+                        "translator-external-edit-connection"
                     } else {
-                        "Add connection"
-                    })
+                        "translator-external-add-connection"
+                    }))
                     .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(dim("Any OpenAI-compatible server"));
+                    ui.label(dim(&i18n::tr("translator-external-form-subtitle")));
                 });
             });
             available_ui(ui, self.busy_reason(), |ui| {
+                let optional = i18n::tr("translator-external-field-optional");
                 egui::Grid::new("external_fields")
                     .num_columns(2)
                     .spacing([16.0, 10.0])
                     .show(ui, |ui| {
-                        ui.label(dim("Name"));
-                        entry_field(ui, &mut self.translator.draft_name, "e.g. My server", 480.0);
+                        ui.label(dim(&i18n::tr("translator-external-field-name")));
+                        let name_hint = i18n::tr("translator-external-field-name-hint");
+                        entry_field(ui, &mut self.translator.draft_name, &name_hint, 480.0);
                         ui.end_row();
-                        ui.label(dim("Address"));
-                        if entry_field(
-                            ui,
-                            &mut self.api_url,
-                            "https://api.example.com or http://192.168.1.50:8080",
-                            480.0,
-                        )
-                        .changed()
-                        {
+                        ui.label(dim(&i18n::tr("translator-external-field-address")));
+                        let address_hint = i18n::tr("translator-external-field-address-hint");
+                        if entry_field(ui, &mut self.api_url, &address_hint, 480.0).changed() {
                             self.api_key.clear();
                             self.model_list_request += 1;
                             self.model_list_pending = false;
                         }
                         ui.end_row();
-                        ui.label(dim("API key"));
+                        ui.label(dim(&i18n::tr("translator-external-field-api-key")));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.api_key)
                                 .password(true)
-                                .hint_text("optional")
+                                .hint_text(&optional)
                                 .desired_width(480.0)
                                 .min_size(egui::vec2(0.0, theme::TOUCH)),
                         );
                         ui.end_row();
-                        ui.label(dim("Model"));
+                        ui.label(dim(&i18n::tr("translator-external-field-model")));
                         let base = provider::normalize_base(&self.api_url);
                         let (served, verdicts) = if self.models_at == base {
                             (&self.models[..], provider::thinking_verdicts(&base))
@@ -1554,19 +1846,20 @@ impl App {
                         let list_clicked = ui
                             .horizontal(|ui| {
                                 model_combo(ui, &mut self.model, &mut self.model_filter, &rows);
+                                let list_reason = if base.is_empty() {
+                                    Some(i18n::tr("translator-external-form-no-address"))
+                                } else {
+                                    self.model_list_pending
+                                        .then(|| i18n::tr("translator-external-form-listing-busy"))
+                                };
                                 available(
                                     ui,
-                                    if base.is_empty() {
-                                        Some("Enter a server address first.")
+                                    list_reason.as_deref(),
+                                    egui::Button::new(i18n::tr(if self.model_list_pending {
+                                        "translator-external-form-listing"
                                     } else {
-                                        self.model_list_pending
-                                            .then_some("Wait for the current model listing.")
-                                    },
-                                    egui::Button::new(if self.model_list_pending {
-                                        "Listing models…"
-                                    } else {
-                                        "List models"
-                                    }),
+                                        "translator-external-form-list-models"
+                                    })),
                                 )
                                 .clicked()
                             })
@@ -1583,45 +1876,34 @@ impl App {
                         if list_clicked {
                             self.refresh_models();
                         }
-                        ui.label(dim("USD per million tokens"));
-                        entry_field(ui, &mut self.translator.draft_price, "optional", 160.0);
+                        ui.label(dim(&i18n::tr("translator-external-field-price")));
+                        entry_field(ui, &mut self.translator.draft_price, &optional, 160.0);
                         ui.end_row();
                     });
                 ui.horizontal_wrapped(|ui| {
-                    if available(
-                        ui,
-                        self.api_url
-                            .trim()
-                            .is_empty()
-                            .then_some("Enter a server address first.")
-                            .or_else(|| {
-                                self.translator
-                                    .draft_name
-                                    .trim()
-                                    .is_empty()
-                                    .then_some("Enter a name for the connection.")
-                            }),
-                        primary_button("Test and save"),
-                    )
-                    .clicked()
+                    let save_reason = self
+                        .api_url
+                        .trim()
+                        .is_empty()
+                        .then(|| i18n::tr("translator-external-form-no-address"))
+                        .or_else(|| {
+                            self.translator
+                                .draft_name
+                                .trim()
+                                .is_empty()
+                                .then(|| i18n::tr("translator-external-form-no-name"))
+                        });
+                    let save_label = i18n::tr("translator-external-form-save");
+                    if available(ui, save_reason.as_deref(), primary_button(&save_label)).clicked()
                     {
                         self.test_and_save();
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(i18n::tr("translator-common-cancel")).clicked() {
                         self.translator.connecting = false;
                         self.api_key.clear();
                         self.model_list_error = None;
                         self.model_list_request += 1;
                         self.model_list_pending = false;
-                    }
-                    if !self.api_url.trim().is_empty()
-                        && Privacy::for_address(&self.api_url) == Privacy::Internet
-                    {
-                        pill(
-                            ui,
-                            "⚠ Internet address: game text will be sent to this service",
-                            WARN,
-                        );
                     }
                 });
             });
@@ -1672,8 +1954,7 @@ impl App {
         {
             Some(price)
         } else {
-            self.settings_error =
-                Some("Enter a finite, non-negative price per million tokens.".into());
+            self.settings_error = Some(i18n::tr("translator-external-error-price"));
             return;
         };
         let name = self.translator.draft_name.trim().to_owned();
@@ -1699,6 +1980,7 @@ impl App {
                 model: model.clone(),
                 price_per_million,
                 has_key: !key.is_empty(),
+                thinking: None,
             };
             let changes = config::save_connection(profile, key_to_store)
                 .map_err(|error| format!("{error:#}"))?;
@@ -1708,27 +1990,62 @@ impl App {
     }
 }
 
-fn service_models(ui: &mut egui::Ui, models: &[String]) {
-    if models.is_empty() {
-        ui.label(dim("No models listed"));
+fn model_dropdown(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    selected: &str,
+    models: &[String],
+    disabled: Option<&str>,
+) -> Option<String> {
+    let mut options: Vec<&str> = Vec::with_capacity(models.len() + 1);
+    if !selected.is_empty() && !models.iter().any(|m| m == selected) {
+        options.push(selected);
     }
-    for model in models.iter().take(2) {
-        let short: String = model.chars().take(22).collect();
-        pill(ui, &short, theme::MUTED).on_hover_text(model);
+    for model in models {
+        options.push(model.as_str());
     }
-    if models.len() > 2 {
-        pill(ui, &format!("+{}", models.len() - 2), theme::MUTED);
-    }
+    let choose = i18n::tr("translator-model-choose");
+    let display = if selected.is_empty() {
+        choose.as_str()
+    } else {
+        selected
+    };
+    let width = (ui.available_width() - 8.0).clamp(110.0, 220.0);
+    available_ui(ui, disabled, |ui| {
+        egui::ComboBox::from_id_salt(id_salt)
+            .width(width)
+            .selected_text(display)
+            .show_ui(ui, |ui| {
+                let mut chosen = None;
+                for model in options {
+                    if ui.selectable_label(selected == model, model).clicked() && selected != model
+                    {
+                        chosen = Some(model.to_owned());
+                    }
+                }
+                chosen
+            })
+            .inner
+            .flatten()
+    })
+    .inner
 }
 
 impl SourceTab {
-    fn label(self) -> &'static str {
-        match self {
-            Self::SelfHost => "Self Host",
-            Self::Local => "Local",
-            Self::External => "External",
-        }
+    fn label(self) -> String {
+        i18n::tr(match self {
+            Self::SelfHost => "translator-source-self-host",
+            Self::Local => "translator-source-local",
+            Self::External => "translator-source-external",
+        })
     }
+}
+
+fn privacy_label(privacy: Privacy) -> String {
+    i18n::tr(match privacy {
+        Privacy::ThisMachine | Privacy::Network => "translator-privacy-network",
+        Privacy::Internet => "translator-privacy-internet",
+    })
 }
 
 pub(super) fn primary_button(label: &str) -> egui::Button<'_> {
@@ -1755,60 +2072,57 @@ fn tab_button(ui: &mut egui::Ui, tab: SourceTab, label: String, selected: &mut S
     }
 }
 
-fn thinking_menu(
+fn thinking_dropdown(
     ui: &mut egui::Ui,
-    cfg: &Settings,
+    id_salt: impl std::hash::Hash,
+    level: &str,
     support: ThinkingSupport,
     busy: Option<&str>,
 ) -> Option<&'static str> {
     const LEVELS: &[(&str, &str)] = &[
-        ("off", "Off"),
-        ("low", "Low"),
-        ("medium", "Medium"),
-        ("high", "High"),
-        ("xhigh", "Extra high"),
+        ("off", "translator-thinking-off"),
+        ("low", "translator-thinking-low"),
+        ("medium", "translator-thinking-medium"),
+        ("high", "translator-thinking-high"),
+        ("xhigh", "translator-thinking-xhigh"),
     ];
-    const SWITCH: &[(&str, &str)] = &[("off", "Off"), ("on", "On")];
-    let level = if cfg.translation.no_thinking == Some(true) {
-        "off"
-    } else {
-        config::thinking_level(cfg)
-    };
+    const SWITCH: &[(&str, &str)] = &[
+        ("off", "translator-thinking-off"),
+        ("on", "translator-thinking-on"),
+    ];
     let (current, options) = match support {
         ThinkingSupport::None => return None,
         ThinkingSupport::OnOff => (if level == "off" { "off" } else { "on" }, SWITCH),
         ThinkingSupport::Levels => (level, LEVELS),
     };
-    let label = match current {
-        "minimal" => "Minimal",
-        "max" => "Max",
-        _ => options.iter().find(|(value, _)| *value == current)?.1,
-    };
+    let label = i18n::tr(match current {
+        "minimal" => "translator-thinking-minimal",
+        "max" => "translator-thinking-max",
+        _ => options
+            .iter()
+            .find(|(value, _)| *value == current)
+            .map_or("translator-thinking-off", |(_, key)| *key),
+    });
+    let width = (ui.available_width() - 8.0).clamp(80.0, 116.0);
     available_ui(ui, busy, |ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(190.0, theme::TOUCH),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                let label_id = ui.label(dim("Thinking")).id;
-                let combo = egui::ComboBox::from_id_salt("translator_thinking")
-                    .width(116.0)
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        let mut choice = None;
-                        for &(value, label) in options {
-                            if ui.selectable_label(current == value, label).clicked()
-                                && current != value
-                            {
-                                choice = Some(value);
-                            }
-                        }
-                        choice
-                    });
-                combo.response.labelled_by(label_id);
-                combo.inner.flatten()
-            },
-        )
-        .inner
+        egui::ComboBox::from_id_salt(id_salt)
+            .width(width)
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                let mut choice = None;
+                for &(value, key) in options {
+                    if ui
+                        .selectable_label(current == value, i18n::tr(key))
+                        .clicked()
+                        && current != value
+                    {
+                        choice = Some(value);
+                    }
+                }
+                choice
+            })
+            .inner
+            .flatten()
     })
     .inner
 }
@@ -1826,16 +2140,22 @@ fn pill(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
 
 pub(super) fn file_size(bytes: u64) -> String {
     if bytes < 1_000_000_000 {
-        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+        i18n::tr_args(
+            "translator-size-mb",
+            &[(
+                "value",
+                i18n::format_decimal(bytes as f64 / 1_000_000.0, 1).into(),
+            )],
+        )
     } else {
-        format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
+        i18n::tr_args(
+            "translator-size-gb",
+            &[(
+                "value",
+                i18n::format_decimal(bytes as f64 / 1_000_000_000.0, 2).into(),
+            )],
+        )
     }
-}
-
-fn memory(bytes: Option<u64>) -> String {
-    bytes.map_or("unknown".into(), |b| {
-        format!("{:.0} GiB", b as f64 / (1u64 << 30) as f64)
-    })
 }
 
 fn table_row<const N: usize>(
@@ -1879,13 +2199,21 @@ fn compact_pill(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Respons
     response
 }
 
+pub(super) fn rating_label(rating: PairRating) -> String {
+    i18n::tr(match rating {
+        PairRating::Good => "translator-rating-good",
+        PairRating::Ok => "translator-rating-ok",
+        PairRating::Poor => "translator-rating-poor",
+    })
+}
+
 fn rating_pill(ui: &mut egui::Ui, rating: PairRating) -> egui::Response {
     let color = match rating {
         PairRating::Good => theme::OK,
         PairRating::Ok => theme::MUTED,
         PairRating::Poor => ERROR,
     };
-    compact_pill(ui, &rating.to_string(), color)
+    compact_pill(ui, &rating_label(rating), color)
 }
 
 fn metric_meter(ui: &mut egui::Ui, filled: usize, label: &str, description: &str) {
@@ -1935,27 +2263,26 @@ impl App {
         };
         let model = request.model;
         egui::Modal::new(egui::Id::new("licence_confirm")).show(ctx, |ui| {
-            ui.heading(format!("Accept the licence for {}?", model.display_name));
+            ui.heading(i18n::tr("translator-licence-heading"));
             ui.set_max_width(510.0);
-            licence_notice(ui, &model.licence);
-            ui.add(egui::Label::new(dim(&model.licence.reason)).wrap());
-            ui.add(
-                egui::Label::new(dim(
-                    "RPGT remembers your answer and asks again only if these conditions change.",
-                ))
-                .wrap(),
+            ui.label(
+                RichText::new(&model.display_name)
+                    .strong()
+                    .color(theme::INK),
             );
+            licence_notice(ui, &model.licence);
+            ui.add(egui::Label::new(dim(&localized_licence_reason(&model.licence))).wrap());
             if let Some(error) = &self.settings_error {
                 ui.colored_label(ERROR, error);
             }
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(i18n::tr("translator-common-cancel")).clicked() {
                     self.licence_prompt = None;
                 }
                 if available(
                     ui,
                     self.busy_reason(),
-                    egui::Button::new("Accept and download"),
+                    egui::Button::new(i18n::tr("translator-licence-accept")),
                 )
                 .clicked()
                 {
@@ -1978,17 +2305,159 @@ impl App {
     }
 }
 
+/// Localized licence terms for known catalogue licences, falling back to the
+/// raw text for custom/test licences.
+fn localized_licence_terms(licence: &runtime::Licence) -> Option<String> {
+    let raw = licence.terms.as_deref()?;
+    Some(match raw {
+        "Free for personal and non-commercial use; commercial use needs registration with Preferred Networks first, and a separate licence above JPY 1 billion yearly revenue" => {
+            i18n::tr("translator-licence-terms-plamo")
+        }
+        "Credit the original quickmt ja-en model authors (huggingface.co/quickmt/quickmt-ja-en) and Yokii2 for the quickmt-ja-en-v2 fine-tune (huggingface.co/Yokii2/quickmt-ja-en-v2) when sharing the model." => {
+            i18n::tr("translator-licence-terms-cc-by-4")
+        }
+        _ => raw.to_owned(),
+    })
+}
+
+fn localized_licence_reason(licence: &runtime::Licence) -> String {
+    match licence.reason.as_str() {
+        "The upstream weights and this GGUF are Apache-2.0, permitting local use and redistribution under the licence and notice terms." => {
+            i18n::tr("translator-licence-reason-apache-weights")
+        }
+        "Both the upstream weights and pinned GGUF specify Apache-2.0." => {
+            i18n::tr("translator-licence-reason-apache-both")
+        }
+        "Preferred Networks' custom licence for the upstream weights and this official GGUF; local use is free, with conditions for commercial use." => {
+            i18n::tr("translator-licence-reason-plamo")
+        }
+        "The model card licenses this community fine-tune under CC BY 4.0." => {
+            i18n::tr("translator-licence-reason-cc-by-4")
+        }
+        other => other.to_owned(),
+    }
+}
+
+fn licence_notice_text(licence: &runtime::Licence) -> String {
+    let terms = localized_licence_terms(licence);
+    match (terms.as_deref(), licence.url.as_deref()) {
+        (Some(terms), Some(url)) => i18n::tr_args(
+            "translator-licence-notice-terms-url",
+            &[
+                ("id", licence.id.as_str().into()),
+                ("terms", terms.into()),
+                ("url", url.into()),
+            ],
+        ),
+        (Some(terms), None) => i18n::tr_args(
+            "translator-licence-notice-terms",
+            &[("id", licence.id.as_str().into()), ("terms", terms.into())],
+        ),
+        (None, Some(url)) => i18n::tr_args(
+            "translator-licence-notice-url",
+            &[("id", licence.id.as_str().into()), ("url", url.into())],
+        ),
+        (None, None) => i18n::tr_args(
+            "translator-licence-notice",
+            &[("id", licence.id.as_str().into())],
+        ),
+    }
+}
+
+fn localized_rating_detail(measurement: &PairMeasurement) -> String {
+    let mut summary = i18n::tr_args(
+        "translator-benchmark-summary",
+        &[
+            ("chrf", i18n::format_decimal(measurement.chrf, 1).into()),
+            ("accepted", measurement.accepted.to_string().into()),
+            ("strings", measurement.strings.to_string().into()),
+            ("complete", measurement.complete.to_string().into()),
+            (
+                "codes_intact",
+                (measurement.code_checks - measurement.code_failures)
+                    .to_string()
+                    .into(),
+            ),
+            ("code_checks", measurement.code_checks.to_string().into()),
+            (
+                "lpm",
+                i18n::format_count(measurement.lines_per_minute.round() as u64).into(),
+            ),
+        ],
+    );
+    if let Some(reference) = measurement
+        .reference_complete
+        .filter(|&count| count != measurement.strings)
+    {
+        summary = i18n::tr_args(
+            "translator-benchmark-reference-complete",
+            &[
+                ("summary", summary.into()),
+                ("reference", reference.to_string().into()),
+                ("strings", measurement.strings.to_string().into()),
+            ],
+        );
+        if reference > 0 {
+            summary = i18n::tr_args(
+                "translator-benchmark-calibrated-complete",
+                &[
+                    ("summary", summary.into()),
+                    (
+                        "percent",
+                        i18n::format_decimal(measurement.completeness_percent(), 1).into(),
+                    ),
+                ],
+            );
+        }
+    }
+    let Some((next, misses)) = measurement.threshold_misses() else {
+        return summary;
+    };
+    let misses: Vec<String> = misses
+        .into_iter()
+        .map(|(metric, value, minimum)| {
+            let key = match metric {
+                runtime::PairMetric::Chrf2 => "translator-benchmark-metric-chrf2",
+                runtime::PairMetric::AcceptancePercent => "translator-benchmark-metric-acceptance",
+                runtime::PairMetric::CompletenessPercent => {
+                    "translator-benchmark-metric-completeness"
+                }
+            };
+            i18n::tr_args(
+                key,
+                &[
+                    ("value", i18n::format_decimal(value, 1).into()),
+                    ("minimum", i18n::format_count(minimum.round() as u64).into()),
+                ],
+            )
+        })
+        .collect();
+    let below = i18n::tr_args(
+        "translator-benchmark-below",
+        &[
+            ("rating", rating_label(next).into()),
+            ("misses", misses.join(" · ").into()),
+        ],
+    );
+    format!("{summary}\n{below}")
+}
+
 /// The model's licence with the download, with a link when it has one.
 fn licence_notice(ui: &mut egui::Ui, licence: &runtime::Licence) {
     ui.horizontal_wrapped(|ui| {
-        let mut text = format!("Licence: {}", licence.id);
-        if let Some(terms) = &licence.terms {
-            text.push_str(" · ");
-            text.push_str(terms);
-        }
+        let text = match localized_licence_terms(licence) {
+            Some(terms) => i18n::tr_args(
+                "translator-licence-label-terms",
+                &[("id", licence.id.as_str().into()), ("terms", terms.into())],
+            ),
+            None => i18n::tr_args(
+                "translator-licence-label",
+                &[("id", licence.id.as_str().into())],
+            ),
+        };
         ui.label(dim(&text));
         if let Some(url) = &licence.url {
-            ui.hyperlink_to("Licence terms", url);
+            ui.hyperlink_to(i18n::tr("translator-licence-terms-link"), url);
         }
     });
 }
@@ -2008,15 +2477,6 @@ fn download_progress(ctl: &Ctl, progress: runtime::DownloadProgress) -> ControlF
         ControlFlow::Continue(())
     }
 }
-
-/// The strip's help line: the selected model does all the work.
-const ONE_MODEL: &str = "This model does everything: Translate, Auto fix and the editor's \
-                         Improve. Switch at any time, even while translating.";
-
-const ONE_MODEL_DETAIL: &str = "Translate asks every line with this model, and asks the lines \
-it couldn't do again on the next run. Auto fix and the editor's Improve and judge use it too.\n\
-Choosing another model while Translate runs lets the lines being asked finish, then the rest \
-go to the new model. Lines already translated are not asked again.";
 
 #[cfg(test)]
 mod tests {
@@ -2046,12 +2506,30 @@ mod tests {
 
     fn thinking_test_app(model: &str) -> App {
         let mut app = App::default();
+        let profile = Connection {
+            id: "fixture-ext".into(),
+            name: "Fixture PC".into(),
+            address: "http://fixture.invalid".into(),
+            model: model.into(),
+            price_per_million: None,
+            has_key: false,
+            thinking: None,
+        };
         app.cfg
             .insert(TRANSLATOR_KEY.into(), Translator::Endpoint.setting());
         app.cfg
             .insert("api_url".into(), "http://fixture.invalid".into());
         app.cfg.insert("model".into(), model.into());
+        app.cfg
+            .insert("active_connection".into(), "fixture-ext".into());
+        app.cfg
+            .insert("connections".into(), serde_json::json!([profile]));
+        app.cfg.translation.no_thinking = Some(true);
+        app.translator.tab = SourceTab::External;
         app.translator.tested = true;
+        app.translator
+            .connection_models_fetched
+            .insert("fixture-ext".into());
         app
     }
 
@@ -2067,7 +2545,7 @@ mod tests {
         provider::store_profile(&profile);
     }
 
-    fn draw_thinking_strip(
+    fn draw_external_tab(
         ctx: &egui::Context,
         app: &mut App,
         events: Vec<egui::Event>,
@@ -2075,13 +2553,16 @@ mod tests {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                super::super::window_state::MIN_SIZE,
+                egui::vec2(1280.0, 800.0),
             )),
             events,
             ..Default::default()
         };
         ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.in_use_strip(ui));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.in_use_strip(ui);
+                app.external_tab(ui);
+            });
         })
         .shapes
         .into_iter()
@@ -2098,14 +2579,14 @@ mod tests {
     fn thinking_text(painted: &[(String, egui::Rect)], label: &str) -> egui::Rect {
         painted
             .iter()
-            .find(|(text, _)| text == label)
+            .rfind(|(text, _)| text == label)
             .unwrap_or_else(|| panic!("missing {label} in {painted:?}"))
             .1
     }
 
-    fn click_thinking_text(ctx: &egui::Context, app: &mut App, position: egui::Pos2) {
+    fn click_external_text(ctx: &egui::Context, app: &mut App, position: egui::Pos2) {
         for pressed in [true, false] {
-            draw_thinking_strip(
+            draw_external_tab(
                 ctx,
                 app,
                 vec![
@@ -2122,114 +2603,265 @@ mod tests {
     }
 
     #[test]
-    fn thinking_menu_draws_levels_a_switch_or_nothing() {
-        if !thinking_test_home("thinking_menu_draws_levels_a_switch_or_nothing") {
-            return;
-        }
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let model = "Example model ".repeat(20);
-        let mut app = thinking_test_app(model.trim_end());
-        let has_menu = |app: &mut App| {
-            draw_thinking_strip(&ctx, app, vec![])
-                .iter()
-                .any(|(text, _)| text == "Thinking")
-        };
-        assert!(!has_menu(&mut app));
-        save_thinking_fixture(&app, None);
-        assert!(!has_menu(&mut app));
-
-        save_thinking_fixture(&app, Some(json!({"reasoning_effort": "none"})));
-        for (effort, label) in [("minimal", "Minimal"), ("max", "Max")] {
-            app.cfg.translation.thinking_effort = Some(effort.into());
-            let strip = draw_thinking_strip(&ctx, &mut app, vec![]);
-            let menu = thinking_text(&strip, "Thinking");
-            let selected = thinking_text(&strip, label);
-            let status = thinking_text(&strip, "Ready");
-            let test = thinking_text(&strip, "Test");
-            assert!(
-                menu.right() < selected.left() && selected.right() < status.left(),
-                "{strip:?}"
-            );
-            assert!(
-                status.right() < test.left()
-                    && test.right() < super::super::window_state::MIN_SIZE.x
-            );
-            assert!((test.center().y - menu.center().y).abs() < 5.0);
-            assert!(test.bottom() < 60.0);
-            assert_eq!(app.cfg.translation.thinking_effort.as_deref(), Some(effort));
-        }
-        let strip = draw_thinking_strip(&ctx, &mut app, vec![]);
-        click_thinking_text(&ctx, &mut app, thinking_text(&strip, "Max").center());
-        let popup = draw_thinking_strip(&ctx, &mut app, vec![]);
-        for level in ["Off", "Low", "Medium", "High", "Extra high"] {
-            thinking_text(&popup, level);
-        }
-
-        let switch_ctx = egui::Context::default();
-        theme::install(&switch_ctx);
-        save_thinking_fixture(&app, Some(json!({"think": false})));
-        let strip = draw_thinking_strip(&switch_ctx, &mut app, vec![]);
-        click_thinking_text(&switch_ctx, &mut app, thinking_text(&strip, "On").center());
-        let popup = draw_thinking_strip(&switch_ctx, &mut app, vec![]);
-        thinking_text(&popup, "Off");
-        assert!(!popup.iter().any(|(text, _)| text == "Low"));
-
-        app.job = Some(JobKind::Probe);
-        let busy_ctx = egui::Context::default();
-        theme::install(&busy_ctx);
-        let strip = draw_thinking_strip(&busy_ctx, &mut app, vec![]);
-        click_thinking_text(&busy_ctx, &mut app, thinking_text(&strip, "On").center());
-        let strip = draw_thinking_strip(&busy_ctx, &mut app, vec![]);
-        assert!(!strip.iter().any(|(text, _)| text == "Off"));
-        app.job = None;
-
-        app.cfg.insert("model".into(), "index-translate-9b".into());
-        save_thinking_fixture(&app, Some(json!({"reasoning_effort": "none"})));
-        assert!(!has_menu(&mut app));
-        app.cfg.insert(
-            TRANSLATOR_KEY.into(),
-            Translator::Managed("index-translate-9b").setting(),
-        );
-        assert!(!has_menu(&mut app));
-    }
-
-    #[test]
-    fn thinking_menu_saves_the_choice_and_keeps_a_switch_level() {
-        if !thinking_test_home("thinking_menu_saves_the_choice_and_keeps_a_switch_level") {
+    fn thinking_dropdown_draws_levels_a_switch_or_nothing_per_connection() {
+        if !thinking_test_home("thinking_dropdown_draws_levels_a_switch_or_nothing_per_connection")
+        {
             return;
         }
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let mut app = thinking_test_app("fixture-model");
-        app.cfg.translation.no_thinking = Some(true);
-        app.cfg.translation.thinking_effort = Some("max".into());
+
+        // No probe yet: THINKING column header is present, row shows "—",
+        // and the global Thinking menu is gone from IN USE.
+        let painted = draw_external_tab(&ctx, &mut app, vec![]);
+        thinking_text(&painted, "THINKING");
+        assert!(!painted.iter().any(|(text, _)| text == "Thinking"));
+        assert!(!painted.iter().any(|(text, _)| text == "Off"));
+
+        // Probed with levels: defaults to Off and lists Off..Extra high.
         save_thinking_fixture(&app, Some(json!({"reasoning_effort": "none"})));
-        let strip = draw_thinking_strip(&ctx, &mut app, vec![]);
-        click_thinking_text(&ctx, &mut app, thinking_text(&strip, "Off").center());
-        let popup = draw_thinking_strip(&ctx, &mut app, vec![]);
-        click_thinking_text(&ctx, &mut app, thinking_text(&popup, "High").center());
-        let saved = config::try_load_config().unwrap();
-        assert_eq!(saved.translation.no_thinking, Some(false));
-        assert_eq!(saved.translation.thinking_effort.as_deref(), Some("high"));
+        let painted = draw_external_tab(&ctx, &mut app, vec![]);
+        click_external_text(&ctx, &mut app, thinking_text(&painted, "Off").center());
+        let popup = draw_external_tab(&ctx, &mut app, vec![]);
+        for level in ["Off", "Low", "Medium", "High", "Extra high"] {
+            thinking_text(&popup, level);
+        }
 
-        app.save_thinking_choice("off");
-        assert_eq!(
-            config::try_load_config().unwrap().translation.no_thinking,
-            Some(true)
+        // Probed with On/Off switch: shows only Off and On.
+        let switch_ctx = egui::Context::default();
+        theme::install(&switch_ctx);
+        save_thinking_fixture(&app, Some(json!({"think": false})));
+        let painted = draw_external_tab(&switch_ctx, &mut app, vec![]);
+        click_external_text(
+            &switch_ctx,
+            &mut app,
+            thinking_text(&painted, "Off").center(),
         );
-        app.save_thinking_choice("on");
-        let saved = config::try_load_config().unwrap();
-        assert_eq!(saved.translation.no_thinking, Some(false));
-        assert_eq!(saved.translation.thinking_effort.as_deref(), Some("high"));
+        let popup = draw_external_tab(&switch_ctx, &mut app, vec![]);
+        thinking_text(&popup, "On");
+        assert!(!popup.iter().any(|(text, _)| text == "Low"));
 
-        app.cfg.translation.thinking_effort = Some("off".into());
-        app.save_thinking_choice("on");
-        let saved = config::try_load_config().unwrap();
-        assert_eq!(
-            saved.translation.thinking_effort.as_deref(),
-            Some(config::DEFAULT_THINKING_EFFORT)
+        // Disabled while busy.
+        app.job = Some(JobKind::Probe);
+        let busy_ctx = egui::Context::default();
+        theme::install(&busy_ctx);
+        let painted = draw_external_tab(&busy_ctx, &mut app, vec![]);
+        click_external_text(&busy_ctx, &mut app, thinking_text(&painted, "Off").center());
+        let after = draw_external_tab(&busy_ctx, &mut app, vec![]);
+        assert!(!after.iter().any(|(text, _)| text == "On"));
+    }
+
+    #[test]
+    fn per_connection_thinking_saves_independently_and_keeps_existing_config() {
+        if !thinking_test_home(
+            "per_connection_thinking_saves_independently_and_keeps_existing_config",
+        ) {
+            return;
+        }
+        let conn_a = Connection {
+            id: "conn-a".into(),
+            name: "Server A".into(),
+            address: "http://server-a.example:8080".into(),
+            model: "model-a".into(),
+            price_per_million: None,
+            has_key: false,
+            thinking: None,
+        };
+        let conn_b = Connection {
+            id: "conn-b".into(),
+            name: "Server B".into(),
+            address: "http://server-b.example:8080".into(),
+            model: "model-b".into(),
+            price_per_million: None,
+            has_key: false,
+            thinking: None,
+        };
+        // Existing config: global no_thinking=false, thinking_effort="high",
+        // no per-connection thinking field yet.
+        let mut init = Map::new();
+        init.insert(
+            "connections".into(),
+            serde_json::json!([conn_a.clone(), conn_b.clone()]),
         );
+        init.insert("active_connection".into(), "conn-a".into());
+        init.insert(TRANSLATOR_KEY.into(), Translator::Endpoint.setting());
+        init.insert("no_thinking".into(), false.into());
+        init.insert("thinking_effort".into(), "high".into());
+        config::save_config(&init).unwrap();
+
+        let loaded = config::try_load_config().unwrap();
+        assert_eq!(loaded.translation.no_thinking, Some(false));
+        assert_eq!(loaded.translation.thinking_effort.as_deref(), Some("high"));
+
+        // Switching to conn-b defaults conn-b to Off while preserving conn-a's "high".
+        config::select_connection("conn-b").unwrap();
+        let after_switch = config::try_load_config().unwrap();
+        assert_eq!(after_switch.translation.no_thinking, Some(true));
+        let profiles = config::connections(&after_switch).unwrap();
+        assert_eq!(
+            profiles
+                .iter()
+                .find(|p| p.id == "conn-a")
+                .and_then(|p| p.thinking.as_deref()),
+            Some("high")
+        );
+
+        // Setting conn-b's thinking to "low" persists per connection and updates active cfg.
+        config::save_connection_thinking(conn_b, "low").unwrap();
+        let after_low = config::try_load_config().unwrap();
+        assert_eq!(after_low.translation.no_thinking, Some(false));
+        assert_eq!(
+            after_low.translation.thinking_effort.as_deref(),
+            Some("low")
+        );
+
+        // Switching back to conn-a restores "high".
+        config::select_connection("conn-a").unwrap();
+        let back_a = config::try_load_config().unwrap();
+        assert_eq!(back_a.translation.no_thinking, Some(false));
+        assert_eq!(back_a.translation.thinking_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn connection_model_dropdown_switches_active_model_and_keeps_selected_when_unfetched() {
+        if !thinking_test_home(
+            "connection_model_dropdown_switches_active_model_and_keeps_selected_when_unfetched",
+        ) {
+            return;
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = thinking_test_app("model-one");
+        let saved = config::connections(&app.cfg).unwrap();
+        config::save_connection(saved[0].clone(), "").unwrap();
+
+        // When no model list was fetched, the selected model stays visible in the dropdown.
+        let painted = draw_external_tab(&ctx, &mut app, vec![]);
+        thinking_text(&painted, "model-one");
+
+        // When models are fetched, choosing another switches the active model.
+        app.translator.connection_models.insert(
+            "fixture-ext".into(),
+            vec!["model-one".into(), "model-two".into()],
+        );
+        let painted = draw_external_tab(&ctx, &mut app, vec![]);
+        click_external_text(
+            &ctx,
+            &mut app,
+            thinking_text(&painted, "model-one").center(),
+        );
+        let popup = draw_external_tab(&ctx, &mut app, vec![]);
+        click_external_text(&ctx, &mut app, thinking_text(&popup, "model-two").center());
+        assert_eq!(app.cfg.connection.model.as_deref(), Some("model-two"));
+        let disk = config::try_load_config().unwrap();
+        assert_eq!(disk.connection.model.as_deref(), Some("model-two"));
+    }
+
+    #[test]
+    fn picker_availability_toggles_path_fields_and_applies_picked_paths() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = App::default();
+
+        let render_settings_and_gguf = |app: &mut App| -> Vec<String> {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let hw = crate::runtime::Hardware::preview("desktop");
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.folders(ui);
+                    app.your_models(ui, &hw, None);
+                });
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+        };
+
+        // No picker available: manual path fields are shown.
+        app.picker_available = Some(false);
+        let fallback = render_settings_and_gguf(&mut app);
+        assert!(fallback.iter().any(|t| t.contains("Path to a game folder")));
+        assert!(fallback.iter().any(|t| t.contains("Path to a .gguf file")));
+
+        // Picker available: manual path fields are hidden, buttons stay visible.
+        app.picker_available = Some(true);
+        let with_picker = render_settings_and_gguf(&mut app);
+        assert!(!with_picker
+            .iter()
+            .any(|t| t.contains("Path to a game folder")));
+        assert!(!with_picker
+            .iter()
+            .any(|t| t.contains("Path to a .gguf file")));
+        assert!(with_picker.iter().any(|t| t.contains("Add folder")));
+        assert!(with_picker.iter().any(|t| t.contains("Add GGUF file")));
+
+        // Receiving a picked folder triggers the library folder check immediately.
+        app.picking_folder = true;
+        let _ = app
+            .tx
+            .send(Msg::FolderPicked(Some(PathBuf::from("/tmp/example-games"))));
+        app.pump(&ctx);
+        assert!(!app.picking_folder);
+        assert!(app.checking_library_folder);
+
+        // Receiving a picked GGUF populates the path and clears picking_gguf.
+        app.picking_gguf = true;
+        let _ = app.tx.send(Msg::GgufPicked(Some(PathBuf::from(
+            "/tmp/example-model.gguf",
+        ))));
+        app.pump(&ctx);
+        assert!(!app.picking_gguf);
+        assert_eq!(app.translator.own.input, "/tmp/example-model.gguf");
+    }
+
+    #[test]
+    fn quality_column_shows_only_when_pair_has_scores() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let render = |source: &str, target: &str| -> Vec<String> {
+            let mut app = App::default();
+            app.translator.hardware = Some(Arc::new(Hardware::preview("desktop")));
+            app.source = source.into();
+            app.target = target.into();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 1100.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.self_host(ui);
+                });
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+        };
+
+        // Japanese -> English has quality scores: QUALITY column is shown.
+        let ja_en = render("Japanese", "English");
+        assert!(ja_en.iter().any(|t| t == "QUALITY"), "{ja_en:?}");
+
+        // Russian -> English has no quality scores: QUALITY column is hidden.
+        let ru_en = render("Russian", "English");
+        assert!(!ru_en.iter().any(|t| t == "QUALITY"), "{ru_en:?}");
     }
 
     #[test]

@@ -243,6 +243,13 @@ pub fn attach_console() -> bool {
     true
 }
 
+/// Raise the soft open-file-descriptor limit to `min(hard, 65536)` on Linux.
+/// Logs once to stderr if the syscall fails.
+pub fn raise_nofile_limit() {
+    #[cfg(target_os = "linux")]
+    os::raise_nofile_limit();
+}
+
 /// Show an error that stops RPGT before or instead of its window in a
 /// message box. Only Windows needs one: a double-click there has no
 /// terminal, so the error would otherwise be lost. Elsewhere it goes to
@@ -719,48 +726,69 @@ pub(crate) fn verify_write(root: &Path, relative: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn available_nvidia_vram(library: &libloading::Library, uuid: &str) -> Option<u64> {
-    use std::ffi::{c_char, c_void, CString};
+#[repr(C)]
+#[derive(Default)]
+struct NvmlMemory {
+    total: u64,
+    free: u64,
+    used: u64,
+}
 
-    #[repr(C)]
-    #[derive(Default)]
-    struct Memory {
-        total: u64,
-        free: u64,
-        used: u64,
-    }
+type NvmlFind = unsafe extern "C" fn(*const std::ffi::c_char, *mut *mut std::ffi::c_void) -> i32;
+type NvmlMemoryFn = unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlMemory) -> i32;
 
-    let uuid = CString::new(uuid).ok()?;
-    // The system driver's NVML functions and layout remain valid while the
-    // Library lives. NVML uses a reference count for each init/shutdown pair.
-    unsafe {
-        let init = library
-            .get::<unsafe extern "C" fn() -> i32>(b"nvmlInit_v2")
-            .ok()?;
-        let shutdown = library
-            .get::<unsafe extern "C" fn() -> i32>(b"nvmlShutdown")
-            .ok()?;
-        let find = library
-            .get::<unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> i32>(
-                b"nvmlDeviceGetHandleByUUID",
-            )
-            .ok()?;
-        let memory = library
-            .get::<unsafe extern "C" fn(*mut c_void, *mut Memory) -> i32>(
-                b"nvmlDeviceGetMemoryInfo",
-            )
-            .ok()?;
-        if init() != 0 {
-            return None;
+/// Process-lifetime NVML handle. Loaded and initialized once per process so
+/// repeated VRAM queries do not reload `libnvidia-ml` / `nvml.dll` or re-run
+/// `nvmlInit_v2` (which leaks an eventfd per load on Linux).
+pub(crate) struct Nvml {
+    _library: libloading::Library,
+    find: NvmlFind,
+    memory: NvmlMemoryFn,
+}
+
+impl Nvml {
+    pub(crate) fn init(library: libloading::Library) -> Option<Self> {
+        // SAFETY: `find` and `memory` are resolved from `library`, which stays
+        // alive inside `Self` for the remainder of the process.
+        unsafe {
+            let init = *library
+                .get::<unsafe extern "C" fn() -> i32>(b"nvmlInit_v2")
+                .ok()?;
+            let find = *library.get::<NvmlFind>(b"nvmlDeviceGetHandleByUUID").ok()?;
+            let memory = *library
+                .get::<NvmlMemoryFn>(b"nvmlDeviceGetMemoryInfo")
+                .ok()?;
+            if init() != 0 {
+                return None;
+            }
+            Some(Self {
+                _library: library,
+                find,
+                memory,
+            })
         }
-        let mut handle = std::ptr::null_mut();
-        let mut info = Memory::default();
-        let result = (find(uuid.as_ptr(), &mut handle) == 0 && memory(handle, &mut info) == 0)
-            .then_some(info.free);
-        // A shutdown failure cannot improve a failed sensor read.
-        let _ = shutdown();
-        result
     }
+
+    pub(crate) fn free_vram(&self, uuid: &str) -> Option<u64> {
+        let uuid = std::ffi::CString::new(uuid).ok()?;
+        let mut handle = std::ptr::null_mut();
+        let mut info = NvmlMemory::default();
+        // SAFETY: `_library` is loaded and initialized; `uuid` is a valid
+        // NUL-terminated string and `handle`/`info` are writable outputs.
+        unsafe {
+            ((self.find)(uuid.as_ptr(), &mut handle) == 0 && (self.memory)(handle, &mut info) == 0)
+                .then_some(info.free)
+        }
+    }
+}
+
+/// Initialize a process-lifetime optional handle once and reuse it on every
+/// subsequent lookup.
+pub(crate) fn cached_once<T>(
+    cell: &std::sync::OnceLock<Option<T>>,
+    open: impl FnOnce() -> Option<T>,
+) -> Option<&T> {
+    cell.get_or_init(open).as_ref()
 }
 
 #[cfg(test)]
@@ -770,6 +798,36 @@ mod test_dir;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn nvml_loader_runs_once_and_reuses_the_cached_instance() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            OnceLock,
+        };
+
+        let cell: OnceLock<Option<u64>> = OnceLock::new();
+        let loads = AtomicUsize::new(0);
+        let load = || {
+            let n = loads.fetch_add(1, Ordering::SeqCst) + 1;
+            Some(n as u64)
+        };
+        let first = cached_once(&cell, load);
+        let second = cached_once(&cell, load);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert_eq!(first, Some(&1));
+        assert!(std::ptr::eq(first.unwrap(), second.unwrap()));
+
+        let missing: OnceLock<Option<u64>> = OnceLock::new();
+        let failed_loads = AtomicUsize::new(0);
+        let miss = || {
+            failed_loads.fetch_add(1, Ordering::SeqCst);
+            None
+        };
+        assert_eq!(cached_once(&missing, miss), None);
+        assert_eq!(cached_once(&missing, miss), None);
+        assert_eq!(failed_loads.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn a_folder_with_an_app_bundle_is_named_a_macos_release() {

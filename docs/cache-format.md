@@ -61,9 +61,12 @@ keeps folder names for older versions. An older name without a path identity
 is used only when it identifies one game in the library. A game is
 added the moment Translate starts for the pair, before any line is answered,
 so a stopped or failed first run still lists it under **Translated**. **Clear
-translations for this pair** moves the shared file, game list, version stamp
-and game overrides to backups. Other pairs and per-game settings remain
-available. This operation affects every game that uses the selected pair.
+translations** clears only the selected game for the active pair: it backs up
+and removes that game's translation file, restores original data files in a full
+working copy, retires that game's overrides and Auto fix tally, drops that
+game's started marker, and removes that game's lines from the shared pair cache
+(after backing up the pair file). Other games keep their translation files and
+cache entries. Other pairs and per-game settings remain available.
 
 The **Auto fixed** tile reads `cache/autofixed/<pair>/<game>.json`: a JSON
 object with `version: 1` and `fixed`, the lines Auto fix has replaced for that

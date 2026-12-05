@@ -37,7 +37,7 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(super::window_state::MIN_SIZE)
             .with_min_inner_size(super::window_state::MIN_SIZE)
-            .with_title("RPGT (Role Playing Game Translator)")
+            .with_title(i18n::tr("shell-window-title"))
             // Wayland docks match the window to rpgt.desktop by this ID
             // (X11: WM_CLASS); the icon itself covers X11 and Windows.
             .with_app_id("rpgt")
@@ -109,14 +109,14 @@ impl eframe::App for App {
         let frame_start = std::time::Instant::now();
         self.pump(ctx);
         self.window.observe(ctx);
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         screenshots::before_draw(self, ctx);
         let activity = crate::activity::session();
         if let Some(log) = activity.as_ref() {
             self.activity.poll(log, ctx);
         }
         self.draw(ctx);
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         screenshots::after_draw(self, ctx);
         self.frame_times.record(frame_start.elapsed());
     }
@@ -162,45 +162,7 @@ impl App {
         if self.editor.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             self.tab = Tab::Library;
         }
-        let mut next_tab = self.tab;
-        egui::TopBottomPanel::top("top_bar")
-            .frame(bar_frame(6))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("RPGT")
-                            .size(18.0)
-                            .color(ACCENT)
-                            .strong(),
-                    );
-                    ui.add_space(12.0);
-                    for (tab, label) in [
-                        (Tab::Library, "Library"),
-                        (Tab::Translator, "Translator"),
-                        (Tab::Settings, "Settings"),
-                    ] {
-                        let text = egui::RichText::new(label);
-                        let text = if tab == self.tab {
-                            text.color(ACCENT).strong()
-                        } else {
-                            text
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(text)
-                                    .frame(tab == self.tab)
-                                    .min_size(egui::vec2(64.0, TOUCH)),
-                            )
-                            .clicked()
-                        {
-                            next_tab = tab;
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.activity.top_button(ui);
-                    });
-                });
-            });
+        let mut next_tab = self.top_bar(ctx);
         self.status_bar(ctx);
         let body = ctx.available_rect();
 
@@ -277,6 +239,130 @@ impl App {
         }
     }
 
+    pub(super) fn set_ui_language(&mut self, tag: Option<&str>) -> bool {
+        match tag {
+            Some(tag) => {
+                if self.set_setting("ui_language", tag.into()) {
+                    i18n::set_locale(Some(tag));
+                    true
+                } else {
+                    false
+                }
+            }
+            None => match config::remove_config_key("ui_language") {
+                Ok(()) => {
+                    self.cfg.remove("ui_language");
+                    self.settings_error = None;
+                    i18n::set_locale(None);
+                    true
+                }
+                Err(error) => {
+                    self.settings_error = Some(i18n::tr_args(
+                        "shell-language-clear-error",
+                        &[("error", format!("{error:#}").into())],
+                    ));
+                    false
+                }
+            },
+        }
+    }
+
+    fn language_picker(&mut self, ui: &mut egui::Ui) {
+        let current = i18n::current_locale();
+        let label = format!("{} ▾", i18n::native_name(current));
+        let font = egui::FontId::proportional(14.0);
+        let galley = ui.painter().layout_no_wrap(label, font, theme::INK);
+        let icon_size = 14.0;
+        let gap = 6.0;
+        let pad_x = 10.0;
+        let width = pad_x * 2.0 + icon_size + gap + galley.size().x;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, TOUCH), egui::Sense::click());
+        let id = response.id.with("ui_language_popup");
+        let open = ui.memory(|m| m.is_popup_open(id));
+        let active = response.hovered() || open;
+        let bg = if active {
+            theme::SELECTED
+        } else {
+            theme::SURFACE
+        };
+        let fg = if active { ACCENT } else { theme::INK };
+        let stroke = egui::Stroke::new(1.0_f32, if active { ACCENT } else { theme::BORDER });
+        ui.painter()
+            .rect(rect, 6, bg, stroke, egui::StrokeKind::Inside);
+
+        let icon_center = egui::pos2(rect.left() + pad_x + icon_size * 0.5, rect.center().y);
+        paint_globe(ui.painter(), icon_center, icon_size * 0.5 - 0.5, fg);
+
+        let text_pos = egui::pos2(
+            rect.left() + pad_x + icon_size + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg);
+
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(id));
+        }
+        #[cfg(any(debug_assertions, test))]
+        if self.screenshot_scene("settings-language-menu") {
+            ui.memory_mut(|memory| memory.open_popup(id));
+        }
+
+        let menu_width = 220.0;
+        let mut anchor = response;
+        let screen = ui.ctx().screen_rect();
+        anchor.rect.min.x = anchor.rect.left().min(screen.right() - menu_width - 12.0);
+        anchor.rect.max.x = anchor.rect.min.x + menu_width;
+
+        let system_tag = i18n::system_locale();
+        let system_selected = self.cfg.interface.ui_language.is_none() && current == system_tag;
+        let system_label = i18n::tr_args(
+            "nav-language-system",
+            &[("language", i18n::native_name(system_tag).into())],
+        );
+        let mut picked: Option<Option<&'static str>> = None;
+
+        egui::popup::popup_below_widget(
+            ui,
+            id,
+            &anchor,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(menu_width);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    if ui.selectable_label(system_selected, system_label).clicked() {
+                        picked = Some(None);
+                    }
+                    ui.separator();
+                    for entry in i18n::LOCALES {
+                        let selected = !system_selected && current == entry.tag;
+                        if ui.selectable_label(selected, entry.native_name).clicked() {
+                            picked = Some(Some(entry.tag));
+                        }
+                    }
+                    #[cfg(any(debug_assertions, test))]
+                    {
+                        let selected = !system_selected && current == i18n::PSEUDO_TAG;
+                        if ui
+                            .selectable_label(selected, i18n::PSEUDO_NATIVE_NAME)
+                            .clicked()
+                        {
+                            picked = Some(Some(i18n::PSEUDO_TAG));
+                        }
+                    }
+                });
+            },
+        );
+
+        if let Some(choice) = picked {
+            self.set_ui_language(choice);
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(i18n::tr("shell-window-title")));
+            ui.memory_mut(|memory| memory.close_popup());
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub(super) fn select_game(&mut self, index: usize) {
         if self.selected == Some(index) || self.job.is_some() || self.editor_working() {
             return;
@@ -291,18 +377,8 @@ impl App {
         self.error = self.game_errors.get(&entry.path).cloned();
         self.error_details = false;
         self.scan = None;
-        let pair = self.pairs.get(&entry.path).cloned().unwrap_or_else(|| {
-            (
-                self.cfg
-                    .translation
-                    .source_language
-                    .as_deref()
-                    .unwrap_or("auto")
-                    .to_owned(),
-                flow::target_language(&self.cfg),
-            )
-        });
-        (self.source, self.target) = pair;
+        let (source, target) = self.resolved_pair(entry);
+        (self.source, self.target) = (source, target);
         let path = entry.path.clone();
         self.invalidate_pair_disk();
         let tx = self.tx.clone();
@@ -324,7 +400,7 @@ impl App {
         }
         let endpoint = self.cfg.connection.api_url.as_deref().unwrap_or("");
         if endpoint.is_empty() {
-            "Not configured".into()
+            i18n::tr("shell-translator-not-configured")
         } else {
             let model = self.cfg.connection.model.as_deref().unwrap_or("");
             if model.is_empty() {
@@ -349,32 +425,66 @@ impl App {
         }
     }
 
+    fn top_bar(&mut self, ctx: &egui::Context) -> Tab {
+        let mut next_tab = self.tab;
+        egui::TopBottomPanel::top("top_bar")
+            .frame(bar_frame(6))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("RPGT")
+                            .size(18.0)
+                            .color(ACCENT)
+                            .strong(),
+                    );
+                    ui.add_space(12.0);
+                    for (tab, label) in [
+                        (Tab::Library, i18n::tr("nav-tab-library")),
+                        (Tab::Translator, i18n::tr("nav-tab-translator")),
+                        (Tab::Settings, i18n::tr("nav-tab-settings")),
+                    ] {
+                        let text = egui::RichText::new(label);
+                        let text = if tab == self.tab {
+                            text.color(ACCENT).strong()
+                        } else {
+                            text
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(text)
+                                    .frame(tab == self.tab)
+                                    .min_size(egui::vec2(64.0, TOUCH)),
+                            )
+                            .clicked()
+                        {
+                            next_tab = tab;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.activity.top_button(ui);
+                        self.language_picker(ui);
+                    });
+                });
+            });
+        next_tab
+    }
+
     fn status_bar(&self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status_bar")
             .frame(bar_frame(6))
             .show(ctx, |ui| {
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.horizontal(|ui| {
-                    let (games, translated) = self.library_counts();
                     dot(ui, self.status_color());
-                    if let Some(privacy) = self.text_leaves_machine() {
-                        ui.colored_label(
-                            theme::WARN,
-                            format!("Text leaves this machine · {}", privacy.label()),
-                        );
-                    }
-                    ui.label(dim(&format!("Translator: {}", self.translator_summary())));
-                    ui.separator();
-                    ui.label(mono(&format!(
-                        "{} games · {} translated",
-                        format_count(games),
-                        format_count(translated)
+                    ui.label(dim(&i18n::tr_args(
+                        "shell-status-translator",
+                        &[("translator", self.translator_summary().into())],
                     )));
                     if let Some(job) = self.visible_job() {
                         ui.separator();
                         ui.label(dim(self.visible_phase().label()));
                         if job.stoppable() && self.tab != Tab::Library {
-                            ui.label(dim("Return to Library to view progress."));
+                            ui.label(dim(&i18n::tr("shell-status-return-to-library")));
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -383,6 +493,50 @@ impl App {
                 });
             });
     }
+}
+
+fn paint_globe(painter: &egui::Painter, center: egui::Pos2, r: f32, color: egui::Color32) {
+    let stroke = egui::Stroke::new(1.2_f32, color);
+    painter.circle_stroke(center, r, stroke);
+    // Equator
+    painter.line_segment(
+        [
+            egui::pos2(center.x - r, center.y),
+            egui::pos2(center.x + r, center.y),
+        ],
+        stroke,
+    );
+    // Prime meridian (ellipse approximated with two symmetric arcs)
+    let meridian_x = r * 0.48;
+    let steps = 8;
+    let mut left_arc = Vec::with_capacity(steps + 1);
+    let mut right_arc = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = (i as f32 / steps as f32) * std::f32::consts::PI - std::f32::consts::FRAC_PI_2;
+        let dy = t.sin() * r;
+        let dx = t.cos() * meridian_x;
+        left_arc.push(egui::pos2(center.x - dx, center.y + dy));
+        right_arc.push(egui::pos2(center.x + dx, center.y + dy));
+    }
+    painter.add(egui::Shape::line(left_arc, stroke));
+    painter.add(egui::Shape::line(right_arc, stroke));
+    // Upper and lower parallels
+    let lat_y = r * 0.5;
+    let lat_x = (r * r - lat_y * lat_y).sqrt();
+    painter.line_segment(
+        [
+            egui::pos2(center.x - lat_x, center.y - lat_y),
+            egui::pos2(center.x + lat_x, center.y - lat_y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(center.x - lat_x, center.y + lat_y),
+            egui::pos2(center.x + lat_x, center.y + lat_y),
+        ],
+        stroke,
+    );
 }
 
 fn bar_frame(vertical: i8) -> egui::Frame {

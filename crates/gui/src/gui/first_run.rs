@@ -52,25 +52,21 @@ impl App {
         egui::Modal::new(egui::Id::new("first_run")).show(ctx, |ui| {
             ui.set_width(702.0);
             ui.spacing_mut().item_spacing.y = 10.0;
-            ui.horizontal(|ui| {
-                ui.colored_label(ACCENT, format!("Step {} of 3", step.index()));
-                ui.label(dim("Language · Translator · Game folders"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Skip for now").clicked() {
-                        self.advance(step);
-                    }
-                });
-            });
+            ui.colored_label(
+                ACCENT,
+                i18n::tr_args(
+                    "first-run-step-progress",
+                    &[("step", step.index().into()), ("total", 3usize.into())],
+                ),
+            );
             ui.separator();
             if let Some(error) = &self.settings_error {
                 ui.colored_label(ERROR, error);
             }
             match step {
                 Step::Language => {
-                    ui.heading("Choose your target language");
-                    ui.label(dim(
-                        "This is the language you want to play in. You can change it per game.",
-                    ));
+                    ui.heading(i18n::tr("first-run-step-language-heading"));
+                    ui.label(dim(&i18n::tr("first-run-language-note")));
                     let old = self
                         .cfg
                         .translation
@@ -79,12 +75,12 @@ impl App {
                         .unwrap_or("English")
                         .to_owned();
                     let mut target = old.clone();
-                    ui.horizontal(|ui| language_combo(ui, "setup_language", &mut target, false));
+                    ui.horizontal(|ui| language_combo(ui, "setup_language", &mut target));
                     self.save_target(&old, target);
                 }
                 Step::Translator => {
-                    ui.heading("Choose your translator");
-                    ui.label(dim("You can change it any time on the Translator page."));
+                    ui.heading(i18n::tr("first-run-step-translator-heading"));
+                    ui.label(dim(&i18n::tr("first-run-translator-note")));
                     let hardware = self.translator.hardware.clone();
                     let (source, target) = self.picker_pair();
                     let pair = crate::runtime::LanguagePair::new(&source, &target);
@@ -100,30 +96,41 @@ impl App {
                             theme::card().show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(ACCENT, "Recommended for this PC");
+                                    ui.colored_label(
+                                        ACCENT,
+                                        i18n::tr("first-run-translator-recommended"),
+                                    );
                                     ui.label(egui::RichText::new(&model.display_name).strong());
                                 });
                                 let hardware = hardware
                                     .as_ref()
                                     .expect("recommendation uses detected hardware");
-                                ui.label(dim(&format!(
-                                    "{} · runs on {}",
-                                    translator::file_size(model.download_bytes()),
-                                    model.device_label(hardware, self.cpu_only())
+                                ui.label(dim(&i18n::tr_args(
+                                    "first-run-translator-model-detail",
+                                    &[
+                                        (
+                                            "size",
+                                            translator::file_size(model.download_bytes()).into(),
+                                        ),
+                                        (
+                                            "device",
+                                            model.device_label(hardware, self.cpu_only()).into(),
+                                        ),
+                                    ],
                                 )));
                                 let ready = matches!(
                                     self.model_state(model),
                                     Ok(crate::runtime::ModelState::Downloaded)
                                 );
                                 let label = if ready {
-                                    "Use this model"
+                                    i18n::tr("first-run-translator-use-model")
                                 } else {
-                                    "Download a model for this PC"
+                                    i18n::tr("first-run-translator-download-model")
                                 };
                                 if available(
                                     ui,
                                     self.busy_reason(),
-                                    translator::primary_button(label),
+                                    translator::primary_button(&label),
                                 )
                                 .clicked()
                                 {
@@ -141,10 +148,10 @@ impl App {
                             });
                         }
                         None => {
-                            ui.label(dim("Checking what this PC can run…"));
+                            ui.label(dim(&i18n::tr("first-run-translator-checking")));
                         }
                         Some(Ok(None)) => {
-                            ui.label(dim("The recommended model needs more memory."));
+                            ui.label(dim(&i18n::tr("first-run-translator-low-memory")));
                         }
                         Some(Err(error)) => {
                             ui.colored_label(ERROR, format!("{error:#}"));
@@ -163,7 +170,7 @@ impl App {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(service.name).strong());
-                                ui.label(dim("Detected on this PC"));
+                                ui.label(dim(&i18n::tr("first-run-translator-local-service")));
                                 if self.service_picker(ui, &service) {
                                     self.advance(step);
                                 }
@@ -172,13 +179,15 @@ impl App {
                     }
                     if self.translator.connecting {
                         self.external_form(ui);
-                    } else if ui.button("Connect").clicked() {
+                    } else if ui
+                        .button(i18n::tr("first-run-translator-connect-server"))
+                        .clicked()
+                    {
                         self.translator.connecting = true;
                     }
                 }
                 Step::Folders => {
-                    ui.heading("Add game folders");
-                    ui.label(dim("Add any folders that contain your games."));
+                    ui.heading(i18n::tr("first-run-step-folders-heading"));
                     egui::ScrollArea::vertical()
                         .max_height(360.0)
                         .auto_shrink([false, true])
@@ -188,16 +197,16 @@ impl App {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if let Some(previous) = step.previous() {
-                    if ui.button("Back").clicked() {
+                    if ui.button(i18n::tr("first-run-action-back")).clicked() {
                         self.first_run = Some(previous);
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let next = ui
                         .button(if step.next().is_some() {
-                            "Continue"
+                            i18n::tr("first-run-action-continue")
                         } else {
-                            "Finish"
+                            i18n::tr("first-run-action-finish")
                         })
                         .clicked();
                     if next {

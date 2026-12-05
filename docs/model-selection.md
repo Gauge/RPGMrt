@@ -63,7 +63,7 @@ discovered an hour in:
 - **A verdict says which measurement wrote it.** The wrong probe's answer is still
   sitting in people's `providers.json`, so a profile records its `verdict_version`
   and a thinking verdict written before this one is dropped on read rather than read
-  under a meaning it was never measured under — otherwise Settings goes on
+  under a meaning it was never measured under — otherwise **Translator** goes on
   advertising *answers directly* about a model that does not. The probe then runs
   once more per endpoint. A model that was measured and came back inconclusive is
   marked as measured, so a slow alias is not asked again on every run.

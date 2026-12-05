@@ -21,8 +21,8 @@ pub(crate) use crate::lang::selection::save_detected_source;
 pub use crate::lang::selection::PICK_SOURCE;
 pub const TRANSLATE_DURING_PLAY: &str = "The game's text will be translated during play.";
 pub use crate::lang::selection::{
-    already_in_language, game_source_language, same_language, source_language, target_language,
-    SOURCE_NOT_DETECTED,
+    already_in_language, effective_source_language, game_source_language, pin_game_source,
+    same_language, source_language, target_language, SOURCE_NOT_DETECTED,
 };
 
 /// What `rpgt literals` answers: every sink a Script command in this game
@@ -322,7 +322,7 @@ fn injection_pair(
     // An empty scan returns before selecting a pair. It still gets a working copy.
     if stats.unique == 0 {
         Ok((
-            game_source_language(cfg, None, &g.path)?.unwrap_or_default(),
+            effective_source_language(cfg, None, &g.path)?.unwrap_or_default(),
             target_language(cfg),
         ))
     } else {
@@ -781,6 +781,222 @@ pub(crate) fn ensure_managed_model(
     Ok(model)
 }
 
+/// Clear translations for one game and pair: its translation file(s), its
+/// applied translations in a full working copy, and its lines, overrides,
+/// Auto fix tally, and started marker in the cache. Other games keep their
+/// translation files and cache entries. Backups are kept on the same filesystem.
+pub fn clear_game_translations(
+    game_path: &std::path::Path,
+    cfg: &Settings,
+    source_lang: &str,
+    target_lang: &str,
+) -> anyhow::Result<usize> {
+    use anyhow::Context as _;
+    anyhow::ensure!(
+        crate::lang::canonical_lang_key(source_lang) != "unknown",
+        "{SOURCE_NOT_DETECTED}"
+    );
+    let mut hashes =
+        crate::game_store::clear_translation_files(game_path, source_lang, target_lang)?;
+    let detected = game_path.to_str().and_then(|p| Game::detect(p).ok());
+    if let Some(g) = &detected {
+        if let Ok(scfg) = scan_cfg(cfg, g) {
+            let assets = g.assets();
+            if let Ok(ex) = crate::extract::extract(g, scfg.as_ref(), assets.as_ref()) {
+                for line in &ex.unique {
+                    hashes.insert(crate::rpgmaker::text_key(line));
+                }
+            }
+        }
+    }
+    let cleared = crate::cache::clear_game(game_path, source_lang, target_lang, &hashes)?;
+    if let Some(g) = &detected {
+        let copy = crate::workdir::copy_path_for(&g.path, target_lang);
+        if crate::workdir::has_target_copy(&copy, &g.path, target_lang) {
+            crate::workdir::restore_data_shared(g, &copy).with_context(|| {
+                format!(
+                    "could not restore the working copy's data files in {}",
+                    copy.display()
+                )
+            })?;
+        }
+    }
+    Ok(cleared)
+}
+
+/// A library game whose title still needs a translation.
+#[derive(Clone, Debug)]
+pub struct LibraryTitleTarget {
+    pub path: std::path::PathBuf,
+    pub title: String,
+    pub source_lang: String,
+    pub target_lang: String,
+}
+
+/// Translate the titles of library games that have no translated title yet, as
+/// one small batch per language pair, using the configured translator and normal
+/// answer checks. Failures are logged and never stop the game's own translation.
+pub fn translate_library_titles(
+    targets: &[LibraryTitleTarget],
+    cfg: &Settings,
+    log: &mut dyn FnMut(&str),
+    ctl: &crate::pipeline::Ctl,
+    session: Option<TranslationSession<'_>>,
+) -> Vec<(std::path::PathBuf, String)> {
+    use crate::cache::{Entry, Pass, Provenance, TranslationCache};
+    use crate::codes::EscapeBoundaries;
+    use crate::pipeline::{check_batch_answer, CheckedAnswer};
+    use std::collections::{BTreeMap, HashMap};
+
+    if targets.is_empty() || ctl.cancelled() {
+        return Vec::new();
+    }
+    let mut groups: BTreeMap<(String, String), (String, String, Vec<&LibraryTitleTarget>)> =
+        BTreeMap::new();
+    for target in targets {
+        if target.title.trim().is_empty()
+            || target.source_lang.trim().is_empty()
+            || target.source_lang.eq_ignore_ascii_case("auto")
+            || same_language(&target.source_lang, &target.target_lang)
+        {
+            continue;
+        }
+        let key = (
+            crate::lang::canonical_lang_key(&target.source_lang),
+            crate::lang::canonical_lang_key(&target.target_lang),
+        );
+        groups
+            .entry(key)
+            .or_insert_with(|| {
+                (
+                    target.source_lang.clone(),
+                    target.target_lang.clone(),
+                    Vec::new(),
+                )
+            })
+            .2
+            .push(target);
+    }
+    let mut resolved = Vec::new();
+    let mut llm: Option<crate::llm::Llm> = None;
+    for (_, (source_lang, target_lang, items)) in groups {
+        if ctl.cancelled() {
+            break;
+        }
+        let mut cache = match TranslationCache::new(&source_lang, &target_lang) {
+            Ok(cache) => cache,
+            Err(error) => {
+                log(&format!(
+                    "Could not open title cache for {source_lang} → {target_lang}: {error:#}"
+                ));
+                continue;
+            }
+        };
+        let mut uncached = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut answers: HashMap<String, String> = HashMap::new();
+        for item in &items {
+            if let Some(hit) = cache.get(&item.title).filter(|t| !t.trim().is_empty()) {
+                answers.insert(item.title.clone(), hit.to_owned());
+            } else if seen.insert(item.title.clone()) {
+                uncached.push(item.title.clone());
+            }
+        }
+        if !uncached.is_empty() {
+            let client = match llm.as_ref() {
+                Some(client) => client,
+                None => {
+                    let connected = match config::translator(cfg) {
+                        Ok(config::Translator::Endpoint) => crate::llm::Llm::new(cfg, log),
+                        Ok(config::Translator::Managed(id)) => {
+                            let (temporary, detected);
+                            let pair = match session {
+                                Some(session) => session,
+                                None => {
+                                    temporary = crate::runtime::ManagedSession::default();
+                                    detected = crate::runtime::Hardware::detect();
+                                    (&temporary, &detected)
+                                }
+                            };
+                            connect_managed_session(cfg, pair, id, log, ctl)
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match connected {
+                        Ok(client) => {
+                            llm = Some(client);
+                            llm.as_ref().expect("just set")
+                        }
+                        Err(error) => {
+                            log(&format!(
+                                "Could not connect to translate library titles: {error:#}"
+                            ));
+                            break;
+                        }
+                    }
+                }
+            };
+            let prepared: Vec<_> = uncached
+                .iter()
+                .map(|t| client.prepare_line_with_boundaries(t, EscapeBoundaries::default()))
+                .collect();
+            let masked: Vec<String> = prepared.iter().map(|p| p.masked.clone()).collect();
+            let contexts = vec!["game title".to_owned(); masked.len()];
+            match client.translate_batch(
+                &masked,
+                &source_lang,
+                &target_lang,
+                Some(&contexts),
+                &[],
+                &[],
+                0,
+            ) {
+                Ok(replies) => {
+                    let mut changed = false;
+                    for (item, reply) in prepared.iter().zip(replies.iter()) {
+                        let (checked, _) = check_batch_answer(
+                            client,
+                            item,
+                            Some(reply.as_str()),
+                            None,
+                            &source_lang,
+                            &target_lang,
+                            "game title",
+                        );
+                        if let CheckedAnswer::Translated(text) = checked {
+                            cache.put_entry(
+                                item.source(),
+                                Entry::new(
+                                    &text,
+                                    Provenance::new(Pass::Fast, Some(&client.model), false),
+                                ),
+                            );
+                            answers.insert(item.source().to_owned(), text);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        if let Err(error) = cache.flush() {
+                            log(&format!(
+                                "Could not save library titles to cache: {error:#}"
+                            ));
+                        }
+                    }
+                }
+                Err(error) => {
+                    log(&format!("Could not translate library titles: {error:#}"));
+                }
+            }
+        }
+        for item in items {
+            if let Some(title) = answers.get(&item.title) {
+                resolved.push((item.path.clone(), title.clone()));
+            }
+        }
+    }
+    resolved
+}
+
 pub fn lines_per_minute(lines: usize, elapsed: std::time::Duration) -> usize {
     (60.0 * lines as f64 / elapsed.as_secs_f64().max(0.001)).round() as usize
 }
@@ -1027,5 +1243,75 @@ mod tests {
         );
         assert_eq!(source_language(&pending.cfg, None), "Japanese");
         assert_eq!(target_language(&pending.cfg), "English");
+    }
+
+    #[test]
+    fn translate_library_titles_batches_uncached_titles_and_ignores_failures() {
+        let _home = crate::runtime::tests::TestHome::new();
+        // When the endpoint is unreachable, translate_library_titles returns empty without failing.
+        let bad_cfg = Settings::from_iter([
+            ("translator".into(), "endpoint".into()),
+            ("api_url".into(), "http://127.0.0.1:1/v1".into()),
+            ("model".into(), "test-model".into()),
+        ]);
+        let pid = std::process::id();
+        let title_a = format!("星降る夜の物語{pid}");
+        let title_b = format!("古びた灯台の秘密{pid}");
+        let targets = vec![
+            LibraryTitleTarget {
+                path: std::path::PathBuf::from("/games/A"),
+                title: title_a.clone(),
+                source_lang: "Japanese".into(),
+                target_lang: "English".into(),
+            },
+            LibraryTitleTarget {
+                path: std::path::PathBuf::from("/games/B"),
+                title: title_b.clone(),
+                source_lang: "Japanese".into(),
+                target_lang: "English".into(),
+            },
+        ];
+        let ctl = crate::pipeline::Ctl::default();
+        let mut logs = Vec::new();
+        let failed = translate_library_titles(
+            &targets,
+            &bad_cfg,
+            &mut |l| logs.push(l.to_owned()),
+            &ctl,
+            None,
+        );
+        assert!(failed.is_empty());
+
+        // With a working endpoint, both uncached titles are translated in one batch and cached.
+        let mut script = crate::test_server::Script::default();
+        script.respond(|request| {
+            if request.user().starts_with("Reply with exactly: OK") {
+                return crate::test_server::Reply::chat("OK");
+            }
+            crate::test_server::Reply::chat(
+                &serde_json::json!(["Story of the Starry Night", "Secret of the Old Lighthouse"])
+                    .to_string(),
+            )
+        });
+        let server = script.start();
+        let ok_cfg = Settings::from_iter([
+            ("translator".into(), "endpoint".into()),
+            ("api_url".into(), server.url().into()),
+            ("model".into(), "test-model".into()),
+            ("thinking".into(), "off".into()),
+        ]);
+        let done = translate_library_titles(
+            &targets,
+            &ok_cfg,
+            &mut |l| logs.push(l.to_owned()),
+            &ctl,
+            None,
+        );
+        assert_eq!(done.len(), 2, "{logs:?}");
+        assert_eq!(done[0].1, "Story of the Starry Night");
+        assert_eq!(done[1].1, "Secret of the Old Lighthouse");
+        let cache = crate::cache::TranslationCache::new("Japanese", "English").unwrap();
+        assert_eq!(cache.get(&title_a), Some("Story of the Starry Night"));
+        assert_eq!(cache.get(&title_b), Some("Secret of the Old Lighthouse"));
     }
 }

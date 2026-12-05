@@ -65,8 +65,8 @@ lines, the plugin wraps first. Stock MV help also wraps within its contents
 bitmap when its caller omits the width. Single-row battle log, choice, and name windows
 still fit within their row. Message windows wrap within the space beside the
 face and use the engine's own pagination. If text still exceeds the box,
-RPGT shrinks the font. **Smallest font size** under **Settings → Playing
-games → Text fitting** defaults to **8 px**. Raising it sets a higher floor.
+RPGT shrinks the font. **Smallest font size** under **Settings → Translation
+→ Text fitting** defaults to **8 px**. Raising it sets a higher floor.
 RPGT uses the floor as a hard limit when shrinking and removes the former
 two-pixel emergency allowance. Smaller fonts set by the game keep their
 authored size. With message height fitting enabled, the plugin also shrinks

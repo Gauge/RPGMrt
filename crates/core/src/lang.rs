@@ -141,6 +141,210 @@ pub(crate) fn code(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Complete ISO 639-1 two-letter code table (all 183 assigned codes) paired with
+/// their normalized English names, for short labels across every language.
+const ISO_639_1: &[(&str, &str)] = &[
+    ("aa", "afar"),
+    ("ab", "abkhazian"),
+    ("ae", "avestan"),
+    ("af", "afrikaans"),
+    ("ak", "akan"),
+    ("am", "amharic"),
+    ("an", "aragonese"),
+    ("ar", "arabic"),
+    ("as", "assamese"),
+    ("av", "avaric"),
+    ("ay", "aymara"),
+    ("az", "azerbaijani"),
+    ("ba", "bashkir"),
+    ("be", "belarusian"),
+    ("bg", "bulgarian"),
+    ("bi", "bislama"),
+    ("bm", "bambara"),
+    ("bn", "bengali"),
+    ("bo", "tibetan"),
+    ("br", "breton"),
+    ("bs", "bosnian"),
+    ("ca", "catalan"),
+    ("ce", "chechen"),
+    ("ch", "chamorro"),
+    ("co", "corsican"),
+    ("cr", "cree"),
+    ("cs", "czech"),
+    ("cu", "church slavic"),
+    ("cv", "chuvash"),
+    ("cy", "welsh"),
+    ("da", "danish"),
+    ("de", "german"),
+    ("dv", "divehi"),
+    ("dz", "dzongkha"),
+    ("ee", "ewe"),
+    ("el", "greek"),
+    ("en", "english"),
+    ("eo", "esperanto"),
+    ("es", "spanish"),
+    ("et", "estonian"),
+    ("eu", "basque"),
+    ("fa", "persian"),
+    ("ff", "fulah"),
+    ("fi", "finnish"),
+    ("fj", "fijian"),
+    ("fo", "faroese"),
+    ("fr", "french"),
+    ("fy", "western frisian"),
+    ("ga", "irish"),
+    ("gd", "scottish gaelic"),
+    ("gl", "galician"),
+    ("gn", "guarani"),
+    ("gu", "gujarati"),
+    ("gv", "manx"),
+    ("ha", "hausa"),
+    ("he", "hebrew"),
+    ("hi", "hindi"),
+    ("ho", "hiri motu"),
+    ("hr", "croatian"),
+    ("ht", "haitian"),
+    ("hu", "hungarian"),
+    ("hy", "armenian"),
+    ("hz", "herero"),
+    ("ia", "interlingua"),
+    ("id", "indonesian"),
+    ("ie", "interlingue"),
+    ("ig", "igbo"),
+    ("ii", "sichuan yi"),
+    ("ik", "inupiaq"),
+    ("io", "ido"),
+    ("is", "icelandic"),
+    ("it", "italian"),
+    ("iu", "inuktitut"),
+    ("ja", "japanese"),
+    ("jv", "javanese"),
+    ("ka", "georgian"),
+    ("kg", "kongo"),
+    ("ki", "kikuyu"),
+    ("kj", "kuanyama"),
+    ("kk", "kazakh"),
+    ("kl", "kalaallisut"),
+    ("km", "khmer"),
+    ("kn", "kannada"),
+    ("ko", "korean"),
+    ("kr", "kanuri"),
+    ("ks", "kashmiri"),
+    ("ku", "kurdish"),
+    ("kv", "komi"),
+    ("kw", "cornish"),
+    ("ky", "kyrgyz"),
+    ("la", "latin"),
+    ("lb", "luxembourgish"),
+    ("lg", "ganda"),
+    ("li", "limburgan"),
+    ("ln", "lingala"),
+    ("lo", "lao"),
+    ("lt", "lithuanian"),
+    ("lu", "luba katanga"),
+    ("lv", "latvian"),
+    ("mg", "malagasy"),
+    ("mh", "marshallese"),
+    ("mi", "maori"),
+    ("mk", "macedonian"),
+    ("ml", "malayalam"),
+    ("mn", "mongolian"),
+    ("mr", "marathi"),
+    ("ms", "malay"),
+    ("mt", "maltese"),
+    ("my", "burmese"),
+    ("na", "nauru"),
+    ("nb", "norwegian bokmal"),
+    ("nd", "north ndebele"),
+    ("ne", "nepali"),
+    ("ng", "ndonga"),
+    ("nl", "dutch"),
+    ("nn", "norwegian nynorsk"),
+    ("no", "norwegian"),
+    ("nr", "south ndebele"),
+    ("nv", "navajo"),
+    ("ny", "chichewa"),
+    ("oc", "occitan"),
+    ("oj", "ojibwa"),
+    ("om", "oromo"),
+    ("or", "oriya"),
+    ("os", "ossetian"),
+    ("pa", "punjabi"),
+    ("pi", "pali"),
+    ("pl", "polish"),
+    ("ps", "pashto"),
+    ("pt", "portuguese"),
+    ("qu", "quechua"),
+    ("rm", "romansh"),
+    ("rn", "rundi"),
+    ("ro", "romanian"),
+    ("ru", "russian"),
+    ("rw", "kinyarwanda"),
+    ("sa", "sanskrit"),
+    ("sc", "sardinian"),
+    ("sd", "sindhi"),
+    ("se", "northern sami"),
+    ("sg", "sango"),
+    ("si", "sinhala"),
+    ("sk", "slovak"),
+    ("sl", "slovenian"),
+    ("sm", "samoan"),
+    ("sn", "shona"),
+    ("so", "somali"),
+    ("sq", "albanian"),
+    ("sr", "serbian"),
+    ("ss", "swati"),
+    ("st", "southern sotho"),
+    ("su", "sundanese"),
+    ("sv", "swedish"),
+    ("sw", "swahili"),
+    ("ta", "tamil"),
+    ("te", "telugu"),
+    ("tg", "tajik"),
+    ("th", "thai"),
+    ("ti", "tigrinya"),
+    ("tk", "turkmen"),
+    ("tl", "tagalog"),
+    ("tn", "tswana"),
+    ("to", "tonga"),
+    ("tr", "turkish"),
+    ("ts", "tsonga"),
+    ("tt", "tatar"),
+    ("tw", "twi"),
+    ("ty", "tahitian"),
+    ("ug", "uighur"),
+    ("uk", "ukrainian"),
+    ("ur", "urdu"),
+    ("uz", "uzbek"),
+    ("ve", "venda"),
+    ("vi", "vietnamese"),
+    ("vo", "volapuk"),
+    ("wa", "walloon"),
+    ("wo", "wolof"),
+    ("xh", "xhosa"),
+    ("yi", "yiddish"),
+    ("yo", "yoruba"),
+    ("za", "zhuang"),
+    ("zh", "chinese"),
+    ("zu", "zulu"),
+];
+
+/// Short uppercase ISO 639-1 code for compact UI labels (e.g. `KO`, `EN`,
+/// `ZH-CN`), falling back to the language name when no ISO 639-1 code exists.
+pub fn short_label(name: &str) -> String {
+    if let Some(code) = code(name) {
+        return code.to_ascii_uppercase();
+    }
+    let norm = lang_normalize(name);
+    if let Some((code, _)) = ISO_639_1
+        .iter()
+        .find(|(code, english)| *code == norm || *english == norm)
+    {
+        return code.to_ascii_uppercase();
+    }
+    name.trim().to_owned()
+}
+
 /// Stable ASCII cache-identity for a free-form language name.
 pub fn canonical_lang_key(name: &str) -> String {
     let s = lang_normalize(name);
@@ -381,5 +585,21 @@ mod tests {
                     .contains(&format!("english_{old}.json")));
             }
         }
+    }
+
+    #[test]
+    fn short_label_uses_uppercase_iso_639_1_or_language_name() {
+        assert_eq!(short_label("Korean"), "KO");
+        assert_eq!(short_label("English"), "EN");
+        assert_eq!(short_label("Japanese"), "JA");
+        assert_eq!(short_label("Chinese Simplified"), "ZH-CN");
+        assert_eq!(short_label("Chinese Traditional"), "ZH-TW");
+        // Languages outside the tested subset still resolve via ISO 639-1.
+        assert_eq!(short_label("Finnish"), "FI");
+        assert_eq!(short_label("Swahili"), "SW");
+        assert_eq!(short_label("Welsh"), "CY");
+        assert_eq!(short_label("fi"), "FI");
+        // Languages without an ISO 639-1 code fall back to their name.
+        assert_eq!(short_label("Toki Pona"), "Toki Pona");
     }
 }

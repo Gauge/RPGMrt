@@ -6,7 +6,7 @@ mod pairs;
 pub use chrf::score as pair_chrf;
 pub use pairs::{
     ensure_supported, preflight_samples, synthetic_reference, test_connection_pair,
-    test_managed_pair, LanguagePair, PairEvidence, PairMeasurement, PairRating,
+    test_managed_pair, LanguagePair, PairEvidence, PairMeasurement, PairMetric, PairRating,
 };
 
 use super::download::check_pin;

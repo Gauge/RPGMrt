@@ -50,11 +50,11 @@ For each line:
    select a candidate. A translation-only model (Index-Translate, or a
    connection marked `endpoint_translation_only`) does not judge.
 5. **Result.**
-   - **In the editor:** **Use suggestion** saves the suggestion and
-     **Keep current** dismisses it.
-   - When the translator cannot judge, the first validated candidate is
-     labelled **Not checked by a judge**. It still requires an explicit
-     choice.
+   - **In the editor:** **Improve** puts the suggestion into the **TRANSLATION**
+     box. Edit it if needed and press **Save** to keep it, or leave without
+     saving to keep the current translation.
+   - When the translator cannot judge, Improve fills in the first validated
+     candidate. It still isn't saved until you press **Save**.
    - The editor can suggest a change to manual and reviewed lines for the
      user to consider. The unattended command line protects them.
    - Activity records suggestions, kept lines, failures and accepted changes.
@@ -73,9 +73,9 @@ model). A line with a usable, reviewed or hand-edited translation is never
 asked by a plain Translate, so pressing **Translate** again retries exactly
 the lines still left.
 
-When lines are still left at the end, Translate says so: "N lines are still
-untranslated. Switch to a larger model and press Translate to retry them."
-The game page lists the first few with **Open in editor**. There is no
+When lines are still left at the end, the game page reports them: *"Translated,
+N lines are still untranslated"*, lists the first few, and offers **Translator
+settings** and **Open editor**. There is no
 automatic second model.
 
 An incomplete line keeps its partial attempt until an answer passes every

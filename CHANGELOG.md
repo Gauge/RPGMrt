@@ -7,6 +7,28 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
+## 4.0.0 — 2026-12-05
+
+A review of the whole interface: less on screen, shorter text, and the app in ten languages.
+
+### Added
+- **Interface languages:** choose the app's language from the globe in the top bar. RPGT now comes in Japanese, Korean, Simplified Chinese, Traditional Chinese, Spanish, Portuguese (Brazil), French, German and Russian, as well as English. Until you choose one, RPGT follows your system language when it is one of these. Numbers use that language's separators (for example 2,3 GB in German). The command line, logs and Activity event lines stay in English.
+- **Choose folders and files with the system picker** when adding game folders and GGUF models, on Windows and on Linux desktops with the XDG portal.
+
+### Changed
+- **Less on screen:** the game page no longer lists folders and how **Play** works, or shows the screen monitor. The coverage report window, the second list of translation devices in **Settings**, the processor label and model note on the **Translator** page, the game count in the bottom bar and **Skip for now** in the first-time setup are gone too. **Open original folder** is new in the game's **⋯** menu, and `rpgt coverage` still prints the coverage report.
+- **Library and game page:** games show their translated title, with the engine, source language and original title below; titles are translated first when any game starts translating. Each game's source language is detected from its own text and remembered (no more **Auto**); a game whose language can't be detected shows **Choose…**, and a language you pick still wins. The target follows the **Language** setting. Auto fix is on for new games. Shorter wording throughout, and **Configure** replaces **Translate** until a model is ready.
+- **One progress bar** for Translate, Auto fix and the Activity badge, replacing the number tiles. A new **Screen** section counts text found on screen; queued lines show in yellow and failed lines in red at the right of their section. The header shows the time left for the whole game and the speed.
+- **Clear translations** now clears only the selected game, with backups kept. Other games keep their translations.
+- **Translator:** each Local AI service and External connection has its own model and **Thinking** choice (Off by default). The Quality column only appears for language pairs we have measured. Shorter licence and download text.
+- **Settings** are grouped: Translation, Games, Playing, Activity and storage, System check, and Advanced.
+- **Translation editor:** simpler, with search, the All, Failed and Partly filters, and one **Save**. **Improve** fills in a suggestion you can edit before saving.
+
+### Fixed
+- **Crash during long translations:** with a local model on an NVIDIA GPU, RPGT checked free GPU memory by loading the driver library again each time, and every load left a file handle open. After about half an hour the window closed with "Too many open files". The driver library is now loaded once, the memory check runs at most every 2 seconds, and RPGT allows more open files on Linux. Finished lines were always kept.
+
+Test builds 3.1.0-rc.1 to rc.4 led up to this release; their changes are all listed above.
+
 ## 3.0.0 — 2026-12-04
 
 ### Added

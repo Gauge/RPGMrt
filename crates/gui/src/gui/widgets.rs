@@ -7,7 +7,7 @@ pub(super) fn dot(ui: &mut egui::Ui, colour: egui::Color32) -> egui::Response {
     resp
 }
 
-pub(super) use crate::activity::format_count;
+pub(super) use super::i18n::format_count;
 
 pub(super) fn available(
     ui: &mut egui::Ui,
@@ -34,7 +34,7 @@ fn explain_disabled(response: egui::Response, reason: Option<&str>) -> egui::Res
         !reason.trim().is_empty(),
         "a disabled control needs a reason"
     );
-    #[cfg(all(debug_assertions, not(test)))]
+    #[cfg(any(debug_assertions, test))]
     if super::screenshots::show_disabled_tooltip(&response, reason) {
         return response;
     }
@@ -88,43 +88,54 @@ pub(super) fn mono(s: &str) -> egui::RichText {
     egui::RichText::new(s.to_string()).monospace().size(12.0)
 }
 
-/// Seconds as `MM:SS`, and `H:MM:SS` once they run past an hour — an hour-long
-/// run must not read as "72 minutes".
-pub(super) fn clock_secs(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
+pub(super) fn language_combo_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            theme::INK,
+        )
+        .size()
+        .x
+    });
+    (text_w + 38.0).clamp(120.0, 220.0)
+}
+
+pub(super) fn language_display_for_combo(value: &str) -> String {
+    let key = crate::lang::canonical_lang_key(value);
+    let unset = value.trim().is_empty() || value.eq_ignore_ascii_case("auto");
+    let supported = !unset && crate::runtime::TESTED_LANGUAGES.contains(&key.as_str());
+    if unset {
+        i18n::tr("widgets-language-choose")
+    } else if supported {
+        display_language(&key)
     } else {
-        format!("{m:02}:{s:02}")
+        format!("{value} ⚠")
     }
 }
 
 /// The tested languages are offered directly. The same picker accepts a
 /// custom name, with a visible warning when it is outside the tested set.
-pub(super) fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut String, auto: bool) {
+pub(super) fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut String) {
     let key = crate::lang::canonical_lang_key(value);
-    let is_auto = auto && (value.is_empty() || value.eq_ignore_ascii_case("auto"));
-    let supported = crate::runtime::TESTED_LANGUAGES.contains(&key.as_str());
-    let select = if is_auto {
-        "Auto".into()
+    let unset = value.trim().is_empty() || value.eq_ignore_ascii_case("auto");
+    let supported = !unset && crate::runtime::TESTED_LANGUAGES.contains(&key.as_str());
+    let select = if unset {
+        i18n::tr("widgets-language-choose")
     } else if supported {
-        display_language(&key)
-    } else if value.is_empty() {
-        "Choose…".into()
+        localized_language_name(&key)
     } else {
         format!("{value} ⚠")
     };
     let state_id = ui.make_persistent_id(("language_other", id));
+    let combo_w = language_combo_width(ui, &select);
     let result = egui::ComboBox::from_id_salt(id)
         .selected_text(select)
-        .width(120.0)
+        .width(combo_w)
         .show_ui(ui, |ui| {
-            if auto {
-                ui.selectable_value(value, "auto".to_owned(), "Auto");
-            }
             for &language in crate::runtime::TESTED_LANGUAGES {
                 if ui
-                    .selectable_label(key == language, display_language(language))
+                    .selectable_label(!unset && key == language, localized_language_name(language))
                     .clicked()
                 {
                     *value = display_language(language);
@@ -132,7 +143,8 @@ pub(super) fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut String, au
             }
             ui.separator();
             let mut custom: String = ui.data_mut(|d| d.get_temp(state_id).unwrap_or_default());
-            let editor = entry_field(ui, &mut custom, "Other language…", 150.0);
+            let other_hint = i18n::tr("widgets-language-other-placeholder");
+            let editor = entry_field(ui, &mut custom, &other_hint, 150.0);
             if editor.lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 && !custom.trim().is_empty()
@@ -142,10 +154,10 @@ pub(super) fn language_combo(ui: &mut egui::Ui, id: &str, value: &mut String, au
             }
             ui.data_mut(|d| d.insert_temp(state_id, custom));
         });
-    if !supported && !is_auto && !value.is_empty() {
+    if !supported && !unset {
         result
             .response
-            .on_hover_text("This language is outside the tested set.");
+            .on_hover_text(i18n::tr("widgets-language-untested-tooltip"));
     }
 }
 
@@ -165,6 +177,18 @@ pub(super) fn display_language(name: &str) -> String {
         .join(" ")
 }
 
+/// Interface-language display name for a game language. Config and cache keep
+/// canonical English names from [`display_language`]; pickers and labels show
+/// this localized name.
+pub(super) fn localized_language_name(name: &str) -> String {
+    let key = crate::lang::canonical_lang_key(name);
+    if crate::runtime::TESTED_LANGUAGES.contains(&key.as_str()) {
+        i18n::tr(&format!("language-name-{key}"))
+    } else {
+        display_language(name)
+    }
+}
+
 /// The rows the model menu offers: the names this endpoint serves, each carrying what
 /// a probe measured about it, in the order they read best.
 ///
@@ -182,24 +206,47 @@ pub(super) fn model_menu(
     served: &[provider::EndpointModel],
     verdicts: &[(String, Option<bool>)],
 ) -> Vec<(String, String)> {
-    let mark = |n: &str| match verdicts.iter().find(|(m, _)| m == n).map(|(_, t)| *t) {
-        Some(Some(true)) => Some("thinks before answering"),
-        Some(Some(false)) => Some("answers directly"),
-        _ => None,
-    };
+    let verdict_of = |n: &str| verdicts.iter().find(|(m, _)| m == n).and_then(|(_, t)| *t);
     let mut rows: Vec<(String, String)> = served
         .iter()
         .map(|model| {
-            let mut label = model
+            let base = model
                 .name
                 .as_ref()
                 .map_or_else(|| model.id.clone(), |name| format!("{name} ({})", model.id));
-            if let Some(context) = model.context_window {
-                label.push_str(&format!(" · {} tokens", format_count(context)));
-            }
-            if let Some(verdict) = mark(&model.id) {
-                label.push_str(&format!(" · {verdict}"));
-            }
+            let label = match (model.context_window, verdict_of(&model.id)) {
+                (Some(context), Some(true)) => i18n::tr_args(
+                    "widgets-model-menu-item-context-thinks",
+                    &[
+                        ("model", base.into()),
+                        ("count", context.into()),
+                        ("tokens", format_count(context).into()),
+                    ],
+                ),
+                (Some(context), Some(false)) => i18n::tr_args(
+                    "widgets-model-menu-item-context-direct",
+                    &[
+                        ("model", base.into()),
+                        ("count", context.into()),
+                        ("tokens", format_count(context).into()),
+                    ],
+                ),
+                (Some(context), None) => i18n::tr_args(
+                    "widgets-model-menu-item-context",
+                    &[
+                        ("model", base.into()),
+                        ("count", context.into()),
+                        ("tokens", format_count(context).into()),
+                    ],
+                ),
+                (None, Some(true)) => {
+                    i18n::tr_args("widgets-model-menu-item-thinks", &[("model", base.into())])
+                }
+                (None, Some(false)) => {
+                    i18n::tr_args("widgets-model-menu-item-direct", &[("model", base.into())])
+                }
+                (None, None) => base,
+            };
             (model.id.clone(), label)
         })
         .collect();
@@ -208,7 +255,7 @@ pub(super) fn model_menu(
     if !cur.is_empty() && !served.iter().any(|m| m.id == cur) {
         rows.push((
             cur.to_string(),
-            format!("{cur} · not listed by this endpoint"),
+            i18n::tr_args("widgets-model-menu-item-unlisted", &[("model", cur.into())]),
         ));
     }
     rows
@@ -222,17 +269,12 @@ pub(super) fn model_menu(
 /// servers accept names their own list omits, and the server's answer is the only
 /// judge of that.
 pub(super) fn unlisted_model_note(typed: &str, at: &str) -> String {
-    if typed == config::DEFAULT_MODEL {
-        format!(
-            "{typed} is not among what {at} serves — a run will name one it does serve, and \
-             say so in the log"
-        )
+    let key = if typed == config::DEFAULT_MODEL {
+        "widgets-model-unlisted-default"
     } else {
-        format!(
-            "{typed} is not among what {at} serves — a run sends this name exactly as written, \
-             and the server will answer it or refuse it"
-        )
-    }
+        "widgets-model-unlisted-custom"
+    };
+    i18n::tr_args(key, &[("model", typed.into()), ("endpoint", at.into())])
 }
 
 /// The model picker, fed by the endpoint rather than by a guess at popular names.
@@ -246,17 +288,27 @@ pub(super) fn model_combo(
     rows: &[(String, String)],
 ) -> bool {
     let chosen = if value.trim().is_empty() {
-        "pick a model…".to_string()
+        i18n::tr("widgets-model-pick-placeholder")
     } else {
         value.clone()
     };
+    let chosen_w = ui.fonts(|f| {
+        f.layout_no_wrap(
+            chosen.clone(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            theme::INK,
+        )
+        .size()
+        .x
+    });
+    let combo_w = (chosen_w + 38.0).clamp(300.0, 420.0);
     let before = value.clone();
     egui::ComboBox::from_id_salt("model")
         .selected_text(chosen)
-        .width(300.0)
+        .width(combo_w)
         .show_ui(ui, |ui| {
             if rows.is_empty() {
-                ui.label(dim("nothing listed yet — use List models, or type a name"));
+                ui.label(dim(&i18n::tr("widgets-model-empty")));
                 return;
             }
             // Measured reason for the filter box: the Ollama box this tool is used
@@ -267,7 +319,13 @@ pub(super) fn model_combo(
                 ui.add(
                     egui::TextEdit::singleline(filter)
                         .desired_width(260.0)
-                        .hint_text(format!("filter {} models…", format_count(rows.len()))),
+                        .hint_text(i18n::tr_args(
+                            "widgets-model-filter-placeholder",
+                            &[
+                                ("count", rows.len().into()),
+                                ("formatted", format_count(rows.len()).into()),
+                            ],
+                        )),
                 );
             }
             let q = filter.trim().to_lowercase();
@@ -276,10 +334,12 @@ pub(super) fn model_combo(
                 .filter(|(_, label)| q.is_empty() || label.to_lowercase().contains(&q))
                 .collect();
             if shown.is_empty() {
-                ui.label(dim(&format!(
-                    "no model here contains “{}” — clear the box to see all {}",
-                    filter.trim(),
-                    format_count(rows.len())
+                ui.label(dim(&i18n::tr_args(
+                    "widgets-model-filter-no-matches",
+                    &[
+                        ("query", filter.trim().into()),
+                        ("total", format_count(rows.len()).into()),
+                    ],
                 )));
             }
             for (pick, label) in shown {
@@ -290,7 +350,8 @@ pub(super) fn model_combo(
     if picked {
         filter.clear();
     }
-    let typed = entry_field(ui, value, "Other model…", 140.0).lost_focus();
+    let other_hint = i18n::tr("widgets-model-other-placeholder");
+    let typed = entry_field(ui, value, &other_hint, 140.0).lost_focus();
     picked || typed
 }
 
@@ -306,34 +367,6 @@ pub(super) fn entry_field(
             .min_size(egui::vec2(0.0, TOUCH))
             .hint_text(hint),
     )
-}
-
-pub(super) fn avatar(ui: &mut egui::Ui, title: &str, size: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let colors = [
-        egui::Color32::from_rgb(45, 65, 115),
-        egui::Color32::from_rgb(79, 57, 125),
-        egui::Color32::from_rgb(127, 66, 88),
-        egui::Color32::from_rgb(115, 72, 36),
-        theme::SELECTED,
-    ];
-    let color = title.bytes().fold(0usize, |sum, byte| {
-        sum.wrapping_mul(31).wrapping_add(usize::from(byte))
-    }) % colors.len();
-    ui.painter().rect_filled(rect, 7, colors[color]);
-    let initials: String = title
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .take(1)
-        .collect();
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        initials,
-        egui::FontId::proportional(size * 0.40),
-        theme::INK,
-    );
-    response
 }
 
 pub(super) fn title_text(
@@ -396,14 +429,14 @@ pub(super) fn popup_menu(
 /// A settings switch whose word follows its state: "Enabled" or "Disabled".
 pub(super) fn state_toggle(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
     let word = state_word(*value);
-    toggle(ui, value, word)
+    toggle(ui, value, &word)
 }
 
-pub(super) fn state_word(on: bool) -> &'static str {
+pub(super) fn state_word(on: bool) -> String {
     if on {
-        "Enabled"
+        i18n::tr("widgets-state-enabled")
     } else {
-        "Disabled"
+        i18n::tr("widgets-state-disabled")
     }
 }
 

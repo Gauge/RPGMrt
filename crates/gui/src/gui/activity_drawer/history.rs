@@ -32,18 +32,25 @@ fn background<T: Send + 'static>(
     rx
 }
 
-fn receive<T>(
+fn receive_raw<T>(
     receiver: &mut Option<mpsc::Receiver<Result<T, String>>>,
-) -> Option<Result<T, String>> {
+) -> Option<Result<T, Option<String>>> {
     let result = match receiver.as_ref()?.try_recv() {
-        Ok(result) => result,
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(Some(error)),
         Err(mpsc::TryRecvError::Empty) => return None,
-        Err(mpsc::TryRecvError::Disconnected) => {
-            Err("The Activity worker stopped unexpectedly.".into())
-        }
+        Err(mpsc::TryRecvError::Disconnected) => Err(None),
     };
     *receiver = None;
     Some(result)
+}
+
+fn receive<T>(
+    receiver: &mut Option<mpsc::Receiver<Result<T, String>>>,
+) -> Option<Result<T, String>> {
+    receive_raw(receiver).map(|result| {
+        result.map_err(|err| err.unwrap_or_else(|| i18n::tr("activity-history-worker-stopped")))
+    })
 }
 
 impl History {
@@ -64,31 +71,47 @@ impl History {
                     crate::activity::Store::new(&dir)
                         .list(&mut warnings)
                         .map(|sessions| (sessions, warnings.message()))
-                        .map_err(|error| format!("Could not list saved Activity: {error:#}"))
+                        .map_err(|error| format!("{error:#}"))
                 }));
             }
         }
-        if let Some(result) = receive(&mut self.listing) {
+        if let Some(result) = receive_raw(&mut self.listing) {
             match result {
                 Ok((sessions, warning)) => {
                     self.sessions = sessions;
-                    self.list_notice = warning.map(str::to_owned);
+                    self.list_notice = warning.map(translate_warning);
                 }
-                Err(error) => self.list_notice = Some(error),
+                Err(Some(error)) => {
+                    self.list_notice = Some(i18n::tr_args(
+                        "activity-history-list-failed",
+                        &[("error", error.into())],
+                    ));
+                }
+                Err(None) => {
+                    self.list_notice = Some(i18n::tr("activity-history-worker-stopped"));
+                }
             }
         }
-        if let Some(result) = receive(&mut self.loading) {
+        if let Some(result) = receive_raw(&mut self.loading) {
             self.finish_load(result);
         }
     }
 
-    fn finish_load(&mut self, result: Loaded) {
+    fn finish_load(&mut self, result: Result<(SessionLog, Option<&'static str>), Option<String>>) {
         match result {
             Ok((log, warning)) => {
                 self.log = Some(log);
-                self.load_notice = warning.map(str::to_owned);
+                self.load_notice = warning.map(translate_warning);
             }
-            Err(error) => self.load_notice = Some(error),
+            Err(Some(error)) => {
+                self.load_notice = Some(i18n::tr_args(
+                    "activity-history-open-failed",
+                    &[("error", error.into())],
+                ));
+            }
+            Err(None) => {
+                self.load_notice = Some(i18n::tr("activity-history-worker-stopped"));
+            }
         }
     }
 
@@ -99,19 +122,21 @@ impl History {
             .take()
             .expect("a saved session load was started")
             .recv()
-            .expect("the saved session worker sent a result");
+            .expect("the saved session worker sent a result")
+            .map_err(Some);
         self.finish_load(result);
         assert!(self.log.is_some(), "{:?}", self.load_notice);
     }
 
     pub(super) fn picker(&mut self, ui: &mut egui::Ui) -> bool {
+        let this_session = i18n::tr("activity-history-this-session");
         let label = match &self.selected {
-            None => "This session".into(),
+            None => this_session.clone(),
             Some(id) => self
                 .sessions
                 .iter()
                 .find(|session| &session.id == id)
-                .map_or_else(|| id.clone(), crate::activity::SavedSession::label),
+                .map_or_else(|| id.clone(), session_label),
         };
         let mut selected = self.selected.clone();
         ui.spacing_mut().interact_size.y = TOUCH;
@@ -120,13 +145,14 @@ impl History {
             .truncate()
             .selected_text(label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected, None, "This session");
+                ui.selectable_value(&mut selected, None, this_session);
                 for session in &self.sessions {
-                    ui.selectable_value(&mut selected, Some(session.id.clone()), session.label())
-                        .on_hover_text(session.label());
+                    let text = session_label(session);
+                    ui.selectable_value(&mut selected, Some(session.id.clone()), text.clone())
+                        .on_hover_text(text);
                 }
                 if self.listing.is_some() {
-                    ui.label("Finding saved sessions…");
+                    ui.label(i18n::tr("activity-history-finding"));
                 }
             });
         if selected != self.selected {
@@ -150,7 +176,7 @@ impl History {
                         events.push(event);
                         Ok(())
                     })
-                    .map_err(|error| format!("Could not open saved Activity: {error:#}"))?;
+                    .map_err(|error| format!("{error:#}"))?;
                 Ok((
                     Arc::new(ActivityLog::from_events(events)),
                     warnings.message(),
@@ -167,19 +193,23 @@ impl History {
         self.log.clone()
     }
 
-    pub(super) fn unavailable(&self) -> Option<&'static str> {
+    pub(super) fn unavailable(&self) -> Option<String> {
         if self.loading.is_some() {
-            Some("Wait for the saved session to load.")
+            Some(i18n::tr("activity-history-wait-load"))
         } else if self.selected() && self.log.is_none() {
-            Some("Choose a session that can be opened.")
+            Some(i18n::tr("activity-history-choose-openable"))
         } else {
             None
         }
     }
 
     pub(super) fn show_notice(&self, ui: &mut egui::Ui) {
-        let loading = self.loading.is_some().then_some("Loading saved Activity…");
+        let loading = self
+            .loading
+            .is_some()
+            .then(|| i18n::tr("activity-history-loading"));
         let notice = loading
+            .as_deref()
             .or(self.load_notice.as_deref())
             .or(self.list_notice.as_deref());
         if let Some(notice) = notice {
@@ -196,7 +226,7 @@ impl History {
     pub(in crate::gui) fn delete(&mut self) {
         self.delete_notice = None;
         match crate::activity::session()
-            .ok_or_else(|| anyhow::anyhow!("The Activity session is unavailable."))
+            .ok_or_else(|| anyhow::anyhow!(i18n::tr("activity-history-session-unavailable")))
             .and_then(|log| log.delete_saved())
         {
             Ok(receiver) => self.deleting = Some(receiver),
@@ -224,5 +254,46 @@ impl History {
             }
         }
         false
+    }
+}
+
+fn translate_warning(message: &'static str) -> String {
+    match message {
+        "Skipped saved Activity with an unsupported version or damaged records." => {
+            i18n::tr("activity-history-warning-both")
+        }
+        "Skipped saved Activity with an unsupported version." => {
+            i18n::tr("activity-history-warning-version")
+        }
+        "Skipped damaged records in saved Activity." => {
+            i18n::tr("activity-history-warning-damaged")
+        }
+        other => other.to_owned(),
+    }
+}
+
+fn session_label(session: &crate::activity::SavedSession) -> String {
+    let date = chrono::DateTime::from_timestamp_millis(session.started_at)
+        .map(|date| {
+            date.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| session.started_at.to_string());
+    let games = session
+        .games
+        .iter()
+        .map(|game| game.title.as_str())
+        .collect::<Vec<_>>();
+    match (session.clean, games.is_empty()) {
+        (true, true) => date,
+        (true, false) => format!("{date} · {}", games.join(", ")),
+        (false, true) => {
+            i18n::tr_args("activity-history-session-unclean", &[("date", date.into())])
+        }
+        (false, false) => i18n::tr_args(
+            "activity-history-session-games-unclean",
+            &[("date", date.into()), ("games", games.join(", ").into())],
+        ),
     }
 }

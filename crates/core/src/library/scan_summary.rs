@@ -315,6 +315,7 @@ impl Check {
             refused: summary.refused,
             unscanned,
             tokens: TokenEstimate::for_line_sizes(pending, &self.cfg),
+            sections: Default::default(),
         })
     }
 }
@@ -360,7 +361,7 @@ fn fingerprint(
     let source = match source {
         Some(source) => Some(source),
         None => {
-            discovered = crate::lang::selection::game_source_language(cfg, None, &game.path)?;
+            discovered = crate::lang::selection::effective_source_language(cfg, None, &game.path)?;
             discovered.as_deref()
         }
     };

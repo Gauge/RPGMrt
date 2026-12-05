@@ -119,6 +119,12 @@ impl ScanMemo {
         Ok((scan, false))
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(&self, ex: Extraction<'static>) {
+        *self.scan.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some(Arc::new(Scan::new(0, ex)));
+    }
+
     /// Start from a scan made elsewhere this session (the screen monitor's).
     pub(crate) fn seed(&self, scan: Arc<Scan>) {
         let mut held = self.scan.lock().unwrap_or_else(|error| error.into_inner());
@@ -175,7 +181,7 @@ pub(crate) fn fingerprint(game: &Game, cfg: &Settings) -> u64 {
     files.sort();
     files.hash(&mut hasher);
     // A source detected and saved later also changes the scan.
-    crate::lang::selection::game_source_language(cfg, None, &game.path)
+    crate::lang::selection::effective_source_language(cfg, None, &game.path)
         .ok()
         .flatten()
         .hash(&mut hasher);

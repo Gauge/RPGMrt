@@ -60,8 +60,8 @@ a tunnel, so the off-computer indicator does not warn about this route.
 
 Loopback, private and link-local IP addresses carry the **your network**
 tag. Hostnames other than localhost carry the **internet** tag. The status
-bar and game page show when the selected connection will send text off this
-computer. The address is the boundary for the selected endpoint, so redirect
+bar and **Translator** show when the selected connection is **External**
+(off this computer). The address is the boundary for the selected endpoint, so redirect
 responses are handled as HTTP statuses instead of opening another address.
 
 Before an internet translation, the game page estimates input and output

@@ -61,8 +61,10 @@ impl ScanCfg {
         Ok(Self {
             plugins,
             variables,
-            data_languages: crate::lang::selection::game_source_language(cfg, None, &game.path)?
-                .map(|source| (source, crate::lang::selection::target_language(cfg))),
+            data_languages: crate::lang::selection::effective_source_language(
+                cfg, None, &game.path,
+            )?
+            .map(|source| (source, crate::lang::selection::target_language(cfg))),
             dispatch: Dispatch::load(&js, game.engine.as_str()),
             name_boxes: text_codes::has_name_boxes(game),
             comment_evidence: Default::default(),

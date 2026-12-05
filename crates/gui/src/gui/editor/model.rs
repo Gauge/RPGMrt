@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use anyhow::{Context, Result};
@@ -28,13 +28,7 @@ pub enum Filter {
 }
 
 impl Filter {
-    pub(super) const VALUES: [Self; 5] = [
-        Self::All,
-        Self::Failed,
-        Self::Partly,
-        Self::Unreviewed,
-        Self::Reviewed,
-    ];
+    pub(super) const GUI_VALUES: [Self; 3] = [Self::All, Self::Failed, Self::Partly];
 
     pub fn from_arg(value: &str) -> Result<Self> {
         match value {
@@ -46,14 +40,18 @@ impl Filter {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Failed => "Failed",
-            Self::Partly => "Partly",
-            Self::Unreviewed => "Not reviewed",
-            Self::Reviewed => "Reviewed",
-        }
+    pub(super) fn chip_label(self, count: usize) -> String {
+        let key = match self {
+            Self::All => "editor-filter-all",
+            Self::Failed => "editor-filter-failed",
+            Self::Partly => "editor-filter-partly",
+            Self::Unreviewed => "editor-filter-unreviewed",
+            Self::Reviewed => "editor-filter-reviewed",
+        };
+        crate::gui::i18n::tr_args(
+            key,
+            &[("count", crate::gui::i18n::format_count(count).into())],
+        )
     }
 
     fn matches(self, row: &Row) -> bool {
@@ -64,48 +62,6 @@ impl Filter {
             Self::Unreviewed => !row.reviewed(),
             Self::Reviewed => row.reviewed(),
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Where {
-    #[default]
-    Everywhere,
-    Dialogue,
-    Database,
-    Menus,
-    Plugins,
-    Script,
-}
-
-impl Where {
-    pub(super) const VALUES: [Self; 6] = [
-        Self::Everywhere,
-        Self::Dialogue,
-        Self::Database,
-        Self::Menus,
-        Self::Plugins,
-        Self::Script,
-    ];
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Everywhere => "Everywhere",
-            Self::Dialogue => "Dialogue",
-            Self::Database => "Database",
-            Self::Menus => "Menus and terms",
-            Self::Plugins => "Plugins",
-            Self::Script => "Script",
-        }
-    }
-}
-
-pub(super) const fn pass_label(pass: Pass) -> &'static str {
-    match pass {
-        Pass::Fast => "Translated",
-        Pass::Quality | Pass::Improved => "Improved",
-        Pass::Manual => "Manual",
-        Pass::Imported => "Imported",
     }
 }
 
@@ -120,7 +76,6 @@ pub(super) enum LineStatus {
 }
 
 pub struct Row {
-    pub(super) where_kind: Where,
     pub(super) place: String,
     pub(super) detail: String,
     pub location: String,
@@ -133,8 +88,6 @@ pub struct Row {
     pub(super) snapshot: EditSnapshot,
     status: LineStatus,
     invalid_keep: bool,
-    activity_reason: Option<String>,
-    scene: Option<String>,
     original_folded: String,
     answer_folded: String,
 }
@@ -174,14 +127,28 @@ impl Row {
         }
     }
 
-    pub(super) fn pass(&self) -> Option<Pass> {
-        self.answer
-            .as_ref()
-            .map(|answer| match answer.meta.pass {
-                Pass::Quality => Pass::Improved,
-                pass => pass,
-            })
-            .or_else(|| (self.status == LineStatus::Failed).then_some(Pass::Fast))
+    pub(super) fn translation_source_label(&self) -> String {
+        let Some(answer) = self.answer.as_ref() else {
+            return crate::gui::i18n::tr("editor-detail-translation-source-none");
+        };
+        if let Some(model) = answer
+            .meta
+            .model
+            .as_deref()
+            .filter(|model| !model.is_empty())
+        {
+            return crate::gui::i18n::tr_args(
+                "editor-detail-translation-source-model",
+                &[("model", model.into())],
+            );
+        }
+        let key = match answer.meta.pass {
+            Pass::Fast => "editor-detail-translation-source-translated",
+            Pass::Quality | Pass::Improved => "editor-detail-translation-source-improved",
+            Pass::Manual => "editor-detail-translation-source-manual",
+            Pass::Imported => "editor-detail-translation-source-imported",
+        };
+        crate::gui::i18n::tr(key)
     }
 
     pub fn status_label(&self) -> &'static str {
@@ -206,14 +173,6 @@ impl Row {
                 .is_some_and(|time| time.timestamp_millis() > outcome.time)
         });
         (!newer_answer).then_some(outcome)
-    }
-
-    pub(super) fn failure_reason(&self) -> Option<&str> {
-        if self.invalid_keep {
-            return Some("The model returned translatable source unchanged.");
-        }
-        let problem = self.problem()?;
-        Some(self.activity_reason.as_deref().unwrap_or(&problem.reason))
     }
 
     fn show_snapshot(&mut self, pair: (&str, &str), terms: &[&str]) {
@@ -251,13 +210,11 @@ fn fold(value: &str) -> String {
 pub(super) struct Query {
     pub(super) search: String,
     pub(super) status: Filter,
-    pub(super) where_kind: Where,
-    pub(super) pass: Option<Pass>,
 }
 
 pub(super) struct Filtered {
     pub(super) rows: Vec<usize>,
-    pub(super) counts: [usize; 5],
+    pub(super) counts: [usize; 3],
     next: usize,
     needle: String,
 }
@@ -266,7 +223,7 @@ impl Filtered {
     pub(super) fn new(query: &Query) -> Self {
         Self {
             rows: Vec::new(),
-            counts: [0; 5],
+            counts: [0; 3],
             next: 0,
             needle: fold(query.search.trim()),
         }
@@ -276,13 +233,11 @@ impl Filtered {
         let end = self.next.saturating_add(budget).min(model.rows.len());
         for i in self.next..end {
             let row = &model.rows[i];
-            for (filter, count) in Filter::VALUES.into_iter().zip(&mut self.counts) {
+            for (filter, count) in Filter::GUI_VALUES.into_iter().zip(&mut self.counts) {
                 *count += usize::from(filter.matches(row));
             }
-            if query.where_kind != Where::Everywhere && query.where_kind != row.where_kind
-                || query.pass.is_some_and(|pass| row.pass() != Some(pass))
-                || !(row.original_folded.contains(&self.needle)
-                    || row.answer_folded.contains(&self.needle))
+            if !(row.original_folded.contains(&self.needle)
+                || row.answer_folded.contains(&self.needle))
             {
                 continue;
             }
@@ -302,7 +257,6 @@ pub(super) struct EditTarget {
     pub(super) target: String,
     pub(super) source_hash: String,
     pub(super) location_hash: String,
-    pub(super) original: String,
 }
 
 impl EditTarget {
@@ -356,12 +310,10 @@ impl Sources {
 pub struct EditorModel {
     pub rows: Vec<Row>,
     pub(super) game: PathBuf,
-    pub(super) title: String,
     pub(super) source: String,
     pub(super) target: String,
     pub(super) keep_terms: Vec<String>,
     pub(super) uses: HashMap<String, Vec<usize>>,
-    pub(super) scenes: HashMap<String, Vec<usize>>,
 }
 
 impl EditorModel {
@@ -373,7 +325,8 @@ impl EditorModel {
     ) -> Result<Self> {
         anyhow::ensure!(
             crate::engine::can_scan(game),
-            "This game cannot be scanned."
+            "{}",
+            crate::gui::i18n::tr("editor-error-cannot-scan")
         );
         let cfg = flow::scan_cfg(cfg, game)?;
         let assets = game.assets();
@@ -391,7 +344,6 @@ impl EditorModel {
         let resources = crate::characters::keep_resources(game, (&source, &target))?;
         let keep_terms = crate::characters::kept_names(&resources);
         let outcomes = editor_outcomes::load(&game.path, &source, &target)?;
-        let activity = failure_activity(&game.path, &outcomes);
         let mut scenes = SceneIndex::new(game)?;
         let mut rows = Vec::new();
         for (file, positions) in &scan.0 {
@@ -407,17 +359,14 @@ impl EditorModel {
                     original: text.clone(),
                     boundaries: scan.1.for_source(text).clone(),
                     outcome: outcomes.get(&source_hash).cloned(),
-                    activity_reason: activity.get(&source_hash).cloned(),
                     status: LineStatus::Pending,
                     invalid_keep: false,
                     source_hash,
                     location_hash,
                     snapshot,
                     answer: None,
-                    where_kind: loc.kind,
                     place: loc.place,
                     detail: loc.detail,
-                    scene: loc.scene,
                     location: loc.pointer,
                 };
                 row.show_snapshot((&source, &target), &keep_terms);
@@ -427,12 +376,10 @@ impl EditorModel {
         let mut model = Self {
             rows,
             game: game.path.clone(),
-            title: game.title.clone(),
             source,
             target,
             keep_terms: keep_terms.into_iter().map(str::to_owned).collect(),
             uses: HashMap::new(),
-            scenes: HashMap::new(),
         };
         model.index_uses();
         Ok(model)
@@ -440,15 +387,11 @@ impl EditorModel {
 
     pub(super) fn index_uses(&mut self) {
         self.uses.clear();
-        self.scenes.clear();
         for (i, row) in self.rows.iter().enumerate() {
             self.uses
                 .entry(row.source_hash.clone())
                 .or_default()
                 .push(i);
-            if let Some(scene) = &row.scene {
-                self.scenes.entry(scene.clone()).or_default().push(i);
-            }
         }
     }
 
@@ -456,7 +399,6 @@ impl EditorModel {
         let query = Query {
             status,
             search: search.into(),
-            ..Query::default()
         };
         let mut result = Filtered::new(&query);
         result.step(self, &query, usize::MAX);
@@ -471,7 +413,6 @@ impl EditorModel {
             target: self.target.clone(),
             location_hash: row.location_hash.clone(),
             source_hash: row.source_hash.clone(),
-            original: row.original.clone(),
         }
     }
 
@@ -523,17 +464,6 @@ impl EditorModel {
             }
         }
     }
-
-    pub(super) fn scene(&self, selected: usize) -> Vec<usize> {
-        let Some(scene) = &self.rows[selected].scene else {
-            return vec![selected];
-        };
-        let positions = &self.scenes[scene];
-        let at = positions
-            .binary_search(&selected)
-            .expect("selected row belongs to scene");
-        positions[at.saturating_sub(2)..(at + 3).min(positions.len())].to_vec()
-    }
 }
 
 pub(super) fn manual(
@@ -549,7 +479,7 @@ pub(super) fn manual(
     );
     anyhow::ensure!(
         !text.trim().is_empty(),
-        "Enter a translation or choose Keep original."
+        "Enter a translation before saving."
     );
     let mut meta = Provenance::new(Pass::Manual, None, reviewed);
     meta.partial = matches!(
@@ -559,53 +489,9 @@ pub(super) fn manual(
     Ok(Entry::new(text, meta))
 }
 
-// Activity can name the specific rejection (for example a missing code)
-// while the versioned record stays free of prompts and response bodies.
-fn failure_activity(game: &Path, outcomes: &BTreeMap<String, Outcome>) -> HashMap<String, String> {
-    use crate::activity::{ActivityKind, Filter, TranslationResult};
-    let mut reasons = HashMap::new();
-    if outcomes.is_empty() {
-        return reasons;
-    }
-    if let Some(log) = crate::activity::session() {
-        let filter = Filter {
-            category: None,
-            game: Some(game),
-            text: "",
-        };
-        for event in log.query(&filter) {
-            let (source, detail, specific) = match &event.kind {
-                ActivityKind::Problem(problem) => match &problem.line {
-                    Some(line) => (&line.source, &problem.detail, true),
-                    None => continue,
-                },
-                ActivityKind::Translation(line) => match &line.result {
-                    TranslationResult::Failed { reason } => (&line.source, reason, false),
-                    _ => continue,
-                },
-                _ => continue,
-            };
-            let key = text_key(source);
-            if outcomes.get(&key).is_some_and(|outcome| {
-                outcome.status == Status::Failed
-                    && (0..=120_000).contains(&(outcome.time - event.time))
-            }) {
-                if specific {
-                    reasons.insert(key, detail.clone());
-                } else {
-                    reasons.entry(key).or_insert_with(|| detail.clone());
-                }
-            }
-        }
-    }
-    reasons
-}
-
 struct Location {
-    kind: Where,
     place: String,
     detail: String,
-    scene: Option<String>,
     pointer: String,
 }
 
@@ -645,63 +531,71 @@ fn describe(
     };
     let (place, detail) = if let Some(id) = map {
         let place = match group.context.map.as_deref() {
-            Some(name) if !name.is_empty() => format!("Map {id} · {name}"),
-            _ => format!("Map {id}"),
+            Some(name) if !name.is_empty() => crate::gui::i18n::tr_args(
+                "editor-place-map-named",
+                &[("id", id.into()), ("name", name.into())],
+            ),
+            _ => crate::gui::i18n::tr_args("editor-place-map", &[("id", id.into())]),
         };
         let detail = match list {
             Some(_) => {
-                let mut detail = format!("Event {} · page {}", index(1), index(3) + 1);
-                if let Some(speaker) = speaker.as_deref() {
-                    detail.push_str(&format!(" · {speaker}"));
+                let event = index(1);
+                let page = index(3) + 1;
+                match speaker.as_deref() {
+                    Some(speaker) => crate::gui::i18n::tr_args(
+                        "editor-detail-event-page-speaker",
+                        &[
+                            ("event", event.into()),
+                            ("page", page.into()),
+                            ("speaker", speaker.into()),
+                        ],
+                    ),
+                    None => crate::gui::i18n::tr_args(
+                        "editor-detail-event-page",
+                        &[("event", event.into()), ("page", page.into())],
+                    ),
                 }
-                detail
             }
             None => field_labels(path),
         };
         (place, detail)
     } else if let Some(list) = list {
-        let category = if basename == "Troops" {
-            "Troop"
+        let place_key = if basename == "Troops" {
+            "editor-place-troop"
         } else {
-            "Common event"
+            "editor-place-common-event"
         };
-        let place = format!("{category} {}", index(0));
-        let mut detail = format!("Command {}", index(list + 1) + 1);
-        if let Some(speaker) = speaker.as_deref() {
-            detail.push_str(&format!(" · {speaker}"));
-        }
+        let place = crate::gui::i18n::tr_args(place_key, &[("id", index(0).into())]);
+        let number = index(list + 1) + 1;
+        let detail = match speaker.as_deref() {
+            Some(speaker) => crate::gui::i18n::tr_args(
+                "editor-detail-command-speaker",
+                &[("number", number.into()), ("speaker", speaker.into())],
+            ),
+            None => {
+                crate::gui::i18n::tr_args("editor-detail-command", &[("number", number.into())])
+            }
+        };
         (place, detail)
     } else if plugin {
-        ("Plugins".into(), field_labels(path))
+        (
+            crate::gui::i18n::tr("editor-place-plugins"),
+            field_labels(path),
+        )
     } else if basename == "System" || file.contains("rpg_") || file.contains("rmmz_") {
-        ("Menus and terms".into(), field_labels(path))
+        (
+            crate::gui::i18n::tr("editor-place-menus-and-terms"),
+            field_labels(path),
+        )
     } else {
         (
-            "Database".into(),
+            crate::gui::i18n::tr("editor-place-database"),
             format!("{basename} · {}", field_labels(path)),
         )
     };
-    let kind = if plugin
-        || group
-            .command_code
-            .is_some_and(|code| matches!(code, 356 | 357))
-    {
-        Where::Plugins
-    } else if offset.is_some() {
-        Where::Script
-    } else if list.is_some() {
-        Where::Dialogue
-    } else if place == "Menus and terms" {
-        Where::Menus
-    } else {
-        Where::Database
-    };
-    let scene = list.map(|_| group.key);
     Location {
-        kind,
         place,
         detail,
-        scene,
         pointer,
     }
 }
@@ -712,8 +606,13 @@ fn field_labels(path: &[Seg]) -> String {
             Seg::Key(key) => key.clone(),
             Seg::Idx(i) => i.to_string(),
             Seg::Json => "JSON".into(),
-            Seg::Word(i) => format!("word {i}"),
-            Seg::CommentTag(_, name) => format!("comment tag {name}"),
+            Seg::Word(i) => {
+                crate::gui::i18n::tr_args("editor-field-word", &[("index", (*i).into())])
+            }
+            Seg::CommentTag(_, name) => crate::gui::i18n::tr_args(
+                "editor-field-comment-tag",
+                &[("name", name.as_str().into())],
+            ),
         })
         .collect::<Vec<_>>()
         .join(" · ")
@@ -721,13 +620,11 @@ fn field_labels(path: &[Seg]) -> String {
 
 #[cfg(any(debug_assertions, test))]
 impl Row {
-    pub(super) fn preview(
-        where_kind: Where,
+    pub(in crate::gui) fn preview(
         location: (&str, &str, &str),
         original: &str,
         answer: Option<Entry>,
         outcome: Option<Outcome>,
-        page: Option<usize>,
     ) -> Self {
         let (place, detail, pointer) = location;
         let source_hash = text_key(original);
@@ -736,7 +633,6 @@ impl Row {
             snapshot.replace(&source_hash, false, entry);
         }
         let mut row = Self {
-            where_kind,
             place: place.into(),
             detail: detail.into(),
             location: pointer.into(),
@@ -746,11 +642,9 @@ impl Row {
             boundaries: EscapeBoundaries::default(),
             answer: None,
             outcome,
-            activity_reason: None,
             status: LineStatus::Pending,
             invalid_keep: false,
             snapshot,
-            scene: page.map(|page| format!("{place}/{page}")),
             original_folded: fold(original),
             answer_folded: String::new(),
         };
@@ -766,14 +660,7 @@ mod tests {
     #[test]
     fn editor_filters_incrementally_and_counts_statuses_across_the_scan() {
         let row = |original, answer, outcome| {
-            Row::preview(
-                Where::Dialogue,
-                ("Map 1", "Event 1 · page 1", ""),
-                original,
-                answer,
-                outcome,
-                None,
-            )
+            Row::preview(("Map 1", "Event 1 · page 1", ""), original, answer, outcome)
         };
         let rows = vec![
             row(
@@ -807,32 +694,28 @@ mod tests {
         let model = EditorModel {
             rows,
             game: PathBuf::new(),
-            title: String::new(),
             source: "German".into(),
             target: "English".into(),
             keep_terms: Vec::new(),
             uses: HashMap::new(),
-            scenes: HashMap::new(),
         };
         let query = Query {
             search: "DOOR".into(),
             status: Filter::Failed,
-            ..Query::default()
         };
         let mut result = Filtered::new(&query);
         assert!(!result.step(&model, &query, 2));
         assert!(result.step(&model, &query, 2));
         assert_eq!(result.rows, [0]);
-        assert_eq!(result.counts, [4, 1, 1, 3, 1]);
+        assert_eq!(result.counts, [4, 1, 1]);
         let query = Query {
-            pass: Some(Pass::Manual),
-            status: Filter::Reviewed,
-            ..query
+            search: "DOOR".into(),
+            status: Filter::Partly,
         };
         let mut result = Filtered::new(&query);
         assert!(result.step(&model, &query, usize::MAX));
-        assert_eq!(result.rows, [1]);
-        assert_eq!(result.counts, [4, 1, 1, 3, 1]);
+        assert_eq!(result.rows, [3]);
+        assert_eq!(result.counts, [4, 1, 1]);
     }
 
     #[test]
@@ -840,10 +723,8 @@ mod tests {
         let rows = (0..60_000)
             .map(|i| {
                 Row::preview(
-                    Where::Dialogue,
                     ("Map 1", "Event 1 · page 1", ""),
                     &format!("扉を開けてください。 Action {i:05}"),
-                    None,
                     None,
                     None,
                 )
@@ -852,12 +733,10 @@ mod tests {
         let model = EditorModel {
             rows,
             game: PathBuf::new(),
-            title: String::new(),
             source: "Japanese".into(),
             target: "English".into(),
             keep_terms: Vec::new(),
             uses: HashMap::new(),
-            scenes: HashMap::new(),
         };
         let query = Query {
             search: "ACTION 59999".into(),
@@ -935,7 +814,6 @@ mod timing {
         let elapsed = start.elapsed();
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(model.rows.len(), 60_000);
-        assert_eq!(model.scene(1), [0, 1, 2, 3]);
         println!("Open an already scanned 60,000-line game: {elapsed:?}");
         // Shared CI machines run unoptimised test builds several times slower.
         let budget = if cfg!(debug_assertions) { 30 } else { 10 };

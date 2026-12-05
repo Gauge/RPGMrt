@@ -35,6 +35,95 @@ fn mark(item: &Item) -> (&'static str, egui::Color32) {
     }
 }
 
+fn guide_label(id: requirements::ItemId) -> String {
+    match id {
+        requirements::ItemId::Proton => i18n::tr("system-check-guide-proton"),
+        requirements::ItemId::Gamescope => i18n::tr("system-check-guide-gamescope"),
+        requirements::ItemId::VcRuntime => i18n::tr("system-check-guide-vc-runtime"),
+        requirements::ItemId::GpuDriver => i18n::tr("system-check-guide-gpu-driver"),
+        requirements::ItemId::DiskSpace => i18n::tr("system-check-guide-disk-space"),
+    }
+}
+
+fn popup_summary(items: &[Item]) -> Option<String> {
+    let missing = || items.iter().filter(|item| item.needs_attention());
+    let play = |id| {
+        matches!(
+            id,
+            requirements::ItemId::Proton | requirements::ItemId::Gamescope
+        )
+    };
+    let self_host = |id| {
+        matches!(
+            id,
+            requirements::ItemId::VcRuntime | requirements::ItemId::GpuDriver
+        )
+    };
+    if missing().all(|item| play(item.id)) {
+        Some(i18n::tr("system-check-popup-summary-play"))
+    } else if missing().all(|item| self_host(item.id)) {
+        Some(i18n::tr("system-check-popup-summary-self-host"))
+    } else {
+        None
+    }
+}
+
+fn localized_item_title(item: &Item) -> String {
+    use requirements::ItemDetail;
+    match &item.detail {
+        ItemDetail::ProtonInstalled { version } => version.clone(),
+        ItemDetail::ProtonMissing => i18n::tr("system-check-item-proton-missing-title"),
+        ItemDetail::GamescopeInstalled => "Gamescope".to_owned(),
+        ItemDetail::GamescopeMissing => i18n::tr("system-check-item-gamescope-missing-title"),
+        ItemDetail::VcRuntimeInstalled => i18n::tr("system-check-item-vc-ok-title"),
+        ItemDetail::VcRuntimeMissing => i18n::tr("system-check-item-vc-missing-title"),
+        ItemDetail::VcRuntimeUnknown { .. } => i18n::tr("system-check-item-vc-unknown-title"),
+        ItemDetail::GpuDriverReady { backend, gpu } => i18n::tr_args(
+            "system-check-item-gpu-ok-title",
+            &[
+                ("backend", backend.as_str().into()),
+                ("gpu", gpu.as_str().into()),
+            ],
+        ),
+        ItemDetail::GpuDriverMissing { gpu } => i18n::tr_args(
+            "system-check-item-gpu-missing-title",
+            &[("gpu", gpu.as_str().into())],
+        ),
+        ItemDetail::GpuNotFound => i18n::tr("system-check-item-gpu-unknown-title"),
+        ItemDetail::DiskSpaceOk { free_gb } => i18n::tr_args(
+            "system-check-item-disk-ok-title",
+            &[("size", free_gb.as_str().into())],
+        ),
+        ItemDetail::DiskSpaceLow { free_gb } => i18n::tr_args(
+            "system-check-item-disk-missing-title",
+            &[("size", free_gb.as_str().into())],
+        ),
+        ItemDetail::DiskSpaceUnknown { .. } => i18n::tr("system-check-item-disk-unknown-title"),
+    }
+}
+
+fn localized_item_affects(item: &Item) -> String {
+    use requirements::ItemDetail;
+    match &item.detail {
+        ItemDetail::ProtonInstalled { .. } => i18n::tr("system-check-item-proton-ok-affects"),
+        ItemDetail::ProtonMissing => i18n::tr("system-check-item-proton-missing-affects"),
+        ItemDetail::GamescopeInstalled => String::new(),
+        ItemDetail::GamescopeMissing => i18n::tr("system-check-item-gamescope-missing-affects"),
+        ItemDetail::VcRuntimeInstalled => i18n::tr("system-check-item-vc-ok-affects"),
+        ItemDetail::VcRuntimeMissing => i18n::tr("system-check-item-vc-missing-affects"),
+        ItemDetail::VcRuntimeUnknown { reason } => i18n::tr_args(
+            "system-check-item-vc-unknown-affects",
+            &[("reason", reason.as_str().into())],
+        ),
+        ItemDetail::GpuDriverReady { .. } => i18n::tr("system-check-item-gpu-ok-affects"),
+        ItemDetail::GpuDriverMissing { .. } => i18n::tr("system-check-item-gpu-missing-affects"),
+        ItemDetail::GpuNotFound => i18n::tr("system-check-item-gpu-unknown-affects"),
+        ItemDetail::DiskSpaceOk { .. } => i18n::tr("system-check-item-disk-ok-affects"),
+        ItemDetail::DiskSpaceLow { .. } => i18n::tr("system-check-item-disk-missing-affects"),
+        ItemDetail::DiskSpaceUnknown { .. } => item.affects.clone(),
+    }
+}
+
 impl App {
     /// Run the check (at startup, and on Check again). The popup opens when
     /// a blocking item needs attention and this set was not dismissed before.
@@ -95,22 +184,25 @@ impl App {
         needed.then_some(requirements::NO_PROTON)
     }
 
+    /// Localized reason Play is unavailable for this game when Proton is missing.
+    pub(super) fn proton_reason_text(&self, path: &Path) -> Option<String> {
+        self.proton_reason(path)
+            .map(|_| i18n::tr("system-check-no-proton"))
+    }
+
     /// The game page's note for a Windows build with no Proton, with the
     /// guide link, so the reason is visible without hovering.
     pub(super) fn proton_note(&mut self, ui: &mut egui::Ui, path: &Path) {
-        let Some(reason) = self.proton_reason(path) else {
+        if self.proton_reason(path).is_none() {
             return;
-        };
+        }
         ui.add_space(6.0);
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(WARN, "!");
-                ui.label(reason);
-                if ui
-                    .link(requirements::ItemId::Proton.guide_label())
-                    .clicked()
-                {
+                ui.label(i18n::tr("system-check-no-proton"));
+                if ui.link(guide_label(requirements::ItemId::Proton)).clicked() {
                     self.system.guide = Some(requirements::ItemId::Proton.guide().into());
                 }
             });
@@ -121,11 +213,8 @@ impl App {
     pub(super) fn proton_note_line(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(WARN, "!");
-            ui.label(requirements::NO_PROTON);
-            if ui
-                .link(requirements::ItemId::Proton.guide_label())
-                .clicked()
-            {
+            ui.label(i18n::tr("system-check-no-proton"));
+            if ui.link(guide_label(requirements::ItemId::Proton)).clicked() {
                 self.system.guide = Some(requirements::ItemId::Proton.guide().into());
             }
         });
@@ -165,15 +254,23 @@ impl App {
                 .show(ctx, |ui| {
                     theme::card().show(ui, |ui| {
                         ui.set_max_width(420.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_top(|ui| {
                             ui.colored_label(WARN, "!");
-                            ui.label(format!(
-                                "{} This notice shows once.",
-                                requirements::GAMESCOPE_FALLBACK
-                            ));
-                            if ui.small_button("✕").on_hover_text("Close").clicked() {
-                                self.system.gamescope_notice = Some(false);
-                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text(i18n::tr("system-check-action-close"))
+                                    .clicked()
+                                {
+                                    self.system.gamescope_notice = Some(false);
+                                }
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.add(
+                                        egui::Label::new(i18n::tr("system-check-gamescope-notice"))
+                                            .wrap(),
+                                    );
+                                });
+                            });
                         });
                     });
                 });
@@ -189,14 +286,11 @@ impl App {
             ui.set_width(640.0);
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(
-                egui::RichText::new(requirements::VC_REDIST_NEEDED)
+                egui::RichText::new(i18n::tr("system-check-vc-redist-needed"))
                     .size(18.0)
                     .strong(),
             );
-            ui.label(
-                "RPGT couldn't download it for you, so Self Host can't start local models \
-                 yet. Install it from Microsoft, then choose Check again.",
-            );
+            ui.label(i18n::tr("system-check-vc-redist-body"));
             self.vc_redist_help(ui);
             if let Some(message) = &still_missing {
                 ui.colored_label(WARN, message);
@@ -204,13 +298,13 @@ impl App {
             let mut close = false;
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.button("Close").clicked();
-                    if ui.add(translator::primary_button("Check again")).clicked() {
+                    close = ui.button(i18n::tr("system-check-action-close")).clicked();
+                    let check_again = i18n::tr("system-check-action-check-again");
+                    if ui.add(translator::primary_button(&check_again)).clicked() {
                         self.run_system_check();
                         if self.lacks(requirements::ItemId::VcRuntime) {
-                            self.system.vc_prompt = Some(Some(
-                                "Still missing. Finish the installer, then check again.".into(),
-                            ));
+                            self.system.vc_prompt =
+                                Some(Some(i18n::tr("system-check-vc-redist-still-missing")));
                         } else {
                             // Installed: carry on setting up the model.
                             self.system.vc_prompt = None;
@@ -230,16 +324,22 @@ impl App {
     /// The download link and the offline route, shared by the prompt and the
     /// System check item.
     fn vc_redist_help(&mut self, ui: &mut egui::Ui) {
-        ui.add(egui::Label::new(requirements::VC_REDIST_OFFLINE).wrap());
+        ui.add(egui::Label::new(i18n::tr("system-check-vc-redist-offline")).wrap());
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Download it from Microsoft").clicked() {
+            if ui
+                .button(i18n::tr("system-check-vc-redist-download"))
+                .clicked()
+            {
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
                     let link = Path::new(requirements::VC_REDIST_URL);
                     if let Err(error) = reveal_path(link) {
-                        let _ = tx.send(Msg::SettingsProblem(format!(
-                            "Could not open {}. {error}",
-                            requirements::VC_REDIST_URL
+                        let _ = tx.send(Msg::SettingsProblem(i18n::tr_args(
+                            "system-check-open-error",
+                            &[
+                                ("target", requirements::VC_REDIST_URL.into()),
+                                ("error", error.to_string().into()),
+                            ],
                         )));
                     }
                 });
@@ -255,8 +355,10 @@ impl App {
         let modal = egui::Modal::new(egui::Id::new("system_check")).show(ctx, |ui| {
             ui.set_width(702.0);
             ui.spacing_mut().item_spacing.y = 10.0;
-            ui.heading("Some software RPGT uses is missing");
-            ui.label(dim(requirements::popup_summary(&items)));
+            ui.heading(i18n::tr("system-check-popup-heading"));
+            if let Some(summary) = popup_summary(&items) {
+                ui.label(dim(&summary));
+            }
             theme::card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 for (index, item) in items.iter().enumerate() {
@@ -266,22 +368,19 @@ impl App {
                     self.checklist_row(ui, item);
                 }
             });
-            let fine: Vec<_> = self
-                .system
-                .items
-                .iter()
-                .filter(|item| !item.needs_attention())
-                .map(|item| item.title.as_str())
-                .collect();
-            if !fine.is_empty() {
-                ui.label(dim(&format!("Also checked and fine: {}.", fine.join(", "))));
-            }
             let mut close = false;
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.system.suppress, "Don't show again");
+                ui.checkbox(
+                    &mut self.system.suppress,
+                    i18n::tr("system-check-popup-dont-show"),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.add(translator::primary_button("Close")).clicked();
-                    if ui.button("Check again").clicked() {
+                    let close_label = i18n::tr("system-check-action-close");
+                    close = ui.add(translator::primary_button(&close_label)).clicked();
+                    if ui
+                        .button(i18n::tr("system-check-action-check-again"))
+                        .clicked()
+                    {
                         self.run_system_check();
                         // Still missing: keep showing this popup with the
                         // fresh list, even though the set was seen before.
@@ -321,6 +420,8 @@ impl App {
     /// One checklist line: mark, what was found, what it affects, the guide.
     fn checklist_row(&mut self, ui: &mut egui::Ui, item: &Item) {
         let (symbol, colour) = mark(item);
+        let title = localized_item_title(item);
+        let affects = localized_item_affects(item);
         ui.horizontal(|ui| {
             ui.add_sized(
                 [18.0, 18.0],
@@ -328,19 +429,21 @@ impl App {
             );
             if !item.needs_attention() {
                 // Passed items take one line, so the problems stand out.
-                ui.label(egui::RichText::new(&item.title).strong());
-                ui.add(egui::Label::new(dim(&item.affects)).truncate());
+                ui.label(egui::RichText::new(title).strong());
+                if !affects.is_empty() {
+                    ui.add(egui::Label::new(dim(&affects)).truncate());
+                }
                 return;
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(&item.title).strong());
-                    if item.needs_attention() && ui.link(item.id.guide_label()).clicked() {
+                    ui.label(egui::RichText::new(title).strong());
+                    if item.needs_attention() && ui.link(guide_label(item.id)).clicked() {
                         self.system.guide = Some(item.id.guide().to_owned());
                     }
                 });
-                ui.add(egui::Label::new(dim(&item.affects)).wrap());
+                ui.add(egui::Label::new(dim(&affects)).wrap());
                 if item.id == requirements::ItemId::VcRuntime && item.status == Status::Missing {
                     self.vc_redist_help(ui);
                 }
@@ -357,13 +460,22 @@ impl App {
             ui.set_width(760.0);
             let mut close = false;
             ui.horizontal(|ui| {
-                ui.colored_label(ACCENT, "Install guide");
+                ui.colored_label(ACCENT, i18n::tr("system-check-guide-heading"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.button("✕").on_hover_text("Close").clicked();
-                    if ui.button("Open full guide").clicked() {
+                    close = ui
+                        .button("✕")
+                        .on_hover_text(i18n::tr("system-check-action-close"))
+                        .clicked();
+                    if ui
+                        .button(i18n::tr("system-check-guide-open-full"))
+                        .clicked()
+                    {
                         self.open_full_guide();
                     }
-                    if ui.button("Check again").clicked() {
+                    if ui
+                        .button(i18n::tr("system-check-action-check-again"))
+                        .clicked()
+                    {
                         self.run_system_check();
                     }
                 });
@@ -372,11 +484,14 @@ impl App {
             egui::ScrollArea::vertical()
                 .max_height(ctx.screen_rect().height() - 180.0)
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    let section = requirements::guide_section(&anchor)
-                        .unwrap_or("This section of the guide is missing.");
-                    if let Some(link) = render_markdown(ui, section) {
-                        next = Some(link);
+                .show(ui, |ui| match requirements::guide_section(&anchor) {
+                    Some(section) => {
+                        if let Some(link) = render_markdown(ui, section) {
+                            next = Some(link);
+                        }
+                    }
+                    None => {
+                        ui.label(i18n::tr("system-check-guide-section-missing"));
                     }
                 });
             close
@@ -404,9 +519,12 @@ impl App {
                 .and_then(|()| std::fs::write(&path, requirements::INSTALL_GUIDE))
                 .and_then(|()| reveal_path(&path));
             if let Err(error) = result {
-                let _ = tx.send(Msg::SettingsProblem(format!(
-                    "Could not open {}. {error}",
-                    path.display()
+                let _ = tx.send(Msg::SettingsProblem(i18n::tr_args(
+                    "system-check-open-error",
+                    &[
+                        ("target", path.display().to_string().into()),
+                        ("error", error.to_string().into()),
+                    ],
                 )));
             }
         });
@@ -415,27 +533,33 @@ impl App {
     /// Settings → System check.
     pub(super) fn system_check_settings(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Check again").clicked() {
+            if ui
+                .button(i18n::tr("system-check-action-check-again"))
+                .clicked()
+            {
                 self.run_system_check();
                 // Check again in Settings reports in place; it doesn't pop up.
                 self.system.popup = None;
             }
             let mut popup = self.cfg.diagnostics.system_check_popup.unwrap_or(true);
             if ui
-                .checkbox(&mut popup, "Show a popup when something is missing")
+                .checkbox(&mut popup, i18n::tr("system-check-settings-notify"))
                 .changed()
             {
                 self.set_setting(requirements::POPUP_KEY, popup.into());
             }
             if let Some(checked) = &self.system.checked {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(dim(&format!("Checked {checked}")));
+                    ui.label(dim(&i18n::tr_args(
+                        "system-check-settings-checked",
+                        &[("time", checked.as_str().into())],
+                    )));
                 });
             }
         });
         let items = self.system.items.clone();
         if items.is_empty() {
-            ui.label(dim("Not checked yet. Press Check again."));
+            ui.label(dim(&i18n::tr("system-check-settings-not-checked")));
         }
         for (index, item) in items.iter().enumerate() {
             if index > 0 {

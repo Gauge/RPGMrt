@@ -14,18 +14,25 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 dirs = "6"
 eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu", "default_fonts", "persistence", "x11", "wayland"] }
 egui = "0.31"
+fluent-bundle = "=0.16.0"
 ron = "0.8"
 serde = { version = "1", features = ["derive"] }
+sys-locale = "=0.3.2"
+unic-langid = "=0.9.6"
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 ureq = { version = "3.5.1", default-features = false, features = ["json", "rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
+rfd = { version = "0.15", default-features = false }
 
 
 [dev-dependencies]
+fluent-syntax = "=0.12.0"
 rpgt-core = { path = "../core", features = ["gui-test-support"] }
+ttf-parser = "=0.25.1"

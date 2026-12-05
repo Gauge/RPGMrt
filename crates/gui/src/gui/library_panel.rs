@@ -23,14 +23,6 @@ impl Bucket {
 }
 
 impl App {
-    pub(super) fn library_counts(&self) -> (usize, usize) {
-        let counts = self.entries.iter().filter(|entry| entry.is_game());
-        (
-            counts.clone().count(),
-            counts.filter(|entry| entry.in_translated()).count(),
-        )
-    }
-
     pub(super) fn library_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -47,36 +39,15 @@ impl App {
             egui::pos2(band.right() - TOUCH, band.top()),
             egui::vec2(TOUCH, TOUCH),
         );
-        ui.painter().text(
-            egui::pos2(band.left(), button.center().y),
-            egui::Align2::LEFT_CENTER,
-            "Library",
-            egui::TextStyle::Body.resolve(ui.style()),
-            theme::INK,
-        );
-        if ui
-            .put(button, egui::Button::new("＋"))
-            .on_hover_text("Manage game folders")
-            .clicked()
-        {
-            self.tab = Tab::Settings;
-        }
-        ui.advance_cursor_after_rect(egui::Rect::from_min_max(band.min, button.right_bottom()));
-
-        let band = ui.available_rect_before_wrap();
-        let button = egui::Rect::from_min_size(
-            egui::pos2(band.right() - TOUCH, band.top()),
-            egui::vec2(TOUCH, TOUCH),
-        );
         ui.put(
             egui::Rect::from_min_max(band.min, egui::pos2(button.left() - gap, button.bottom())),
             egui::TextEdit::singleline(&mut self.filter)
                 .desired_width(f32::INFINITY)
-                .hint_text("⌕ Search games"),
+                .hint_text(i18n::tr("library-search-placeholder")),
         );
         if ui
             .put(button, egui::Button::new("⟳"))
-            .on_hover_text("Refresh the library")
+            .on_hover_text(i18n::tr("library-refresh-tooltip"))
             .clicked()
         {
             refresh = true;
@@ -85,14 +56,20 @@ impl App {
 
         if let Some((done, total)) = self.library_progress {
             let label = if total == 0 {
-                "Checking games…".to_owned()
+                i18n::tr("library-scanning")
             } else {
-                format!("Checking games… {done}/{total}")
+                i18n::tr_args(
+                    "library-scanning-progress",
+                    &[
+                        ("done", format_count(done).into()),
+                        ("total", format_count(total).into()),
+                    ],
+                )
             };
             ui.label(egui::RichText::new(label).color(MUTED).small());
         }
         if let Some(error) = &self.library_error {
-            ui.colored_label(WARN, "Library refresh failed")
+            ui.colored_label(WARN, i18n::tr("library-refresh-error"))
                 .on_hover_text(error);
         }
 
@@ -126,15 +103,21 @@ impl App {
         let done = total(Bucket::Translated);
         let todo = total(Bucket::Todo);
         ui.horizontal_wrapped(|ui| {
-            for (group, label, count) in [
-                (Group::All, "All", done + todo),
-                (Group::Translated, "Translated", done),
-                (Group::Todo, "Not translated", todo),
+            for (group, key, count) in [
+                (Group::All, "library-filter-all", done + todo),
+                (Group::Translated, "library-filter-translated", done),
+                (Group::Todo, "library-filter-todo", todo),
             ] {
                 if ui
                     .add(
-                        egui::Button::new(format!("{label} {}", format_count(count)))
-                            .selected(self.group == group),
+                        egui::Button::new(i18n::tr_args(
+                            key,
+                            &[
+                                ("count", count.into()),
+                                ("formatted", format_count(count).into()),
+                            ],
+                        ))
+                        .selected(self.group == group),
                     )
                     .clicked()
                 {
@@ -147,9 +130,14 @@ impl App {
             .id_salt("games")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (bucket, filter, name, color) in [
-                    (Bucket::Translated, Group::Translated, "Translated", ACCENT),
-                    (Bucket::Todo, Group::Todo, "Not translated", MUTED),
+                for (bucket, filter, key, color) in [
+                    (
+                        Bucket::Translated,
+                        Group::Translated,
+                        "library-section-translated",
+                        ACCENT,
+                    ),
+                    (Bucket::Todo, Group::Todo, "library-section-todo", MUTED),
                 ] {
                     if self.group != Group::All && self.group != filter {
                         continue;
@@ -160,10 +148,12 @@ impl App {
                     }
                     ui.colored_label(
                         color,
-                        egui::RichText::new(format!(
-                            "{}  {}",
-                            name.to_uppercase(),
-                            format_count(count)
+                        egui::RichText::new(i18n::tr_args(
+                            key,
+                            &[
+                                ("count", count.into()),
+                                ("formatted", format_count(count).into()),
+                            ],
                         ))
                         .size(12.0)
                         .strong(),
@@ -177,11 +167,14 @@ impl App {
                 }
                 let unsupported = total(Bucket::Unsupported);
                 if self.group == Group::All && unsupported > 0 {
-                    let header = egui::CollapsingHeader::new(format!(
-                        "Not supported · {}",
-                        format_count(unsupported)
+                    let header = egui::CollapsingHeader::new(i18n::tr_args(
+                        "library-section-unsupported",
+                        &[
+                            ("count", unsupported.into()),
+                            ("formatted", format_count(unsupported).into()),
+                        ],
                     ));
-                    #[cfg(all(debug_assertions, not(test)))]
+                    #[cfg(any(debug_assertions, test))]
                     let header = if self.screenshot_scene("unsupported")
                         || self.screenshot_scene("library-unsupported")
                         || self.screenshot_scene("japanese")
@@ -207,11 +200,29 @@ impl App {
                     });
                 }
                 if visible.is_empty() {
-                    ui.label(if self.filter.is_empty() {
-                        "Add a game folder in Settings."
+                    let scanning =
+                        self.library_ctl.is_some() && !library::library_paths(&self.cfg).is_empty();
+                    ui.add_space(12.0);
+                    if !self.filter.trim().is_empty() {
+                        ui.label(
+                            egui::RichText::new(i18n::tr("library-empty-no-matches")).color(MUTED),
+                        );
+                    } else if scanning {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new(i18n::tr("library-empty-loading")).color(MUTED),
+                            );
+                        });
                     } else {
-                        "No matching folders."
-                    });
+                        ui.label(
+                            egui::RichText::new(i18n::tr("library-empty-nothing")).color(MUTED),
+                        );
+                        if ui.link(i18n::tr("library-empty-add-folder")).clicked() {
+                            self.tab = Tab::Settings;
+                            self.focus_game_folders = true;
+                        }
+                    }
                 }
             });
         (pick, refresh)
@@ -295,25 +306,17 @@ pub(super) fn row(
     };
     let galley = ui.fonts(|fonts| fonts.layout_job(title));
     painter.galley(text.min, galley, theme::INK);
-    let detail = format!(
-        "{} · {}{} · {} → {}",
-        entry.name,
-        entry.engine,
-        if entry.package_nw {
-            " · package.nw"
-        } else {
-            ""
-        },
-        entry
-            .source
-            .as_deref()
-            .map_or("Auto".into(), display_language),
-        if entry.target.is_empty() {
-            "English"
-        } else {
-            &entry.target
-        }
-    );
+    let mut parts = vec![entry.engine.to_string()];
+    if entry.package_nw {
+        parts.push("package.nw".into());
+    }
+    if let Some(src) = entry.source.as_deref() {
+        parts.push(localized_language_name(src));
+    }
+    if shown != original {
+        parts.push(original.to_owned());
+    }
+    let detail = parts.join(" · ");
     let line = partial.map_or_else(|| detail.clone(), progress_line);
     let mut metadata = title_text(&line, None, 11.0);
     metadata.sections[0].format.color = MUTED;
@@ -331,13 +334,15 @@ pub(super) fn row(
     hit.on_hover_text(format!("{original}\n{}\n{detail}", entry.path.display()));
 }
 
-/// "62% · 3,100 of 5,000 lines" for a started game.
+/// "3,100 / 5,000 lines" for a started game.
 pub(super) fn progress_line(progress: &library::Progress) -> String {
-    format!(
-        "{}% · {} of {} lines",
-        format_count(progress.percent()),
-        format_count(progress.translated),
-        format_count(progress.total)
+    i18n::tr_args(
+        "library-row-progress-lines",
+        &[
+            ("translated", format_count(progress.translated).into()),
+            ("total", progress.total.into()),
+            ("total_formatted", format_count(progress.total).into()),
+        ],
     )
 }
 

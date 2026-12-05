@@ -136,6 +136,61 @@ impl GameStore {
     }
 }
 
+/// Back up and remove this game's translation file(s) for `(source, target)`
+/// (beside the executable and/or inside the working copy), returning every
+/// source hash found in those files so the pair cache can clear them too.
+pub(crate) fn clear_translation_files(
+    game: &Path,
+    source: &str,
+    target: &str,
+) -> Result<std::collections::HashSet<String>> {
+    let _lock = lock_translation(game)?;
+    let files = GameStore::for_path(game, source, target);
+    let candidates = [files.dir.join(&files.name), files.copy.join(&files.name)];
+    let mut distinct: Vec<PathBuf> = Vec::new();
+    'paths: for candidate in candidates {
+        if !candidate.is_file() {
+            continue;
+        }
+        for prev in &distinct {
+            if crate::platform::same_file(prev, &candidate)? {
+                continue 'paths;
+            }
+        }
+        distinct.push(candidate);
+    }
+    let mut hashes = std::collections::HashSet::new();
+    for path in distinct {
+        let bytes = fs::read(&path)
+            .with_context(|| format!("could not read translation file {}", path.display()))?;
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            for field in ["translations", "entries"] {
+                if let Some(map) = value.get(field).and_then(Value::as_object) {
+                    hashes.extend(map.keys().cloned());
+                }
+            }
+            if let Some(overrides) = value.get("overrides").and_then(Value::as_object) {
+                for entry in overrides.values() {
+                    if let Some(src) = entry.get("source").and_then(Value::as_str) {
+                        hashes.insert(src.to_owned());
+                    }
+                }
+            }
+        }
+        let backup = path.with_added_extension("bak");
+        config::atomic_write(&backup, &bytes).with_context(|| {
+            format!(
+                "could not back up translation file {} to {}",
+                path.display(),
+                backup.display()
+            )
+        })?;
+        fs::remove_file(&path)
+            .with_context(|| format!("could not remove translation file {}", path.display()))?;
+    }
+    Ok(hashes)
+}
+
 /// Serialises every rewrite of one game's translation file, across threads
 /// and processes. The lock lives in RPGT's state folder: the game folder
 /// holds nothing but the file and its backup.

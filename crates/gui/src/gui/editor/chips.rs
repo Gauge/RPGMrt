@@ -1,4 +1,5 @@
 use crate::codes::EscapeBoundaries;
+use crate::gui::i18n;
 use egui::{Color32, RichText};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,24 +120,31 @@ impl DraftText {
             for (i, part) in self.parts.iter_mut().enumerate() {
                 match part {
                     Part::Text(text) => {
-                        let measures = ui.painter().layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
+                        let measures =
+                            ui.painter()
+                                .layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
                         let desired = if n == 1 {
                             width
                         } else {
                             (measures.size().x + 10.0).clamp(14.0, width)
                         };
-                        let edit = egui::TextEdit::multiline(text)
+                        let mut edit = egui::TextEdit::multiline(text)
                             .font(font.clone())
                             .frame(false)
                             .margin(egui::vec2(0.0, 2.0))
                             .desired_rows(1)
                             .desired_width(desired);
+                        if n == 1 {
+                            edit = edit.hint_text(i18n::tr("editor-draft-hint"));
+                        }
                         let output = edit.id(ui.id().with(i)).show(ui);
                         if initial_focus && i + 1 == n {
                             output.response.request_focus();
                             *focused = false;
                         }
-                        let cursor = output.cursor_range.map_or(text.chars().count(), |range| range.primary.ccursor.index);
+                        let cursor = output
+                            .cursor_range
+                            .map_or(text.chars().count(), |range| range.primary.ccursor.index);
                         if output.response.has_focus() {
                             last_cursor = (i, cursor);
                         }
@@ -149,20 +157,28 @@ impl DraftText {
                     }
                     Part::Code(code) => {
                         let selected = self.moving == Some(i);
-                        let response = ui.add(chip(code).selected(selected)
-                            .min_size(egui::vec2(36.0, 36.0)));
+                        let response = ui.add(
+                            chip(code)
+                                .selected(selected)
+                                .min_size(egui::vec2(36.0, 36.0)),
+                        );
                         if response.clicked() {
                             self.moving = if selected { None } else { Some(i) };
                             response.request_focus();
                         }
-                        if selected && response.has_focus() && ui.input(|input| {
-                            input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
-                        }) {
+                        if selected
+                            && response.has_focus()
+                            && ui.input(|input| {
+                                input.key_pressed(egui::Key::Delete)
+                                    || input.key_pressed(egui::Key::Backspace)
+                            })
+                        {
                             remove = Some(i);
                         }
-                        response.on_hover_text("Click to select, then click in the text to move. Delete removes the whole code.")
+                        response
+                            .on_hover_text(i18n::tr("editor-chip-tooltip"))
                             .context_menu(|ui| {
-                                if ui.button("Remove code").clicked() {
+                                if ui.button(i18n::tr("editor-chip-remove")).clicked() {
                                     remove = Some(i);
                                     ui.close_menu();
                                 }
@@ -206,7 +222,7 @@ impl DraftText {
             .collect();
         if !missing.is_empty() {
             let mut insert = None;
-            ui.menu_button("Insert code ▾", |ui| {
+            ui.menu_button(i18n::tr("editor-chip-insert"), |ui| {
                 for code in missing {
                     if ui.button(code).clicked() {
                         insert = Some(code.to_owned());

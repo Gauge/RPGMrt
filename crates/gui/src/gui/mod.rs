@@ -6,12 +6,16 @@ mod first_run;
 mod frame_time;
 mod game_page;
 mod game_sections;
+pub(super) mod i18n;
+#[cfg(test)]
+mod i18n_tests;
 mod jobs;
 mod library_panel;
 mod own_models;
+mod picker;
 mod platform;
 mod progress;
-#[cfg(all(debug_assertions, not(test)))]
+#[cfg(any(debug_assertions, test))]
 mod screenshots;
 mod settings;
 mod shell;
@@ -66,19 +70,19 @@ pub enum JobKind {
 
 impl JobKind {
     fn label(self) -> &'static str {
-        match self {
-            JobKind::Scan => "Scanning",
-            JobKind::Translate => "Translating",
-            JobKind::AutoFix => "Auto fix",
-            JobKind::Inject => "Applying translations",
-            JobKind::Rebuild => "Rebuilding working copy",
-            JobKind::Launch => "Launching",
-            JobKind::ClearCache => "Clearing the cache",
-            JobKind::Probe => "Checking the endpoint",
-            JobKind::Download => "Downloading a model",
-            JobKind::AddModel => "Checking a model file",
-            JobKind::Switch => "Switching how the game is translated",
-        }
+        tr_static(match self {
+            JobKind::Scan => "game-job-scan",
+            JobKind::Translate => "game-job-translate",
+            JobKind::AutoFix => "game-job-autofix",
+            JobKind::Inject => "game-job-inject",
+            JobKind::Rebuild => "game-job-rebuild",
+            JobKind::Launch => "game-job-launch",
+            JobKind::ClearCache => "game-job-clear-cache",
+            JobKind::Probe => "game-job-probe",
+            JobKind::Download => "game-job-download",
+            JobKind::AddModel => "game-job-add-model",
+            JobKind::Switch => "game-job-switch",
+        })
     }
 
     /// Whether a running job can be stopped part way. Launching cannot be
@@ -115,11 +119,17 @@ enum Msg {
     LibraryProgress(usize, usize),
     LibraryDone(Result<(), String>),
     EntryProgress(Box<Entry>),
+    /// A library game title translated at the start of a Translate run.
+    LibraryTitle(PathBuf, String),
     DataSize(Result<u64, String>),
     Hardware(std::sync::Arc<crate::runtime::Hardware>),
     Local(Vec<translator::LocalService>),
     ConnectionSaved(Map<String, Value>),
     ConnectionSelected(Map<String, Value>),
+    ConnectionModels(String, Vec<String>),
+    PickerAvailability(bool),
+    FolderPicked(Option<PathBuf>),
+    GgufPicked(Option<PathBuf>),
     EndpointReady,
     NetworkScan(Result<Vec<translator::LocalService>, String>, bool),
     Speed(usize),
@@ -146,8 +156,8 @@ enum Msg {
     OutsideChanges(PathBuf, Result<Vec<String>, String>),
     /// What a game's working copy says about its mode: a game copy or not.
     ExistingMode(PathBuf, bool),
-    /// Clear translations emptied this source and target.
-    PairCleared(String, String),
+    /// Clear translations emptied this game's translations for `(source, target)`.
+    GameCleared(PathBuf, String, String),
     Launched {
         process: runner::RunningGame,
         game: String,
@@ -180,6 +190,7 @@ pub struct ScanInfo {
     pub refused: usize,
     pub unscanned: bool,
     pub tokens: crate::connections::TokenEstimate,
+    pub sections: crate::pipeline::Sections,
 }
 
 /// Library filter.
@@ -231,9 +242,12 @@ struct AutoFixState {
 struct GameJob {
     kind: JobKind,
     ctl: Ctl,
+    #[allow(dead_code)]
     started: std::time::Instant,
     progress: progress::RunProgress,
     messages: Receiver<Msg>,
+    base_translated: usize,
+    base_total: usize,
 }
 
 pub struct App {
@@ -244,6 +258,7 @@ pub struct App {
     selected: Option<usize>,
     scan: Option<ScanInfo>,
     tab: Tab,
+    focus_game_folders: bool,
 
     // Settings and shared-cache operations are serialized across the app.
     // Game operations hold one slot per original path.
@@ -323,6 +338,9 @@ pub struct App {
     // Settings widgets, mirroring the config file.
     folder_input: String,
     checking_library_folder: bool,
+    picker_available: Option<bool>,
+    picking_folder: bool,
+    picking_gguf: bool,
     library_dirty: bool,
     library_progress: Option<(usize, usize)>,
     library_error: Option<String>,
@@ -369,7 +387,7 @@ pub struct App {
     fit_min_font: String,
     tracer: bool,
     frame_times: frame_time::FrameTimes,
-    #[cfg(all(debug_assertions, not(test)))]
+    #[cfg(any(debug_assertions, test))]
     screenshot: Option<screenshots::Capture>,
 }
 
@@ -394,6 +412,7 @@ impl Default for App {
             selected: None,
             scan: None,
             tab: Tab::Library,
+            focus_game_folders: false,
             game_jobs: Default::default(),
             launch_jobs: Default::default(),
             pending_injections: Default::default(),
@@ -440,6 +459,9 @@ impl Default for App {
             editor_undo: std::collections::HashMap::new(),
             folder_input: String::new(),
             checking_library_folder: false,
+            picker_available: None,
+            picking_folder: false,
+            picking_gguf: false,
             library_dirty: false,
             library_progress: None,
             library_error: None,
@@ -475,7 +497,7 @@ impl Default for App {
             fit_min_font: String::new(),
             tracer: false,
             frame_times: Default::default(),
-            #[cfg(all(debug_assertions, not(test)))]
+            #[cfg(any(debug_assertions, test))]
             screenshot: None,
         }
     }
@@ -505,6 +527,7 @@ impl App {
             ..App::default()
         };
         app.read_settings();
+        i18n::init(app.cfg.interface.ui_language.as_deref());
         app.push_log("RPGT ready");
         if let Some(error) = config_error {
             app.report_problem(None, &format!("could not load configuration: {error}"));
@@ -518,23 +541,38 @@ impl App {
                 app.report_problem(None, &format!("could not check configuration: {error}"))
             }
         }
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         let load_library = screenshots::setup(&mut app);
-        #[cfg(not(all(debug_assertions, not(test))))]
+        #[cfg(not(any(debug_assertions, test)))]
         let load_library = true;
         if load_library {
             app.refresh_library();
         }
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         let discover = app.screenshot.is_none();
-        #[cfg(not(all(debug_assertions, not(test))))]
+        #[cfg(not(any(debug_assertions, test)))]
         let discover = true;
         if discover {
             app.discover_translators(&cc.egui_ctx);
+            app.probe_picker(&cc.egui_ctx);
             app.run_system_check();
         }
         app.read_data_size(&cc.egui_ctx);
         app
+    }
+
+    pub(super) fn probe_picker(&self, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let available = picker::detect_available();
+            let _ = tx.send(Msg::PickerAvailability(available));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn picker_available(&self) -> bool {
+        self.picker_available.unwrap_or(false)
     }
 
     /// Initialize editable settings from the effective configuration.
@@ -546,10 +584,7 @@ impl App {
             .connection
             .model
             .unwrap_or_else(|| config::DEFAULT_MODEL.to_owned());
-        self.source = cfg
-            .translation
-            .source_language
-            .unwrap_or_else(|| "auto".to_owned());
+        self.source.clear();
         self.target = cfg
             .translation
             .target_language
@@ -630,32 +665,29 @@ impl App {
                 .as_ref()
                 .is_some_and(|work| work.path == entry.path)
         }) {
-            return Some(Self::AUTO_FIX_WAIT);
+            return Some(Self::auto_fix_wait_reason());
         }
         if self.injection_waiting() {
-            return Some(if self.playing_this() {
-                "Close the game to finish applying translations."
+            return Some(tr_static(if self.playing_this() {
+                "game-wait-close-for-inject"
             } else {
-                "Wait for the working copy to finish updating."
-            });
+                "game-wait-updating"
+            }));
         }
         if self
             .selected_entry()
             .is_some_and(|entry| self.auto_fix_finishing(&entry.path))
         {
-            return Some("Wait for Auto fix to finish the seen lines, or press Stop.");
+            return Some(tr_static("game-wait-autofix-finishing"));
         }
         self.visible_job()
             .map(job_wait_reason)
             .or_else(|| {
                 self.selected_entry()
                     .is_some_and(|entry| self.copy_work.contains_key(&entry.path))
-                    .then_some("Wait for the current operation to finish.")
+                    .then(|| tr_static("game-wait-current-op"))
             })
-            .or_else(|| {
-                self.editor_working()
-                    .then_some("Wait for the editor to finish.")
-            })
+            .or_else(|| self.editor_working().then(|| tr_static("game-wait-editor")))
     }
 
     fn busy_reason(&self) -> Option<&'static str> {
@@ -666,14 +698,12 @@ impl App {
                     .next()
                     .map(|job| job_wait_reason(job.kind))
             })
-            .or_else(|| (!self.launch_jobs.is_empty()).then_some("Wait for the game to start."))
+            .or_else(|| (!self.launch_jobs.is_empty()).then(|| tr_static("game-wait-game-start")))
             .or_else(|| {
                 (!self.pending_injections.is_empty())
-                    .then_some("Close the game waiting to apply translations.")
+                    .then(|| tr_static("game-wait-close-waiting-inject"))
             })
-            .or_else(|| {
-                (!self.copy_work.is_empty()).then_some("Wait for the current operation to finish.")
-            })
+            .or_else(|| (!self.copy_work.is_empty()).then(|| tr_static("game-wait-current-op")))
     }
 
     /// Why the model can't be changed now. Translate and Auto fix take a new
@@ -689,14 +719,11 @@ impl App {
                     .find(|job| !switchable(job.kind))
                     .map(|job| job_wait_reason(job.kind))
             })
-            .or_else(|| {
-                self.editor_working()
-                    .then_some("Wait for the editor to finish.")
-            })
+            .or_else(|| self.editor_working().then(|| tr_static("game-wait-editor")))
     }
 
     fn visible_job(&self) -> Option<JobKind> {
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         if self.screenshot_scene("autofix-translating") || self.screenshot_scene("autofix-together")
         {
             return Some(JobKind::Translate);
@@ -705,7 +732,7 @@ impl App {
     }
 
     fn visible_phase(&self) -> JobKind {
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         if self.screenshot_scene("autofix-translating") || self.screenshot_scene("autofix-together")
         {
             return JobKind::Translate;
@@ -731,7 +758,7 @@ impl App {
     }
 
     fn playing(&self, path: &std::path::Path) -> bool {
-        #[cfg(all(debug_assertions, not(test)))]
+        #[cfg(any(debug_assertions, test))]
         if [
             "autofix-translating",
             "autofix-playing",
@@ -759,7 +786,9 @@ impl App {
     /// mode and layout, with the pair that work already has.
     fn cfg_for_game(&self, path: &Path, source: &str, target: &str) -> Settings {
         let entry = self.entries.iter().find(|entry| entry.path == path);
-        self.cfg_with(entry, source, target)
+        let mut cfg = self.cfg_with(entry, source, target);
+        flow::pin_game_source(&mut cfg, path, source);
+        cfg
     }
 
     fn cfg_with(&self, entry: Option<&library::Entry>, source: &str, target: &str) -> Settings {
@@ -767,6 +796,7 @@ impl App {
         cfg.translation.source_language = Some(source.to_owned());
         cfg.translation.target_language = Some(target.to_owned());
         if let Some(entry) = entry {
+            flow::pin_game_source(&mut cfg, &entry.path, source);
             let mode = self.selected_mode(entry);
             cfg.playing.translation_mode = Some(mode);
             if !self.cfg.contains_key("working_copy") {
@@ -793,15 +823,34 @@ impl App {
     }
 }
 
-fn job_wait_reason(kind: JobKind) -> &'static str {
-    match kind {
-        JobKind::Translate => "Wait for translation to finish or press Stop on the game page.",
-        JobKind::Inject => "Wait for the working copy to finish updating.",
-        JobKind::Launch => "Wait for the game to start.",
-        JobKind::Switch => "Wait for the working copy to finish switching.",
-        JobKind::Download => "Wait for the download to finish or press Cancel.",
-        _ => "Wait for the current operation to finish.",
+/// Look up a static, argument-free UI message and cache it per locale so
+/// callers expecting `&'static str` (shared disabled-control reasons and
+/// status labels) stay cheap per frame without changing cross-tab signatures.
+pub(super) fn tr_static(key: &'static str) -> &'static str {
+    thread_local! {
+        static CACHE: std::cell::RefCell<
+            std::collections::HashMap<(&'static str, &'static str), &'static str>,
+        > = std::cell::RefCell::new(std::collections::HashMap::new());
     }
+    let locale = i18n::current_locale();
+    CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        let text: &'static str = map
+            .entry((locale, key))
+            .or_insert_with(|| Box::leak(i18n::tr(key).into_boxed_str()));
+        text
+    })
+}
+
+fn job_wait_reason(kind: JobKind) -> &'static str {
+    tr_static(match kind {
+        JobKind::Translate => "game-wait-translate",
+        JobKind::Inject => "game-wait-updating",
+        JobKind::Launch => "game-wait-game-start",
+        JobKind::Switch => "game-wait-switching",
+        JobKind::Download => "game-wait-download",
+        _ => "game-wait-current-op",
+    })
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -840,7 +889,7 @@ fn the_settings_keep_the_old_key_and_each_game_remembers_auto_fix() {
     let mut cfg = config::defaults();
     // On for a game with any translation; off for one with none.
     assert!(enabled_for(&cfg, "game-a", true, false));
-    assert!(!enabled_for(&cfg, "game-a", false, false));
+    assert!(enabled_for(&cfg, "game-a", false, false));
     // Off by default on hardware that cannot run the game and the model.
     assert!(!enabled_for(&cfg, "game-a", true, true));
     cfg.insert(DEFAULT_KEY.into(), false.into());

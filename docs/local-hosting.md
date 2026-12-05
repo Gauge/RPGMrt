@@ -12,9 +12,10 @@ The model catalogue, its policy, the ratings and the prompt profiles are in
 In first-run setup, **Download a model for this PC** selects the recommended
 model and starts the download after any required licence confirmation. In
 **Translator → Self Host**, choose the source and target languages,
-download the model marked *best for this pair* and click **Use**. A selected
-model that needs a download also gets a download button next to the Translate
-help on the game page. You can cancel a download and resume it from its row.
+download the model marked **best for this pair** and click **Use**. Until a
+model is ready and downloaded, the game page shows **Configure** in place of
+**Translate** to open the **Translator** tab. You can cancel a download and
+resume it from its row.
 Verified models live in `models/` under the RPGT data directory.
 For which model suits which hardware, see
 [Getting started](getting-started.md#3-pick-a-model-for-your-hardware).
@@ -22,17 +23,16 @@ For which model suits which hardware, see
 The filter starts from the library's most common known source and the
 configured target. If the library has no known sources, it uses the explicitly
 configured source or waits for a selection. The table shows each model's rating for the
-pair, size, speed on this PC and quality score. Hover over the rating for chrF2,
-acceptance, completeness and code integrity. The **Translation device** selector is also
-available under **Settings → Translation hardware**. A CPU fit is marked when the model needs to fall back
+pair, size, speed on this PC and, for measured pairs, its quality score. Hover over the rating for chrF2,
+acceptance, completeness and code integrity. A CPU fit is marked when the model needs to fall back
 to system memory. A model that fits neither is blocked in the picker and
 the download manager.
 
 Select a game, press **Translate**, and use **Play** when injection
 finishes. The first managed run prepares the pinned runtime and starts it
-on a loopback port. Auto source detection runs locally first. If it cannot
-identify the language confidently, choose the source when using a
-translation-only model such as Hy-MT3 or Index-Translate. The GUI keeps
+on a loopback port. The source language is detected and remembered per game. If
+it cannot be detected, the picker shows **Choose…** so you can pick the source
+yourself when using a translation-only model such as Hy-MT3 or Index-Translate. The GUI keeps
 the server for the next run and stops it when the
 translator or GPU setting changes, or when the app exits. **In use** and the
 status bar show the active translator and the last run’s speed.
@@ -66,16 +66,17 @@ cost about 20 seconds per swap; a leftover `improve_model` key in
 
 - **Lines Translate couldn't do** are asked again in the same run, and again
   on every later **Translate**, with the selected model. When some are still
-  left, the run ends with *"N lines are still untranslated. Switch to a larger
-  model and press Translate to retry them."*
+  left, the game page reports *"Translated, N lines are still untranslated"*
+  with **Translator settings** and **Open editor** buttons.
 - **Switching** is allowed at any time, even while Translate runs: the batch
   in flight finishes, the old Self Host server stops, and the new model
   carries on with the remaining lines. See
   [Switching models](live-translation.md#switching-models).
-- **Judging:** the editor's Improve (and `rpgt improve`) lets the selected
+- **Judging:** the editor's **Improve** (and `rpgt improve`) lets the selected
   model judge its own candidates when it can return a checked verdict. A
-  translation-only model, or a connection without JSON schema support,
-  leaves its suggestions **Not checked by a judge**.
+  translation-only model, or a connection without JSON schema support, fills
+  in the first validated candidate without a judge check; it isn't saved until
+  you press **Save**.
 
 A slow choice is slow: on a PC without a GPU, a 9B model translates only a
 few lines a minute, so check the speed shown before choosing a large model.
@@ -87,7 +88,8 @@ improve` only explains that there is no separate Improve model any more.
 
 RPGT never downloads anything outside its catalogue, but **Self Host** also
 runs a GGUF file you already have. Under the catalogue table, **Your models**
-takes the path to a `.gguf` file: type or paste it and press **Add GGUF file**.
+opens the system file picker so you can choose a `.gguf` file directly (when no
+file picker is available, a path field is shown next to **Add GGUF file**).
 On a terminal:
 
 ```sh
@@ -180,7 +182,7 @@ How the estimate is made is in
 
 ## Translation hardware
 
-Settings and Self Host show each supported GPU by name, dedicated memory, and
+**Translation device** on the **Self Host** tab shows each supported GPU by name, dedicated memory, and
 shared system memory for integrated graphics. PCI addresses distinguish
 identical models. The app matches CUDA and Vulkan entries for the same board
 and filters software rasterizers from the hardware list.

@@ -216,124 +216,6 @@ fn the_library_divider_stays_where_the_mouse_left_it() {
     }
 }
 
-/// The value a stats tile shows. Each tile paints its number, then its label
-/// under the number, so the value is the last text above the label that starts
-/// in the same column.
-fn tile_value(out: &egui::FullOutput, label: &str) -> String {
-    let tiles: Vec<_> = out
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some((
-                text.pos,
-                text.galley.rect.size(),
-                text.galley.text().to_owned(),
-            )),
-            _ => None,
-        })
-        .collect();
-    let at = tiles
-        .iter()
-        .position(|(_, _, text)| text == label)
-        .unwrap_or_else(|| panic!("{label:?} is missing from {}", said(out)));
-    let (here, _, _) = tiles[at].clone();
-    tiles[..at]
-        .iter()
-        .rev()
-        .find_map(|(pos, size, value)| {
-            (pos.x < here.x + 4.0
-                && pos.x + size.x > here.x
-                && pos.y + size.y <= here.y + 1.0
-                && here.y - (pos.y + size.y) < 40.0)
-                .then(|| value.clone())
-        })
-        .unwrap_or_else(|| panic!("no value above the {label:?} tile"))
-}
-
-/// The strip's last two tiles are Auto fixed and Queued. Queued is the
-/// live Auto fix queue and nothing at all when no session is running, and the
-/// Auto fixed hover splits this session out of the game's lifetime total.
-#[test]
-fn the_game_tiles_are_auto_fixed_and_queued() {
-    let mut app = App {
-        entries: vec![entry("Tiles fixture", Status::NeedTranslate)],
-        selected: Some(0),
-        ..App::default()
-    };
-    app.read_settings();
-    let ctx = egui::Context::default();
-    theme::install(&ctx);
-    let draw = |app: &mut App| ctx.run(screen(), |ctx| app.draw(ctx));
-    let path = app.entries[0].path.clone();
-
-    // Idle: no session, so nothing queued and nothing claimed.
-    let out = draw(&mut app);
-    assert_eq!(tile_value(&out, "Queued"), "0");
-    assert_eq!(tile_value(&out, "Auto fixed"), "0");
-
-    // Playing with Auto fix on: the queue the player is filling is the number.
-    app.auto_fix = Some(AutoFixState {
-        session: crate::autofix::Session::preview(path.clone(), 12, 9, 1),
-    });
-    let out = draw(&mut app);
-    assert_eq!(tile_value(&out, "Queued"), "12");
-    // No separate Auto fix panel: Translate's progress card carries it.
-    let labels = said(&out);
-    assert!(
-        !labels.contains("12 queued")
-            && labels.contains("Auto fix On screen Ready This area 10 / 22 1 failed"),
-        "the Auto fix card is wrong: {labels}"
-    );
-
-    // The session ended: its lines are history, not a queue.
-    app.auto_fix = None;
-    app.auto_fix_last.insert(
-        path.clone(),
-        crate::autofix::Summary {
-            skipped: Default::default(),
-            fixed: 9,
-            couldnt: vec!["preview failed 0".into(), "preview failed 1".into()],
-            left: 0,
-            ..Default::default()
-        },
-    );
-    let out = draw(&mut app);
-    assert_eq!(tile_value(&out, "Queued"), "0");
-    assert_eq!(tile_value(&out, "Auto fixed"), "0");
-    // No "Last session" panel after the game closes either.
-    let labels = said(&out);
-    assert!(
-        !labels.contains("Last session") && !labels.contains("preview failed"),
-        "the last-session panel is still on the page: {labels}"
-    );
-
-    // Hovering Auto fixed says how much of the total this session did. The
-    // fixture's folder does not exist, so the total it can read is none.
-    let hover = |app: &mut App, at: egui::Pos2, at_time: f64| {
-        let _ = ctx.run(
-            egui::RawInput {
-                time: Some(at_time),
-                events: vec![egui::Event::PointerMoved(at)],
-                ..screen()
-            },
-            |ctx| app.draw(ctx),
-        );
-        ctx.run(
-            egui::RawInput {
-                time: Some(at_time + 1.0),
-                events: Vec::new(),
-                ..screen()
-            },
-            |ctx| app.draw(ctx),
-        )
-    };
-    let labels = said(&hover(&mut app, text_center(&out, "Auto fixed"), 1.0));
-    assert!(
-        labels.contains("This session: 9 fixed, 2 couldn't · Total: 0"),
-        "the Auto fixed tile said nothing about its session: {labels}"
-    );
-}
-
 /// With no session panel, a session's end is one Activity entry that
 /// lists every line Auto fix couldn't translate.
 #[test]
@@ -391,6 +273,8 @@ fn the_play_button_says_how_the_game_is_starting() {
             started: std::time::Instant::now(),
             progress: progress::RunProgress::default(),
             messages,
+            base_translated: 0,
+            base_total: 0,
         },
     );
     // The control that follows the two buttons: if the button grew with its
@@ -551,11 +435,12 @@ fn an_il2cpp_game_names_its_setting_and_its_long_first_start() {
             started: std::time::Instant::now(),
             progress: progress::RunProgress::default(),
             messages,
+            base_translated: 0,
+            base_total: 0,
         },
     );
     let text = shown(&mut app);
     assert!(text.contains("Preparing…"), "{text}");
-    assert!(text.contains("This can take a few minutes."), "{text}");
     assert!(text.contains("Stop") && app.action_available(game_page::Action::Stop));
     app.perform_for_test(game_page::Action::Stop);
     assert!(stopped.swap(false, std::sync::atomic::Ordering::Relaxed));
@@ -724,6 +609,8 @@ fn worker_results_refresh_tiles_and_failed_launch_never_starts_a_monitor() {
         cfg: Settings::from_iter([
             ("library_paths".into(), serde_json::json!([library])),
             ("translation_mode".into(), "copy".into()),
+            ("api_url".into(), "http://127.0.0.1:8080/v1".into()),
+            ("model".into(), "test-model".into()),
         ]),
         entries: library::list_dir(&library),
         selected: Some(0),
@@ -863,16 +750,21 @@ done
     });
     let labels = said(&out);
     assert!(labels.contains("Auto fix"), "{labels}");
-    assert!(labels.contains("01:07"), "{labels}");
-    // The strip's last two tiles are Auto fixed and Queued. The coverage
-    // tile is gone from the page, and the running game's button is Close game
-    // rather than a launching panel above the row.
     assert!(
-        labels.contains("Auto fixed") && labels.contains("Queued"),
+        !labels.contains("Screen monitor") && !labels.contains("Stop watching"),
+        "{labels}"
+    );
+    // The four number tiles are gone (C12); the unified progress bar shows the
+    // four sections, and the running game's button is Close game.
+    assert!(
+        labels.contains("Screen")
+            && labels.contains("Menus")
+            && labels.contains("Story")
+            && labels.contains("Other"),
         "{labels}"
     );
     assert!(
-        !labels.contains("On-screen coverage") && !labels.contains("Needs attention"),
+        !labels.contains("Auto fixed") && !labels.contains("Lines to translate"),
         "the old tiles are still on the game page: {labels}"
     );
     assert!(has_game_button(&mut app, "■ Close game"), "{labels}");
@@ -880,9 +772,6 @@ done
     let mut cache = cache::TranslationCache::new("Japanese", "English").unwrap();
     cache.put("テストゲーム", "Another test game");
     cache.flush().unwrap();
-    // The tile counts every line Auto fix has fixed for this game and pair,
-    // read back off disk — so a saved total shows as itself, in thousands.
-    cache::note_autofix_fixed("Japanese", "English", &game, 4_372).unwrap();
     app.translator.hardware = Some(crate::runtime::Hardware::preview("cpu").into());
     assert!(app.action_available(game_page::Action::Translate));
     app.translate_selected();
@@ -901,7 +790,6 @@ done
     });
     let labels = said(&out);
     assert!(labels.contains(flow::LIVE_PENDING), "{labels}");
-    assert!(labels.contains("4,372"), "{labels}");
 
     // A game error log that is slow to read never holds a frame up: for three
     // seconds it is a pipe with nothing in it.
@@ -1355,7 +1243,7 @@ fn a_started_game_shows_its_line_counts() {
     };
     assert_eq!(
         library_panel::progress_line(&progress),
-        "62% · 3,100 of 5,000 lines"
+        "3,100 / 5,000 lines"
     );
 }
 
@@ -1472,12 +1360,24 @@ fn autosave_writes_only_the_changed_setting() {
     app.entries = vec![entry("Save fixture", Status::NeedTranslate)];
     app.selected = Some(0);
     // Active Translation Monitoring (formerly Measure coverage) lives in
-    // Settings → Playing games and still writes `measure_coverage`.
+    // Settings → Advanced and still writes `measure_coverage`.
     app.tab = Tab::Settings;
     let ctx = egui::Context::default();
     theme::install(&ctx);
+    let tall = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(super::window_state::MIN_SIZE.x, 1500.0),
+        )),
+        ..Default::default()
+    };
     let render =
-        |app: &mut App, events| ctx.run(egui::RawInput { events, ..screen() }, |ctx| app.draw(ctx));
+        |app: &mut App, events| ctx.run(egui::RawInput { events, ..tall() }, |ctx| app.draw(ctx));
+    let _ = render(&mut app, vec![]);
+    let adv = text_center(&render(&mut app, vec![]), "Advanced");
+    activate_at(adv, |events| {
+        render(&mut app, events);
+    });
     let out = render(&mut app, vec![]);
     // The toggle is the first "Enabled" to the right of its caption.
     let caption = text_center(&out, "Active Translation Monitoring");
@@ -1493,6 +1393,9 @@ fn autosave_writes_only_the_changed_setting() {
         .filter(|at| at.x > caption.x && (at.y - caption.y).abs() < 30.0)
         .min_by(|a, b| a.x.total_cmp(&b.x))
         .expect("the monitoring toggle");
+    // Let egui's hover tooltip finish its one-frame sizing pass before clicking.
+    let _ = render(&mut app, vec![egui::Event::PointerMoved(at)]);
+    let _ = render(&mut app, vec![]);
     activate_at(at, |events| {
         render(&mut app, events);
     });
@@ -1544,11 +1447,7 @@ fn the_game_page_and_status_bar_show_hosted_privacy_and_estimated_tokens() {
     let ctx = egui::Context::default();
     theme::install(&ctx);
     let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
-    assert_eq!(
-        text.matches("Text leaves this machine · internet").count(),
-        2,
-        "{text}"
-    );
+    assert!(!text.contains("Text leaves this machine"), "{text}");
     assert!(
         text.contains("Estimated tokens · 820 input · 41 output"),
         "{text}"
@@ -1609,20 +1508,20 @@ fn workbench_fits_the_minimum_viewport_in_every_primary_state() {
         &mut app,
         &[
             "▶ Play",
-            "Translate",
+            "Configure",
             "Auto fix",
-            "Auto fixed",
-            "Queued",
-            "Original",
+            "Screen",
+            "Menus",
+            "Story",
+            "Other",
         ],
     );
-    // Playing with Auto fix, and after the session: the tiles and the
-    // details still fit, with no Auto fix panel between them.
+    // Playing with Auto fix, and after the session: the unified bar fits cleanly.
     let game = app.entries[0].path.clone();
     app.auto_fix = Some(AutoFixState {
         session: crate::autofix::Session::preview(game.clone(), 12, 9, 1),
     });
-    assert_visible(&mut app, &["Auto fixed", "Queued", "Original"]);
+    assert_visible(&mut app, &["Auto fix", "Screen", "Menus", "Story", "Other"]);
     app.auto_fix = None;
     app.auto_fix_last.insert(
         game.clone(),
@@ -1634,7 +1533,10 @@ fn workbench_fits_the_minimum_viewport_in_every_primary_state() {
             ..Default::default()
         },
     );
-    assert_visible(&mut app, &["Auto fixed", "Queued", "Original"]);
+    assert_visible(
+        &mut app,
+        &["0% translated", "Screen", "Menus", "Story", "Other"],
+    );
     app.auto_fix_last.clear();
     app.source = "en".into();
     assert_visible(&mut app, &["Play", "This game is already in English."]);
@@ -1644,31 +1546,28 @@ fn workbench_fits_the_minimum_viewport_in_every_primary_state() {
     app.cancel = Some(Ctl::silent().cancel_trigger());
     assert_visible(
         &mut app,
-        &["Stop", "Translating.", "Auto fixed", "Queued", "Original"],
+        &["Stop", "Translating", "Screen", "Menus", "Story", "Other"],
     );
     app.job = None;
     app.entries[0].progress.as_mut().unwrap().translated = 42;
     app.error = Some(("Example error".into(), JobKind::Translate));
-    assert_visible(&mut app, &["Play", "Details", "Retry", "Original"]);
+    assert_visible(&mut app, &["Play", "Details", "Retry"]);
     app.tab = Tab::Settings;
     assert_visible(
         &mut app,
         &[
             "Changes save automatically",
+            "Translation",
+            "Games",
             "Game folders",
-            "Active Translation Monitoring",
-            "Auto fix by default",
+            "Auto fix for new games",
+            "Full copy for new games",
             "Text fitting",
-            "Fix text",
             "Smallest font size",
-            "ADVANCED",
         ],
     );
     app.tab = Tab::Translator;
-    assert_visible(
-        &mut app,
-        &["IN USE", "This model does everything", "Local", "External"],
-    );
+    assert_visible(&mut app, &["IN USE", "Local", "External"]);
     app.source = "Japanese".into();
     app.translator.hardware = Some(crate::runtime::Hardware::preview("desktop").into());
     assert_visible(
@@ -1695,14 +1594,14 @@ fn workbench_fits_the_minimum_viewport_in_every_primary_state() {
         (Step::Folders, "Add game folders"),
     ] {
         app.first_run = Some(step);
-        assert_visible(&mut app, &[label, "Skip for now"]);
+        assert_visible(&mut app, &[label]);
     }
     app.first_run = None;
     app.apply_system_check(system_items(&[], false));
     assert_visible(
         &mut app,
         &[
-            "Some software RPGT uses is missing",
+            "Missing software",
             "How to install Gamescope",
             "Don't show again",
             "Check again",
@@ -1715,7 +1614,7 @@ fn workbench_fits_the_minimum_viewport_in_every_primary_state() {
     app.system.popup = None;
     app.tab = Tab::Settings;
     if cfg!(target_os = "linux") {
-        assert_visible(&mut app, &["Translate still works", "Text fitting"]);
+        assert_visible(&mut app, &["Proton isn't installed", "Text fitting"]);
     }
 }
 
@@ -1762,14 +1661,21 @@ fn the_working_copy_menu_stays_inside_the_right_edge() {
     let out = draw(&mut app, vec![]);
     for label in [
         "Open working copy",
+        "Open original folder",
         "Rebuild working copy…",
-        "View coverage report",
     ] {
         assert!(screen()
             .screen_rect
             .unwrap()
             .contains(text_center(&out, label)));
     }
+    assert!(
+        text_center(&out, "Open original folder").y > text_center(&out, "Open working copy").y,
+        "Open original folder should sit below Open working copy"
+    );
+    let shown = said(&out);
+    assert!(!shown.contains("View coverage report"), "{shown}");
+    assert!(!shown.contains("Stop game"), "{shown}");
 }
 
 #[test]
@@ -1781,9 +1687,23 @@ fn expanded_settings_controls_fit_the_minimum_viewport() {
     app.read_settings();
     let ctx = egui::Context::default();
     theme::install(&ctx);
-    let draw =
-        |app: &mut App, events| ctx.run(egui::RawInput { events, ..screen() }, |ctx| app.draw(ctx));
-    let at = text_center(&draw(&mut app, vec![]), "ADVANCED");
+    let tall_min = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(super::window_state::MIN_SIZE.x, 1500.0),
+        )),
+        ..Default::default()
+    };
+    let draw = |app: &mut App, events| {
+        ctx.run(
+            egui::RawInput {
+                events,
+                ..tall_min()
+            },
+            |ctx| app.draw(ctx),
+        )
+    };
+    let at = text_center(&draw(&mut app, vec![]), "Advanced");
     activate_at(at, |events| {
         draw(&mut app, events);
     });
@@ -1791,13 +1711,28 @@ fn expanded_settings_controls_fit_the_minimum_viewport() {
     for _ in 0..12 {
         out = draw(&mut app, vec![]);
     }
-    for label in ["Request logging", "Gamescope", "Resolution", "Frame rate"] {
+    for label in [
+        "Translation",
+        "Games",
+        "Playing",
+        "Activity and storage",
+        "System check",
+        "Active Translation Monitoring",
+        "Request logging",
+        "Gamescope",
+        "Resolution",
+        "Frame rate",
+    ] {
         let at = text_center(&out, label);
         let visible = out.shapes.iter().any(|shape| {
             matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == label && shape.clip_rect.contains(at))
         });
         assert!(visible, "{label} clipped at {at:?}");
+        assert!(
+            at.x < super::window_state::MIN_SIZE.x,
+            "{label} overflowed minimum width at {at:?}"
+        );
     }
     for removed in [
         "Batch size",
@@ -1836,6 +1771,7 @@ fn settings_open_gpu_menus_and_explain_the_disabled_game_picker() {
             |ctx| app.draw(ctx),
         )
     };
+    app.tab = Tab::Translator;
     let translation = egui::Context::default();
     theme::install(&translation);
     let out = draw(&mut app, &translation, 0.0, vec![]);
@@ -1849,6 +1785,7 @@ fn settings_open_gpu_menus_and_explain_the_disabled_game_picker() {
         "{labels}"
     );
 
+    app.tab = Tab::Settings;
     let game = egui::Context::default();
     theme::install(&game);
     let out = draw(&mut app, &game, 0.0, vec![]);
@@ -2034,24 +1971,23 @@ fn game_counts_are_grouped_and_library_heading_starts_at_the_left_edge() {
     let output = ctx.run(screen(), |ctx| app.draw(ctx));
     let text = said(&output);
     assert!(
-        text.contains("2,190 lines") && text.contains("1,747"),
+        text.contains("RPG Maker MZ · Count fixture") && text.contains("443 / 2,190"),
         "{text}"
     );
-    let heading = output
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(label) if label.galley.text() == "Library" && label.pos.y > 50.0 => {
-                Some(label)
-            }
-            _ => None,
-        })
-        .next()
-        .expect("panel heading");
-    let plus = text_center(&output, "＋");
-    assert!(heading.pos.x < 30.0, "heading starts at {:?}", heading.pos);
-    assert!((heading.pos.y + heading.galley.rect.center().y - plus.y).abs() < 2.0);
-    assert_eq!(heading.galley.job.sections[0].format.font_id.size, 14.0);
+    assert!(
+        !output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(label) if label.galley.text() == "Library" && label.pos.y > 50.0
+        )),
+        "Library heading row should be removed"
+    );
+    assert!(
+        !output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(label) if label.galley.text() == "＋"
+        )),
+        "Library + button should be removed"
+    );
 }
 
 #[test]
@@ -2075,7 +2011,7 @@ fn game_actions_stay_enabled_during_library_refresh() {
     }
     let ctx = egui::Context::default();
     theme::install(&ctx);
-    assert!(said(&ctx.run(screen(), |ctx| app.draw(ctx))).contains("Checking games…"));
+    assert!(said(&ctx.run(screen(), |ctx| app.draw(ctx))).contains("Scanning…"));
 }
 
 #[test]
@@ -2094,10 +2030,6 @@ fn a_unity_game_can_translate_before_play() {
     let ctx = egui::Context::default();
     theme::install(&ctx);
     let page = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
-    assert!(
-        page.contains("Translate does the text in the game's files."),
-        "{page}"
-    );
     assert!(!page.contains("RPG Maker Unity"), "{page}");
     assert!(!page.contains("0 lines"), "{page}");
     assert!(app.action_available(Action::Play));
@@ -2126,7 +2058,7 @@ fn unity_unscanned_mono_vs_scanned_empty_and_il2cpp() {
     };
 
     // Unscanned Mono game with a 0-line Progress marked unscanned:
-    // Translate is highlighted (not Play first) and "0 lines" is hidden.
+    // "0 lines" is hidden and no hint line appears.
     let mut unscanned_mono = entry("Mono unscanned", Status::NeedTranslate);
     unscanned_mono.progress = Some(library::Progress {
         total: 0,
@@ -2135,13 +2067,13 @@ fn unity_unscanned_mono_vs_scanned_empty_and_il2cpp() {
     });
     let page = render(unscanned_mono, false);
     assert!(
-        page.contains("Translate does the text in the game's files."),
+        !page.contains("Translate does the text in the game's files."),
         "{page}"
     );
     assert!(!page.contains("Play first."), "{page}");
     assert!(!page.contains("0 lines"), "{page}");
 
-    // Scanned Mono game that genuinely found 0 lines: shows "Play first".
+    // Scanned Mono game that genuinely found 0 lines: "0 lines" is hidden and no hint line appears.
     let mut scanned_empty_mono = entry("Mono empty", Status::NeedTranslate);
     scanned_empty_mono.progress = Some(library::Progress {
         total: 0,
@@ -2149,16 +2081,116 @@ fn unity_unscanned_mono_vs_scanned_empty_and_il2cpp() {
         ..library::Progress::default()
     });
     let page = render(scanned_empty_mono, false);
-    assert!(page.contains("Play first."), "{page}");
-    assert!(page.contains("0 lines"), "{page}");
+    assert!(!page.contains("Play first."), "{page}");
+    assert!(!page.contains("0 lines"), "{page}");
 
-    // IL2CPP game (even before scanning): keeps "Play first".
+    // IL2CPP game (even before scanning): "0 lines" is hidden and no hint line appears.
     let mut il2cpp = entry("IL2CPP game", Status::NeedTranslate);
     il2cpp.il2cpp = true;
     il2cpp.progress = None;
     let page = render(il2cpp, true);
-    assert!(page.contains("Play first."), "{page}");
+    assert!(!page.contains("Play first."), "{page}");
     assert!(!page.contains("0 lines"), "{page}");
+}
+
+#[test]
+fn game_page_shows_no_hint_line_in_any_state() {
+    const HINTS: &[&str] = &[
+        "Play first.",
+        "Play runs the translated working copy.",
+        "choose Translate to continue",
+        "Translate does the text in the game's files.",
+        "Turn on Auto fix to translate",
+        "Preparing the game for its first start.",
+        "script literals left unchanged",
+        "Choose the game's source language above.",
+    ];
+    let check = |label: &str, app: &mut App| {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let page = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+        for hint in HINTS {
+            assert!(
+                !page.contains(hint),
+                "{label} unexpectedly showed hint {hint:?} in:\n{page}"
+            );
+        }
+    };
+    let make_app = |item: Entry| {
+        let mut app = App {
+            entries: vec![item],
+            selected: Some(0),
+            ..App::default()
+        };
+        app.cfg
+            .insert(config::TRANSLATOR_KEY.into(), "endpoint".into());
+        app.read_settings();
+        app
+    };
+
+    // Untranslated (with refused script literals and missing source scan).
+    let mut untranslated = entry("Untranslated game", Status::NeedTranslate);
+    untranslated.progress = Some(library::Progress {
+        total: 100,
+        translated: 0,
+        refused: 4,
+        ..Default::default()
+    });
+    let mut app = make_app(untranslated);
+    app.scan = Some(ScanInfo {
+        source: None,
+        target: "English".into(),
+        path: app.entries[0].path.clone(),
+        unique: 100,
+        pending: 100,
+        refused: 4,
+        ..Default::default()
+    });
+    check("untranslated", &mut app);
+
+    // Translated (partial and complete).
+    for (name, translated) in [("translated-partial", 50), ("translated-complete", 100)] {
+        let mut game = entry("Translated game", Status::Translated);
+        game.started = true;
+        game.source = Some("japanese".into());
+        game.target = "English".into();
+        game.progress = Some(library::Progress {
+            total: 100,
+            translated,
+            ..Default::default()
+        });
+        let mut app = make_app(game);
+        check(name, &mut app);
+    }
+
+    // Translating.
+    let mut translating = entry("Translating game", Status::NeedTranslate);
+    translating.progress = Some(library::Progress {
+        total: 100,
+        translated: 20,
+        ..Default::default()
+    });
+    let mut app = make_app(translating);
+    app.job = Some(JobKind::Translate);
+    app.phase = JobKind::Translate;
+    check("translating", &mut app);
+
+    // Unity (Mono and IL2CPP).
+    let mut unity = entry("Unity game", Status::NeedTranslate);
+    unity.engine = crate::engine::EngineKind::Unity;
+    unity.progress = None;
+    let mut app = make_app(unity);
+    check("unity-mono", &mut app);
+
+    let mut il2cpp = entry("Unity IL2CPP game", Status::NeedTranslate);
+    il2cpp.engine = crate::engine::EngineKind::Unity;
+    il2cpp.il2cpp = true;
+    il2cpp.progress = None;
+    let mut app = make_app(il2cpp);
+    app.cfg
+        .insert(crate::engine::unity::IL2CPP_KEY.into(), true.into());
+    app.read_settings();
+    check("unity-il2cpp", &mut app);
 }
 
 #[test]
@@ -2504,6 +2536,8 @@ fn retry_repeats_the_failed_download_and_waits_for_other_games() {
             started: std::time::Instant::now(),
             progress: progress::RunProgress::default(),
             messages,
+            base_translated: 0,
+            base_total: 0,
         },
     );
     app.translator.last_speed = Some(12);
@@ -2529,6 +2563,8 @@ fn a_late_library_refresh_keeps_a_translating_game_started() {
             started: std::time::Instant::now(),
             progress: progress::RunProgress::default(),
             messages,
+            base_translated: 0,
+            base_total: 0,
         },
     );
     app.entries = vec![shown];
@@ -2982,12 +3018,7 @@ fn translated_lists_started_games_latest_first() {
     let _ = ctx.run(screen(), |ctx| app.draw(ctx));
     let out = ctx.run(screen(), |ctx| app.draw(ctx));
     let text = said(&out);
-    for label in [
-        "Translated 3",
-        "Not translated 1",
-        "50% · 5 of 10 lines",
-        "✓ 100%",
-    ] {
+    for label in ["Translated 3", "Not translated 1", "5 / 10 lines", "✓ 100%"] {
         assert!(text.contains(label), "{label:?} missing from {text}");
     }
     assert!(
@@ -3047,7 +3078,8 @@ fn no_proton_disables_play_for_windows_builds_only() {
     let ctx = egui::Context::default();
     theme::install(&ctx);
     let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
-    assert!(text.contains("Translate still works"), "{text}");
+    assert!(text.contains("Proton isn't installed"), "{text}");
+    assert!(!text.contains("Translate still works"), "{text}");
     assert!(text.contains("How to install Proton"), "{text}");
     assert!(!text.contains("--proton"), "{text}");
 
@@ -3108,7 +3140,7 @@ fn the_system_popup_opens_for_a_new_missing_set_and_lists_what_it_affects() {
     let _ = ctx.run(screen(), |ctx| app.draw(ctx));
     let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
     for label in [
-        "Some software RPGT uses is missing",
+        "Missing software",
         "Proton isn't installed",
         "How to install Proton",
         "Don't show again",
@@ -3130,7 +3162,7 @@ fn the_system_popup_opens_for_a_new_missing_set_and_lists_what_it_affects() {
     assert!(app.system.popup.is_some());
     app.first_run = Some(super::first_run::Step::Language);
     let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
-    assert!(!text.contains("Some software RPGT uses is missing"));
+    assert!(!text.contains("Missing software"));
 }
 
 #[test]
@@ -3221,7 +3253,6 @@ fn choosing_a_model_while_translating_switches_the_running_job() {
     let ctx = egui::Context::default();
     theme::install(&ctx);
     let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
-    assert!(text.contains("This model does everything"), "{text}");
     assert!(!text.contains("IMPROVE MODEL"), "{text}");
 
     let (finish, finished) = channel();
@@ -3281,7 +3312,7 @@ fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
             crate::autofix::seen::SeenList::for_game(&pair.path, &pair.source, &pair.target, false);
         seen.unwrap().clear().unwrap();
 
-        // 1 · Working: the two sections and the ETA, with Stop in the slot.
+        // 1 · Working: unified four-section bar with ETA and speed, Stop in the slot.
         let mut session = crate::autofix::Session::preview(game.clone(), 28, 12, 0);
         session.preview_state(
             false,
@@ -3294,18 +3325,18 @@ fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
         let out = draw(&mut app);
         let labels = said(&out);
         assert!(
-            labels.contains("Auto fix · this map On screen Ready This area 12 / 40"),
-            "{labels}"
-        );
-        assert!(
-            labels.contains("This area ready in about 2 min") && !labels.contains("0 failed"),
+            labels.contains("Auto fix · about 2 min")
+                && labels.contains("15 lines/min")
+                && labels.contains("Screen")
+                && labels.contains("12 / 40")
+                && labels.contains("28 queued")
+                && !labels.contains("Ready"),
             "{labels}"
         );
         assert!(
             labels.contains("Stop") && !labels.contains("Continue"),
             "{labels}"
         );
-        assert_eq!(tile_value(&out, "Queued"), "28");
         assert!(app.action_available(game_page::Action::Stop));
 
         // 2 · Stopped: Continue takes Stop's place; the card stays still while
@@ -3317,15 +3348,16 @@ fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
         let out = draw(&mut app);
         let labels = said(&out);
         assert!(
-            labels.contains("Auto fix stopped On screen Ready This area 12 / 40"),
+            labels.contains("Auto fix stopped")
+                && labels.contains("12 / 40")
+                && labels.contains("28 queued"),
             "{labels}"
         );
-        assert!(!labels.contains("ready in about"), "{labels}");
+        assert!(!labels.contains("lines/min"), "{labels}");
         assert!(
             labels.contains("Continue") && !labels.contains("Stop "),
             "{labels}"
         );
-        assert_eq!(tile_value(&out, "Queued"), "31");
         assert!(app.action_available(game_page::Action::Continue));
         let stopped = log.query(&crate::activity::Filter {
             category: None,
@@ -3349,10 +3381,11 @@ fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
         let out = draw(&mut app);
         let labels = said(&out);
         assert!(
-            labels.contains("Finishing Auto fix On screen Ready This area 0 / 31"),
+            labels.contains("Auto fix")
+                && labels.contains("12 / 43")
+                && labels.contains("31 queued"),
             "{labels}"
         );
-        assert_eq!(tile_value(&out, "Queued"), "31");
         assert!(app.auto_fix_finishing(&game));
 
         // 4 · Later, even after a restart: the seen list on disk keeps the
@@ -3385,10 +3418,11 @@ fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
         app.await_pair_disk();
         let out = draw(&mut app);
         let labels = said(&out);
-        assert_eq!(tile_value(&out, "Queued"), "2");
         assert!(labels.contains("Continue"), "{labels}");
         assert!(
-            labels.contains("Auto fix stopped On screen 0 / 2 This area Ready"),
+            labels.contains("Auto fix stopped")
+                && labels.contains("0 / 2")
+                && labels.contains("2 queued"),
             "{labels}"
         );
 
@@ -3409,9 +3443,10 @@ fn auto_fix_progress_states_drive_the_card_the_slot_and_the_tiles() {
         app.await_pair_disk();
         let out = draw(&mut app);
         let labels = said(&out);
-        assert_eq!(tile_value(&out, "Queued"), "0");
         assert!(
-            !labels.contains("Continue") && labels.contains("Translate"),
+            !labels.contains("queued")
+                && !labels.contains("Continue")
+                && labels.contains("Translate"),
             "{labels}"
         );
         std::fs::remove_dir_all(&game).unwrap();
@@ -3437,6 +3472,8 @@ fn stop_stops_translate_and_auto_fix_together() {
             started: std::time::Instant::now(),
             progress: progress::RunProgress::default(),
             messages,
+            base_translated: 0,
+            base_total: 0,
         },
     );
     let mut session = crate::autofix::Session::preview(path.clone(), 14, 0, 0);
@@ -3593,8 +3630,6 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
         crate::game_mode::recorded(&app.cfg, &older),
         Some(crate::game_mode::GameMode::GameCopy)
     );
-    let text = page(&mut app);
-    assert!(!text.contains("Translation file"), "{text}");
 
     // A new game: load-time translation with a thin copy.
     app.selected = Some(at(&app, &game));
@@ -3611,14 +3646,11 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
         .is_file());
     page(&mut app);
     wait(&mut app, "read the new copy's mode");
-    let text = page(&mut app);
     assert_eq!(
         crate::game_mode::recorded(&app.cfg, &game),
         Some(crate::game_mode::GameMode::LoadTime)
     );
-    for row in ["translated as it loads", "(thin)", "Translation file"] {
-        assert!(text.contains(row), "{row} missing from {text}");
-    }
+    assert_eq!(workdir::recorded_layout(&copy), Some(workdir::Layout::Thin));
     fs::write(copy.join("save/file1.rmmzsave"), "a save").unwrap();
 
     // Tick: a full copy with the translations written into its files.
@@ -3665,7 +3697,7 @@ fn the_game_copy_toggle_switches_both_ways_and_asks_once_for_outside_changes() {
         crate::game_mode::recorded(&app.cfg, &game),
         Some(crate::game_mode::GameMode::GameCopy)
     );
-    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    let text = page(&mut app);
     assert!(text.contains("Switch to load-time translation?"), "{text}");
     assert!(text.contains(".rpgmrt-backup/"), "{text}");
     // The dialog's Switch.
@@ -3748,7 +3780,7 @@ fn settings_switches_say_their_own_state() {
             .insert(crate::autofix::DEFAULT_KEY.into(), on.into());
         app.read_settings();
         let want = if on { "Enabled" } else { "Disabled" };
-        for caption in ["Write new games into a game copy", "Auto fix by default"] {
+        for caption in ["Full copy for new games", "Auto fix for new games"] {
             assert_eq!(word_beside(&mut app, caption), want, "{caption}, on = {on}");
         }
     }
@@ -3784,10 +3816,7 @@ fn the_more_menu_has_no_pack_export_or_import() {
             text.contains("Rebuild working copy…"),
             "the menu is open: {text}"
         );
-        assert!(
-            text.contains("Write translations into a game copy"),
-            "{text}"
-        );
+        assert!(text.contains("Full copy"), "{text}");
         for gone in [
             "translation pack",
             "Export translation",
@@ -3832,13 +3861,15 @@ fn the_on_screen_toggle_excludes_the_game_copy_and_says_why_it_cannot_change() {
     let mut app = fixture();
     let shown = entry_of(&app);
     let text = menu_text(&mut app);
-    let on_screen = text.find("Translate on screen only").expect(&text);
-    let game_copy = text
-        .find("Write translations into a game copy")
-        .expect(&text);
+    let on_screen = text.find("Change text on draw").expect(&text);
+    let game_copy = text.find("Full copy").expect(&text);
     assert!(on_screen < game_copy, "{text}");
     assert!(
-        text.contains("Keeps the game's own text in memory and translates it only on screen"),
+        text.contains("Can fix some translation related problems"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Writes translations into the copied files"),
         "{text}"
     );
     assert!(!app.draw_time(&shown) && !app.game_copy(&shown));
@@ -3854,7 +3885,7 @@ fn the_on_screen_toggle_excludes_the_game_copy_and_says_why_it_cannot_change() {
     );
     assert!(app.draw_time(&shown) && !app.game_copy(&shown));
     assert_eq!(app.draw_time_reason(&shown), None);
-    assert!(menu_text(&mut app).contains("Translate on screen only"));
+    assert!(menu_text(&mut app).contains("Change text on draw"));
 
     // A game copy: the on-screen toggle is greyed out.
     let mut app = fixture();
@@ -3896,7 +3927,7 @@ fn the_on_screen_toggle_excludes_the_game_copy_and_says_why_it_cannot_change() {
     let mut app = fixture();
     app.switching
         .insert(shown.path.clone(), crate::game_mode::GameMode::LoadTime);
-    assert!(menu_text(&mut app).contains("Translate on screen only"));
+    assert!(menu_text(&mut app).contains("Change text on draw"));
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -4003,7 +4034,8 @@ fn the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves() {
     let plugins = || fs::read_to_string(copy.join("js/plugins.js")).unwrap();
     let detected = crate::detect::Game::detect(game.to_str().unwrap()).unwrap();
     let mode = |app: &App| crate::game_mode::mode(&app.cfg, &detected);
-    assert!(page(&mut app).contains("translated as it loads"));
+    assert_eq!(mode(&app), crate::game_mode::GameMode::LoadTime);
+    page(&mut app);
     fs::write(copy.join("save/file1.rmmzsave"), "a save").unwrap();
     // Every file in the copy but the plugin list, with its time and size.
     let files = || {
@@ -4048,16 +4080,8 @@ fn the_on_screen_toggle_switches_only_the_plugin_mode_and_keeps_saves() {
             crate::game_mode::GameMode::LoadTime
         };
         assert_eq!(mode(&app), want);
-        let text = page(&mut app);
-        let row = if on {
-            "translated on screen only"
-        } else {
-            "translated as it loads"
-        };
-        assert!(text.contains(row), "{row} missing from {text}");
-        for same in ["(thin)", "Translation file"] {
-            assert!(text.contains(same), "{same} missing from {text}");
-        }
+        page(&mut app);
+        assert_eq!(workdir::recorded_layout(&copy), Some(workdir::Layout::Thin));
         assert_eq!(files(), before, "nothing but the plugin list changed");
     }
 
@@ -4150,9 +4174,10 @@ fn a_licence_with_conditions_is_accepted_before_its_download_and_remembered() {
     let _ = ctx.run(screen(), |ctx| app.licence_overlay(ctx));
     let text = said(&ctx.run(screen(), |ctx| app.licence_overlay(ctx)));
     assert!(
-        text.contains("Accept the licence for PLaMo 3 Translate 0.8B?"),
+        text.contains("Licence Agreement") && text.contains("PLaMo 3 Translate 0.8B"),
         "{text}"
     );
+    assert!(!text.contains("RPGT remembers"), "{text}");
     assert!(
         text.contains(plamo.licence.terms.as_deref().unwrap()),
         "{text}"
@@ -4227,7 +4252,8 @@ fn first_run_recommendation_waits_for_the_licence(
     );
     let _ = frame(vec![]);
     let output = frame(vec![]);
-    assert!(said(&output).contains("Accept the licence for PLaMo 3 Translate 0.8B?"));
+    assert!(said(&output).contains("Licence Agreement"));
+    assert!(said(&output).contains("PLaMo 3 Translate 0.8B"));
     assert_eq!(
         app.licence_prompt
             .map(|request| (request.model.id.as_str(), request.finish_setup)),
@@ -4247,7 +4273,7 @@ fn first_run_recommendation_waits_for_the_licence(
         let _ = frame(events);
     });
     let output = frame(vec![]);
-    activate_at(text_center(&output, "Skip for now"), |events| {
+    activate_at(text_center(&output, "Continue"), |events| {
         let _ = frame(events);
     });
     assert!(app.licence_prompt.is_none());
@@ -4372,5 +4398,568 @@ fn a_held_seen_writer_does_not_hold_the_frame_or_let_continue_overtake_it() {
             .unwrap()
             .0,
         0
+    );
+}
+
+#[test]
+fn empty_library_shows_loading_nothing_here_link_and_no_matching_games() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+
+    // 1. Scanning with game folders set shows a loading indicator instead of "Nothing here".
+    let mut app = App::default();
+    app.cfg
+        .insert("library_paths".into(), serde_json::json!(["/games"]));
+    app.library_ctl = Some(Ctl::default());
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(text.contains("Loading games…"), "{text}");
+    assert!(!text.contains("Nothing here"), "{text}");
+
+    // 2. Idle with nothing found shows "Nothing here" + "Add a game folder" link opening Settings.
+    app.library_ctl = None;
+    let out = ctx.run(screen(), |ctx| app.draw(ctx));
+    let text = said(&out);
+    assert!(text.contains("Nothing here"), "{text}");
+    assert!(text.contains("Add a game folder"), "{text}");
+    let link = text_center(&out, "Add a game folder");
+    activate_at(link, |events| {
+        let _ = ctx.run(egui::RawInput { events, ..screen() }, |ctx| app.draw(ctx));
+    });
+    assert!(matches!(app.tab, Tab::Settings));
+    assert!(app.focus_game_folders);
+
+    // 3. Filter with no matches shows "No matching games".
+    app.tab = Tab::Library;
+    app.filter = "zz-not-a-game".into();
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(text.contains("No matching games"), "{text}");
+}
+
+#[test]
+fn library_rows_show_translated_title_and_engine_source_original() {
+    let mut game = entry("FolderAlpha", Status::Translated);
+    game.title = "原題タイトル".into();
+    game.source = Some("Japanese".into());
+    game.progress = Some(library::Progress {
+        total: 100,
+        translated: 100,
+        title: Some("Translated Title".into()),
+        ..Default::default()
+    });
+    let mut app = App {
+        entries: vec![game],
+        selected: Some(0),
+        ..Default::default()
+    };
+    app.read_settings();
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(text.contains("Translated Title"), "{text}");
+    assert!(text.contains("MZ · Japanese · 原題タイトル"), "{text}");
+    assert!(text.contains("RPG Maker MZ · FolderAlpha"), "{text}");
+    assert!(!text.contains("100 lines"), "{text}");
+}
+
+#[test]
+fn library_row_progress_updates_live_while_translating() {
+    let mut game = entry("LiveRow", Status::NeedTranslate);
+    game.started = true;
+    game.progress = Some(library::Progress {
+        total: 100,
+        translated: 20,
+        ..Default::default()
+    });
+    let path = game.path.clone();
+    let ctl = Ctl::default();
+    ctl.set_progress(0, 80);
+    let (_tx, messages) = std::sync::mpsc::channel();
+    let mut app = App {
+        entries: vec![game],
+        selected: Some(0),
+        ..Default::default()
+    };
+    app.game_jobs.insert(
+        path.clone(),
+        GameJob {
+            kind: JobKind::Translate,
+            ctl: ctl.clone(),
+            started: std::time::Instant::now(),
+            progress: progress::RunProgress::default(),
+            messages,
+            base_translated: 20,
+            base_total: 100,
+        },
+    );
+    ctl.bump(30, 30, 0);
+    let ctx = egui::Context::default();
+    app.pump(&ctx);
+    let p = app.entries[0].progress.as_ref().unwrap();
+    assert_eq!((p.translated, p.total, p.percent()), (50, 100, 50));
+    theme::install(&ctx);
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(text.contains("50%"), "{text}");
+}
+
+#[test]
+fn source_picker_removes_auto_uses_detected_language_and_prompts_when_undetected() {
+    let mut undetected = entry("UnknownLang", Status::NeedTranslate);
+    undetected.source = None;
+    let mut app = App {
+        entries: vec![undetected],
+        selected: Some(0),
+        scan: Some(ScanInfo {
+            source: None,
+            target: "English".into(),
+            path: PathBuf::from("/games/UnknownLang"),
+            unique: 10,
+            pending: 10,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    app.read_settings();
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let out = ctx.run(screen(), |ctx| app.draw(ctx));
+    let text = said(&out);
+    assert!(text.contains("Choose…"), "{text}");
+    assert!(!text.contains("Auto →"), "{text}");
+    let picker = text_center(&out, "Choose…");
+    activate_at(picker, |events| {
+        let _ = ctx.run(egui::RawInput { events, ..screen() }, |ctx| app.draw(ctx));
+    });
+    let open = ctx.run(screen(), |ctx| app.draw(ctx));
+    assert!(
+        !open.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(label) if label.galley.text() == "Auto"
+        )),
+        "Auto must not appear in the source language dropdown"
+    );
+
+    // When a game has a detected source, select_game defaults the picker to it.
+    let mut detected = entry("KoreanGame", Status::NeedTranslate);
+    detected.source = Some("korean".into());
+    app.entries.push(detected);
+    app.select_game(1);
+    assert_eq!(app.source, "Korean");
+    assert_eq!(app.target, "English");
+}
+
+#[test]
+fn translate_button_reads_configure_without_usable_model_and_opens_translator() {
+    let mut app = App {
+        entries: vec![entry("ConfigFixture", Status::NeedTranslate)],
+        selected: Some(0),
+        ..Default::default()
+    };
+    app.read_settings();
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let draw =
+        |app: &mut App, events| ctx.run(egui::RawInput { events, ..screen() }, |ctx| app.draw(ctx));
+    let out = draw(&mut app, vec![]);
+    let text = said(&out);
+    assert!(text.contains("Configure"), "{text}");
+    let btn = text_center(&out, "Configure");
+    activate_at(btn, |events| {
+        draw(&mut app, events);
+    });
+    assert!(matches!(app.tab, Tab::Translator));
+}
+
+#[test]
+fn boot_report_uses_error_banner_with_details_button() {
+    let game = entry("BootErr", Status::Translated);
+    let copy = workdir::copy_path_for(&game.path, "English");
+    let mut report = runner::BootReport::default();
+    report.problems.push("ReferenceError: boom".into());
+    report.problems.push("TypeError: missing".into());
+    let mut app = App {
+        entries: vec![game],
+        selected: Some(0),
+        target: "English".into(),
+        ..Default::default()
+    };
+    app.boot_reports.insert(copy, report);
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let draw =
+        |app: &mut App, events| ctx.run(egui::RawInput { events, ..screen() }, |ctx| app.draw(ctx));
+    let out = draw(&mut app, vec![]);
+    let text = said(&out);
+    assert!(
+        text.contains("The game reported 2 errors during play."),
+        "{text}"
+    );
+    assert!(text.contains("Details"), "{text}");
+    assert!(!text.contains("ReferenceError: boom"), "{text}");
+    let details = text_center(&out, "Details");
+    activate_at(details, |events| {
+        draw(&mut app, events);
+    });
+    let expanded = said(&draw(&mut app, vec![]));
+    assert!(expanded.contains("ReferenceError: boom"), "{expanded}");
+}
+
+#[test]
+fn header_eta_uses_total_remaining_across_all_sections() {
+    use crate::pipeline::{CurrentWork, Section, SectionProgress, Sections};
+    use std::time::Duration;
+
+    let mut game = entry("MultiSec", Status::NeedTranslate);
+    game.started = true;
+    let path = game.path.clone();
+
+    // Two sections have remaining lines: Story (300 left) and Other (600 left) = 900 total.
+    // The current section's time_left says 5 min (only Story), while at 60 lines/min
+    // the total remaining across both sections is 15 min.
+    let mut sections = Sections::standard();
+    *sections.count(Section::Story) = SectionProgress {
+        section: Section::Story,
+        done: 100,
+        total: 400,
+        queued: 0,
+        failed: 0,
+    };
+    *sections.count(Section::Other) = SectionProgress {
+        section: Section::Other,
+        done: 0,
+        total: 600,
+        queued: 0,
+        failed: 0,
+    };
+    sections.current = Some(CurrentWork {
+        section: Section::Story,
+        place: None,
+        time_left: Some(Duration::from_secs(300)),
+    });
+
+    let ctl = Ctl::default();
+    ctl.stage("batch 4/10");
+    ctl.set_progress(4, 10);
+    ctl.bump(4, 60, 0);
+    ctl.preview_progress(&sections, 60, 960);
+
+    let (_tx, messages) = std::sync::mpsc::channel();
+    let mut app = App {
+        entries: vec![game],
+        selected: Some(0),
+        ..Default::default()
+    };
+    app.game_jobs.insert(
+        path.clone(),
+        GameJob {
+            kind: JobKind::Translate,
+            ctl,
+            started: std::time::Instant::now(),
+            progress: progress::RunProgress::preview(60, 4),
+            messages,
+            base_translated: 100,
+            base_total: 1000,
+        },
+    );
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(
+        text.contains("Translating · about 15 min") && text.contains("60 lines/min"),
+        "expected total ETA across Story + Other (15 min), got: {text}"
+    );
+    assert!(!text.contains("about 5 min"), "{text}");
+
+    // Same for Auto fix: Screen (30 left) + Story (90 left) = 120 left at 60 lines/min = 2 min.
+    app.game_jobs.clear();
+    let mut idle_sections = Sections::standard();
+    *idle_sections.count(Section::Story) = SectionProgress {
+        section: Section::Story,
+        done: 10,
+        total: 100,
+        queued: 0,
+        failed: 0,
+    };
+    app.target = app.entries[0].target.clone();
+    app.entries[0].progress = Some(library::Progress {
+        total: 100,
+        translated: 10,
+        sections: idle_sections,
+        ..Default::default()
+    });
+    let mut session = crate::autofix::Session::preview(path.clone(), 30, 60, 0);
+    session.preview_state(false, false, (0, 0, 0), Duration::from_secs(60), &[]);
+    app.auto_fix = Some(AutoFixState { session });
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(
+        text.contains("Auto fix · about 2 min") && text.contains("60 lines/min"),
+        "expected Auto fix total ETA across Screen + Story (2 min), got: {text}"
+    );
+}
+
+#[test]
+fn library_detects_each_games_source_ignoring_global_source_language() {
+    if std::env::var_os("RPGMRT_GUI_SOURCE_DETECT_SUBPROCESS").is_none() {
+        let root =
+            std::env::temp_dir().join(format!("rpgt-gui-source-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gui::tests::library_detects_each_games_source_ignoring_global_source_language",
+            ])
+            .env("RPGMRT_GUI_SOURCE_DETECT_SUBPROCESS", "1")
+            .env("RPGMRT_HOME", root.join("home"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    let library = config::app_dir().join("library");
+    let make_game = |name: &str, lines: &[&str]| -> PathBuf {
+        let dir = library.join(name);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::create_dir_all(dir.join("js")).unwrap();
+        std::fs::write(dir.join("js/rmmz_core.js"), "// synthetic MZ").unwrap();
+        std::fs::write(
+            dir.join("data/System.json"),
+            serde_json::json!({ "gameTitle": name }).to_string(),
+        )
+        .unwrap();
+        if !lines.is_empty() {
+            let events: Vec<_> = lines
+                .iter()
+                .map(|line| serde_json::json!({"code": 401, "indent": 0, "parameters": [line]}))
+                .collect();
+            std::fs::write(
+                dir.join("data/CommonEvents.json"),
+                serde_json::json!([null, {"id": 1, "name": "", "list": events}]).to_string(),
+            )
+            .unwrap();
+        }
+        dir.canonicalize().unwrap()
+    };
+
+    let korean = make_game(
+        "KoreanGame",
+        &[
+            "어젯밤 숲 속에서 이상한 빛을 보았습니다.",
+            "저 문 너머에는 무엇이 기다리고 있을까요.",
+            "열쇠가 없으면 이 앞길로 나아갈 수 없습니다.",
+            "마을 사람들은 아무도 내 말을 믿지 않았습니다.",
+        ],
+    );
+    let russian = make_game(
+        "RussianGame",
+        &[
+            "Вчера вечером я видел странный свет в старом лесу.",
+            "Что же скрывается за этой тяжелой железной дверью.",
+            "Без серебряного ключа мы не сможем пройти дальше по тропе.",
+            "Никто в деревне не поверил моему рассказу о башне.",
+        ],
+    );
+    let japanese = make_game(
+        "JapaneseGame",
+        &[
+            "昨日の夜、森の中で不思議な光を見ました。",
+            "あの扉の向こうには何があるのだろう。",
+            "鍵がないと、この先へは進めません。",
+            "村の人たちは誰も信じてくれなかった。",
+        ],
+    );
+    let silent = make_game("SilentGame", &[]);
+
+    std::fs::write(
+        config::app_dir().join("config.json"),
+        serde_json::json!({
+            "config_version": 4,
+            "library_paths": [&library],
+            "source_language": "Japanese",
+            "target_language": "English",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut cfg = config::load_config();
+    let (tx, rx) = std::sync::mpsc::channel();
+    jobs::refresh_entries(&cfg, &Default::default(), &tx, &Ctl::default(), &mut |_| {});
+
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut app = App {
+        cfg: cfg.clone(),
+        rx,
+        ..Default::default()
+    };
+    app.read_settings();
+    app.pump(&ctx);
+
+    let pick = |app: &mut App, path: &Path| {
+        let index = app
+            .entries
+            .iter()
+            .position(|entry| entry.path == path)
+            .unwrap_or_else(|| panic!("missing {}", path.display()));
+        app.selected = None;
+        app.select_game(index);
+    };
+
+    pick(&mut app, &korean);
+    assert_eq!(app.source, "Korean");
+    pick(&mut app, &russian);
+    assert_eq!(app.source, "Russian");
+    pick(&mut app, &japanese);
+    assert_eq!(app.source, "Japanese");
+
+    // Nothing detectable shows "Choose…", never the legacy global Japanese.
+    pick(&mut app, &silent);
+    assert_eq!(app.source, "");
+    let text = said(&ctx.run(screen(), |ctx| app.draw(ctx)));
+    assert!(text.contains("Choose…"), "{text}");
+    assert!(!text.contains("Japanese →"), "{text}");
+
+    // Saved per-game choice wins over detection.
+    let key = cache::game_key(&korean).unwrap();
+    cfg.playing
+        .games
+        .get_or_insert_default()
+        .entry(key)
+        .or_default()
+        .source_language = Some("French".into());
+    let (tx, rx) = std::sync::mpsc::channel();
+    jobs::refresh_entries(&cfg, &Default::default(), &tx, &Ctl::default(), &mut |_| {});
+    app.cfg = cfg;
+    app.rx = rx;
+    app.pump(&ctx);
+    pick(&mut app, &korean);
+    assert_eq!(app.source, "French");
+}
+
+#[test]
+fn in_session_source_override_wins_for_autofix_editor_and_mode_switch() {
+    if std::env::var_os("RPGMRT_GUI_OVERRIDE_SUBPROCESS").is_none() {
+        let root = std::env::temp_dir().join(format!("rpgt-gui-override-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gui::tests::in_session_source_override_wins_for_autofix_editor_and_mode_switch",
+            ])
+            .env("RPGMRT_GUI_OVERRIDE_SUBPROCESS", "1")
+            .env("RPGMRT_HOME", root.join("home"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    let library = config::app_dir().join("library");
+    let game_dir = library.join("DetectedJapanese");
+    std::fs::create_dir_all(game_dir.join("data")).unwrap();
+    std::fs::create_dir_all(game_dir.join("js")).unwrap();
+    std::fs::write(game_dir.join("js/rmmz_core.js"), "// synthetic MZ").unwrap();
+    std::fs::write(
+        game_dir.join("data/System.json"),
+        serde_json::json!({ "gameTitle": "DetectedJapanese" }).to_string(),
+    )
+    .unwrap();
+    let events: Vec<_> = [
+        "昨日の夜、森の中で不思議な光を見ました。",
+        "あの扉の向こうには何があるのだろう。",
+        "鍵がないと、この先へは進めません。",
+        "村の人たちは誰も信じてくれなかった。",
+    ]
+    .iter()
+    .map(|line| serde_json::json!({"code": 401, "indent": 0, "parameters": [line]}))
+    .collect();
+    std::fs::write(
+        game_dir.join("data/CommonEvents.json"),
+        serde_json::json!([null, {"id": 1, "name": "", "list": events}]).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        config::app_dir().join("config.json"),
+        serde_json::json!({
+            "config_version": 4,
+            "library_paths": [&library],
+            "target_language": "English",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let cfg = config::load_config();
+    let (tx, rx) = std::sync::mpsc::channel();
+    jobs::refresh_entries(&cfg, &Default::default(), &tx, &Ctl::default(), &mut |_| {});
+
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut app = App {
+        cfg,
+        rx,
+        ..Default::default()
+    };
+    app.read_settings();
+    app.pump(&ctx);
+    app.select_game(0);
+    assert_eq!(app.source, "Japanese");
+    assert_eq!(
+        flow::game_source_language(&app.cfg, None, &game_dir)
+            .unwrap()
+            .as_deref(),
+        Some("Japanese")
+    );
+
+    // Player picks Korean in-session (before any config write).
+    let entry = app.entries[0].clone();
+    app.source = "Korean".into();
+    app.pairs
+        .insert(entry.path.clone(), ("Korean".into(), app.target.clone()));
+
+    // Play / Auto fix and mode switch read the job cfg from cfg_form / cfg_for_game.
+    let form_cfg = app.cfg_form();
+    assert_eq!(
+        flow::effective_source_language(&form_cfg, None, &entry.path)
+            .unwrap()
+            .as_deref(),
+        Some("Korean")
+    );
+    let autofix_cfg = app.cfg_for_game(&entry.path, "Korean", &app.target);
+    assert_eq!(
+        flow::effective_source_language(&autofix_cfg, None, &entry.path)
+            .unwrap()
+            .as_deref(),
+        Some("Korean")
+    );
+
+    // Mode switch / worker scan see Korean.
+    let game = crate::detect::Game::detect(&entry.path.to_string_lossy()).unwrap();
+    let scan = jobs::scan_on_worker(&game, &form_cfg, &mut |_| {}, &Ctl::default()).unwrap();
+    assert_eq!(scan.source.as_deref(), Some("Korean"));
+
+    // Editor open receives Korean from selected_source + cfg_form.
+    assert_eq!(app.selected_source(&entry).as_deref(), Some("korean"));
+    let mut open_cfg = app.cfg_form();
+    open_cfg.playing.translation_mode = Some(crate::game_mode::GameMode::LoadTime);
+    assert_eq!(
+        flow::effective_source_language(&open_cfg, None, &entry.path)
+            .unwrap()
+            .as_deref(),
+        Some("Korean")
     );
 }

@@ -31,12 +31,12 @@ The first launch has three steps:
 2. **Choose your translator.** **Download a model for this PC** picks a
    catalogue model that fits your hardware. If the model requires licence
    acceptance, the app asks before downloading. If an AI service is already
-   running on this PC, it is listed under **Detected on this PC**. You can
+   running on this PC, it is listed under **Running on this PC**. You can
    change the translator later on the **Translator** page.
 3. **Add game folders.** Add the folders that hold your RPG Maker (MV, MZ
    and VX Ace) and Unity games. They appear in the **Library**.
 
-**Skip for now** leaves everything at its default. Change any of it later in
+You can leave every step as it is. Change any of it later in
 **Settings** and **Translator**.
 
 ## 3. Pick a model for your hardware
@@ -76,8 +76,9 @@ To test a model on your pair before you translate a game, run
 ## 4. Translate
 
 Select a game in the **Library**. The game page shows its source language and
-translation progress. **Auto** detects the source language. If it can't,
-choose it yourself.
+translation progress. The source language is detected and remembered per game.
+If it can't be detected, the picker shows **Choose…** so you can pick it
+yourself.
 
 Press **Translate**. RPGT translates every missing line, checks each answer
 and saves it in its cache. For MV and MZ games it then writes the
@@ -95,19 +96,20 @@ as the game loads its text. This is **load-time translation**, the default.
 **Translate** starts with on-screen labels and localization tables, then works
 through story scripts and the other text it finds. You can stop and keep the
 finished lines. RPGT tells you if reading the files hits a safety limit.
-With **Auto fix** on, more text is translated as you see it. If the game page
-says **Play first**, RPGT found no text to prepare. The first time, RPGT
+With **Auto fix** on, more text is translated as you see it. If RPGT finds no
+text to prepare in the game's files, press **▶ Play** with **Auto fix** on to
+translate text as you see it. The first time, RPGT
 [downloads two small tools](../README.md#privacy) that go into the working copy.
 You can play while **Translate** runs.
 
 If the game or its translation stops working, the game page says so. **Details**
 shows the error.
 
-### Write translations into a game copy
+### Full copy
 
 Some games load their text in ways load-time translation misses, and
 sometimes you want a copy that runs on its own, without RPGT's plugin.
-For those, tick **Write translations into a game copy** in the game page's
+For those, tick **Full copy** in the game page's
 **⋯** menu. The game then gets a full working copy with the translations
 written into its files. Untick it to go back. Switching keeps your
 translations and your saves; the **Play** button shows **Copying… N%** while
@@ -115,30 +117,29 @@ it works. If you changed data files in the copy yourself, RPGT asks once
 before going back to load-time translation and keeps your files in the copy's
 `.rpgmrt-backup/` folder.
 
-### Translate on screen only
+### Change text on draw
 
 A few games check their own text in code, and misbehave when it changes as
-they load. For those, tick **Translate on screen only** in the same **⋯**
+they load. For those, tick **Change text on draw** in the same **⋯**
 menu, just above the game copy choice. The game then keeps all of its
 original text in memory, and RPGT translates text only as it appears on
 screen. It uses the same translation file and thin working copy, and Auto fix
 works as usual. Switching to or from it is instant: nothing is copied or
 rebuilt, and your saves stay as they are. It can't be on together with
-**Write translations into a game copy** (ticking one unticks the other, and
+**Full copy** (ticking one unticks the other, and
 it's greyed out with "Not used in a game copy" while the game copy is on).
 With neither ticked, the game is translated as it loads.
 
-To start every new game in a game copy, turn on **Write new games into a game
-copy** under **Settings → Playing games**. Each game remembers its own choice.
+To start every new game in a game copy, turn on **Full copy for new games**
+under **Settings → Games**. Each game remembers its own choice.
 Games translated before RPGT 1.1 keep their full copy until you change them.
 Engines other than MV and MZ always use a game copy.
 
 ## 5. Play
 
-Press **▶ Play** to run the working copy. The game page's details show what
-**Play runs** (ending in *translated as it loads* or *translated on screen
-only*), the **Working copy** (marked *thin* for both), the **Original** and,
-for both, the **Translation file**. You don't have to wait for the
+Press **▶ Play** to run the working copy. You can open the working copy or
+the original folder from the **⋯** menu (**Open working copy**, **Open original
+folder**). You don't have to wait for the
 translation to finish: **Play** stays available while **Translate** runs
 (Translate becomes **Stop**), and while the game runs Play becomes **Close
 game**. The button keeps you told while it works: **Copying… N%**
@@ -155,8 +156,8 @@ The working copy starts with your existing saves. See [Saves](saves.md).
 A small model sometimes can't translate a line: it breaks a control code, or
 leaves words in the source language. Translate already asks such a line
 again in the same run. Whatever is still left, the game page reports, for
-example, *"Translated, 46 lines are still untranslated. Switch to a larger
-model and press Translate to retry them."* Every Translate asks only the
+example, *"Translated, 46 lines are still untranslated"* (with **Translator
+settings** and **Open editor** buttons). Every Translate asks only the
 lines without a usable translation, so choosing a larger model under
 **Translator** and pressing **Translate** again retries just those. Check the
 speed shown for your PC before choosing a large model.
@@ -168,15 +169,15 @@ runs; see [Switching models](live-translation.md#switching-models).
 ## 6. Fix a line
 
 - **While playing:** leave **Auto fix** on (beside **Translate** on the game
-  page; it uses **Active Translation Monitoring**, Settings → Playing games). Untranslated text you see is translated (in MV and MZ games, together with
+  page; it uses **Active Translation Monitoring**, Settings → Advanced). Untranslated text you see is translated (in MV and MZ games, together with
   the rest of that map or menu) and switches on screen within a few seconds. Lines that
-  failed before are retried with the selected model. The **Auto fixed** and
-  **Queued** tiles count its work (hover **Auto fixed** for this session),
-  and Activity lists anything it couldn't translate. See
+  failed before are retried with the selected model. The progress bar counts
+  its work in the **Screen** section (with queued and failed counts at the
+  right), and **Activity** lists anything it couldn't translate. See
   [Auto fix](live-translation.md#auto-fix).
 - **In the editor:** choose **Edit translations…** from the game page's **⋯**
-  menu. Search for the line, choose **Edit**, type your fix, and
-  **Mark reviewed**. Press **Translate** again to apply your edits to the
+  menu. Search for the line, type your fix, and press **Save**. Press
+  **Translate** again to apply your edits to the
   working copy. See [Edit translations](editor.md).
 
 A reviewed or hand-edited line is never replaced by a later Translate.

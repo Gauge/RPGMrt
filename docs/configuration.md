@@ -16,6 +16,7 @@ legacy per-game maps, it keeps the previous file as `config.json.v4.bak`
 | `connections` | absent | Saved endpoint profiles. Each records `id`, `name`, `address`, `model`, optional `has_key` (a boolean), and optional `price_per_million` (USD, applied to input and output equally). The key itself is in the OS keychain. |
 | `active_connection` | absent | ID of the saved profile used when `translator` is `"endpoint"`. |
 | `source_language`, `target_language` | `auto`, `English` | Auto samples the game and tries the local language identifier first. If it abstains, RPGT can ask a general chat model or prompt you to choose the source. If the source and target match, Translate skips the run. |
+| `ui_language` | absent (follow system) | GUI interface language as a BCP-47 tag (for example `en`, `ja`, `zh-Hans`, `pt-BR`). Absent follows the OS language with BCP-47 fallback to `en`. Changed from the top-bar globe menu; never changes `source_language`, `target_language`, or any game's pair. |
 | `endpoint_translation_only` | false | Set to true if an endpoint alias hides a translation-only model. Such models never get a source-identification prompt. Known translation-only model names are recognized automatically. |
 | `proton` | `""` (newest installed) | the one Proton every game launches under; a bare name is looked up among Steam's installs, a path is used as given |
 | `gamescope` | false | run inside gamescope, which a few NW.js builds need to map a window at all |
@@ -29,25 +30,25 @@ legacy per-game maps, it keeps the previous file as `config.json.v4.bak`
 | `plugin_commands` | `[]` | plugin commands whose arguments hold text: `{"command": "…", "display_args": [i]}`; common commands ship in a stock table read out of plugin bodies |
 | `display_variables` | `[]` | variable ids whose Control-Variables Script operands store text the game draws through `\v[id]` (only whole-single-literal operands are ever rewritten) |
 | `library_paths` | Linux: `["~/.steam/steam/steamapps/common/RPGM_games"]`. Windows: Steam's `steamapps\common` folder when Steam is installed (`SteamPath` under `HKCU\Software\Valve\Steam`), otherwise `[]` | Folders scanned by the GUI and `library`. An empty list disables discovery. When this key is absent, the old `library_path` is read as a one-item list. Editing the folders in Settings replaces that legacy key. |
-| `measure_coverage` | true | **Active Translation Monitoring** (Settings → Playing games; the key keeps its original name): start the [screen-text monitor](observe.md) when launching a game from the GUI. [Auto fix](live-translation.md#auto-fix) starts it for its own sessions even when this is off. |
-| `auto_fix_default` | true | **Auto fix by default**: a game with no choice of its own starts with [Auto fix](live-translation.md#auto-fix) on once it has any translation, and a Unity game from the start. |
+| `measure_coverage` | true | **Active Translation Monitoring** (Settings → Advanced; the key keeps its original name): start the [screen-text monitor](observe.md) when launching a game from the GUI. [Auto fix](live-translation.md#auto-fix) starts it for its own sessions even when this is off. |
+| `auto_fix_default` | true | **Auto fix for new games** (Settings → Games): a game with no choice of its own starts with [Auto fix](live-translation.md#auto-fix) on once it has any translation, and a Unity game from the start. |
 | `translator` | `"endpoint"` | Select the active connection, or use `{"managed":"catalogue-id"}` for a managed model, or `{"managed":"user-…"}` for a GGUF added under [Bring your own model](local-hosting.md#bring-your-own-model). When absent, the old `managed_model` key still selects its catalogue model. |
 | `improve_model` | ignored | Removed after 1.0.0: one model does everything, so the selected `translator` also does Auto fix's retries and the editor's Improve and judge. A key left by 1.0.0 is ignored and kept as it is; it is never read or turned into the translator. |
 | `translation_gpu` | auto | Managed translation device. Accepts `auto`, `cpu`, or a GPU ID from `rpgt hardware`. |
 | `game_gpu` | auto | Linux game display device. Accepts `auto` or a GPU ID from `rpgt hardware`. |
 | `cpu_only` | false | Legacy CPU-only setting for managed models. Read if `translation_gpu` is absent. |
-| `system_check_popup` | true | **Show a popup when something is missing** (Settings → System check). The popup's **Don't show again** sets it to false. |
+| `system_check_popup` | true | **Notify when missing** (Settings → System check). The popup's **Don't show again** sets it to false. |
 | `system_check_seen` | absent | The missing items the user last dismissed in the system-check popup, as item keys (`["proton", …]`). The popup does not repeat for the same set; it is cleared once nothing is missing. See [Platforms](platforms.md#system-check). |
 | `setup_completed` | absent | Marks a completed or skipped first-run wizard. The wizard appears when `config.json` is absent. |
 | `accepted_licences` | absent | Model licences you accepted, with their terms, link and date. |
-| `text_fit_enabled`, `text_fit_single_line`, `text_fit_multi_line`, `text_fit_messages`, `text_fit_min_font_size` | true, true, true, false, 8 px | Text fitting. Set **Smallest font size** under **Playing games** or set `text_fit_min_font_size` to a whole number from 8 through 96. Earlier configs use 8 px when the key is absent and retain explicitly chosen sizes within this range. See [Text fitting](text-fit.md). |
-| `copy_mode_default` | false | **Write new games into a game copy** (Settings → Playing games). Off: new MV and MZ games use load-time translation, with the [translation file](translation-file.md) beside the game's executable and a thin working copy. On: new games get a full working copy with the translations written into its files. Each game remembers its own choice; changing this never switches a game that already has one. |
+| `text_fit_enabled`, `text_fit_single_line`, `text_fit_multi_line`, `text_fit_messages`, `text_fit_min_font_size` | true, true, true, false, 8 px | Text fitting. Set **Smallest font size** under **Settings → Translation** (**Text fitting**) or set `text_fit_min_font_size` to a whole number from 8 through 96. Earlier configs use 8 px when the key is absent and retain explicitly chosen sizes within this range. See [Text fitting](text-fit.md). |
+| `copy_mode_default` | false | **Full copy for new games** (Settings → Games). Off: new MV and MZ games use load-time translation, with the [translation file](translation-file.md) beside the game's executable and a thin working copy. On: new games get a full working copy with the translations written into its files. Each game remembers its own choice; changing this never switches a game that already has one. |
 | `games` | absent | One record per game key. The optional `mode` is `"load_time"`, `"draw_time"` or `"copy"`. Set it from the game page's **⋯** menu or with `--mode` on `translate`, `inject` and `launch`. The optional `auto_fix` boolean is set by the game page toggle. Omitted choices inherit the existing working copy's mode or the applicable default. Engines without load-time translation always use a game copy. |
-| `translation_mode` | absent | Overrides every game's choice when set by hand: `"copy"` writes translations into the working copy's files; `"load_time"` keeps them in the translation file and leaves the copy's data files original; `"draw_time"` uses the same file and copy, but changes nothing in the game's memory and applies every translation where text is drawn ([The translation file](translation-file.md#translate-on-screen-only)). |
-| `unity_il2cpp` | false | **Unity IL2CPP games** (Settings → Playing games): play and translate Unity games built with IL2CPP. RPGT then downloads another BepInEx (34 MB, from builds.bepinex.dev), and the game's first start takes longer and downloads Unity's base libraries (from unity.bepinex.dev). |
+| `translation_mode` | absent | Overrides every game's choice when set by hand: `"copy"` writes translations into the working copy's files; `"load_time"` keeps them in the translation file and leaves the copy's data files original; `"draw_time"` uses the same file and copy, but changes nothing in the game's memory and applies every translation where text is drawn ([The translation file](translation-file.md#change-text-on-draw)). |
+| `unity_il2cpp` | false | **Unity IL2CPP games** (Settings → Games): play and translate Unity games built with IL2CPP. RPGT then downloads another BepInEx (34 MB, from builds.bepinex.dev), and the game's first start takes longer and downloads Unity's base libraries (from unity.bepinex.dev). |
 | `working_copy` | absent | Overrides how working copies are built when set by hand: `"thin"` clones or hard-links what the game only reads, `"full"` copies every file (clones still apply). Without it, load-time translation and Unity games get a thin copy, and other games a full one. |
 | `text_backstop_enabled` | `true` | Apply cached runtime text substitutions when drawing. Re-inject to apply a setting change. |
-| `keep_activity_log` | true | Save typed Activity events locally, including any game text they contain. Set under **Settings → Activity**. |
+| `keep_activity_log` | true | Save typed Activity events locally, including any game text they contain. Set under **Settings → Activity and storage**. |
 | `activity_keep_days`, `activity_keep_mb` | 30, 200 | Maximum age in days since a session started and total size of saved Activity logs in MB (1 MB = 1,000,000 bytes). RPGT prunes the oldest saved sessions first and keeps files still being written. |
 | `trace_api` | false | also dump the raw body of every API call to the log — see *What a call is doing* below |
 
@@ -57,7 +58,7 @@ old mode flags are true, the game copy choice wins.
 
 ## Expert translation overrides
 
-Settings → Advanced offers request logging for troubleshooting. RPGT
+**Settings → Advanced** offers **Request logging** for troubleshooting. RPGT
 chooses translation settings automatically. Self Host uses its [model
 profiles](local-hosting.md). Local and External use the defaults below unless
 you supply an override in `config.json`. Existing overrides are preserved
@@ -68,7 +69,7 @@ when the GUI saves other settings.
 | `batch_strings`, `batch_chars` | 40, 4500 | Limits on strings and source characters per batch. |
 | `parallel_requests` | 16 | Maximum in-flight batches (1–64). Each run starts at one. RPGT increases concurrency as successful throughput rises and backs off on rate limits, latency increases or errors. |
 | `temperature`, `timeout` | 0.3, 600 | Request sampling temperature and time-out in seconds (minimum 30). |
-| `no_thinking`, `thinking_effort` | false, `"xhigh"` | The **Thinking** menu in **Translator → In use** edits these shared settings when a connection's control has been measured. **Off** sets `no_thinking` and keeps the saved level. Choosing a level or **On** clears that override. **On** uses the default if the saved level is off. The file also accepts `"off"` (or `"none"`), `"minimal"`, and `"max"`. A verified budget control uses `"low"` through `"xhigh"`. Tuned models manage thinking themselves. Source-language detection always requests thinking off. |
+| `no_thinking`, `thinking_effort` | false, `"xhigh"` | The **Thinking** column on **Translator → Local** and **External** saves a per-connection choice (default **Off**) whenever a model's control has been measured, and syncs these settings for the active connection. Existing configs keep their current choice for the connection in use. The file also accepts `"off"` (or `"none"`), `"minimal"`, and `"max"`. A verified budget control uses `"low"` through `"xhigh"`. Tuned models manage thinking themselves. Source-language detection always requests thinking off. |
 | `max_tokens` | null | Legacy endpoint cap for non-translation requests that have no stage cap. The retry ladder raises a cap for empty replies at a token limit. |
 
 On first read, a config with the v1 endpoint fields `api_url`, `api_key` or
@@ -117,7 +118,7 @@ error when the operation needs the saved source language.
 
 ## Playing games
 
-Gamescope settings are under **Settings → Playing games**. When gamescope
+Gamescope settings are under **Settings → Playing**. When gamescope
 isn't installed, the controls are unavailable and a launch with `gamescope`
 on starts a normal window instead, with a one-time notice. Existing width,
 height and refresh values use the nearest offered mode when they fall outside
@@ -136,7 +137,7 @@ recovers completed records and marks the session as ended unexpectedly.
 Activity stays on this machine and follows its own setting independently
 of `trace_api`.
 
-**Keep the activity log between sessions** controls saving on the current
+**Keep activity between sessions** controls saving on the current
 and future runs. Turning it off preserves previously saved sessions and
 keeps the live log available. Turning it back on saves subsequent events.
 **Delete saved activity** asks for confirmation and removes existing saved
@@ -167,6 +168,10 @@ use it so they can never touch the real cache.
 `RPGMRT_RENDERER` (`glow` or `wgpu`) chooses which renderer the window tries
 first, and on Windows `WGPU_BACKEND` (`dx12`, `vulkan`, `gl`) picks the wgpu
 backend. See [The window](platforms.md#the-window).
+
+`RPGT_UI_LANGUAGE` overrides `ui_language` and the OS language for the GUI (for
+example `RPGT_UI_LANGUAGE=en-XA` in debug builds for pseudo-locale testing and
+screenshot capture).
 
 ### Library scan summaries
 

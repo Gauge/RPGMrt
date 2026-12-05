@@ -8,7 +8,7 @@ pub(super) use model::Sources;
 pub use model::{EditorModel, Filter};
 pub(super) use view::{Editor, UndoHistory};
 
-#[cfg(all(debug_assertions, not(test)))]
+#[cfg(any(debug_assertions, test))]
 mod preview;
-#[cfg(all(debug_assertions, not(test)))]
+#[cfg(any(debug_assertions, test))]
 pub(super) use preview::stage;
