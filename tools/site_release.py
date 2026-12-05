@@ -15,7 +15,11 @@ def fill(page, release):
     version = release["tag_name"].removeprefix("v")
     facts = {}
     for system, suffix in PACKAGES.items():
-        asset = next(a for a in release["assets"] if a["name"].endswith(suffix))
+        name = f"rpgt-{version}{suffix}"
+        matches = [asset for asset in release["assets"] if asset["name"] == name]
+        if len(matches) != 1:
+            raise ValueError(f"the latest release must include exactly one {name}")
+        asset = matches[0]
         facts[system] = f"Free, version {version}, {round(asset['size'] / 1e6)} MB"
         page, links = re.subn(
             rf'(data-os="{system}"[^>]*? href=")[^"]*',

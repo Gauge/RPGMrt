@@ -1,9 +1,9 @@
 //! Observer feed tests: HTTP parsing, recording, serving, plugin install.
 
-use rpgmrt::engine::mvmz::PLUGIN_JS;
+use rpgt::engine::mvmz::PLUGIN_JS;
 #[cfg(target_os = "linux")]
-use rpgmrt::engine::mvmz::PLUGIN_NAME;
-use rpgmrt::observe::*;
+use rpgt::engine::mvmz::PLUGIN_NAME;
+use rpgt::observe::*;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 fn tempdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
-        "rpgmrt-observe-{tag}-{}-{}",
+        "rpgt-observe-{tag}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -392,7 +392,7 @@ fn observer_fixture(tag: &str, script: &str) -> (PathBuf, PathBuf, PathBuf) {
 
 #[cfg(target_os = "linux")] // Uses the recording Proton shell harness.
 fn observe_command(home: &std::path::Path, game: &std::path::Path) -> std::process::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"));
     command
         .env("RPGMRT_HOME", home)
         .arg("observe")
@@ -468,7 +468,7 @@ printf '{"v":1,"run":"%s","kind":"alert","message":"Synthetic modal text","scene
             );
         }
     }
-    let saved = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let saved = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", &home)
         .args(["activity", "--show", "last", "--type", "gameplay"])
         .output()
@@ -488,7 +488,7 @@ printf '{"v":1,"run":"%s","kind":"alert","message":"Synthetic modal text","scene
     let inode = std::fs::metadata(&lock).unwrap().ino();
     let legacy = copy.join(".rpgmrt-observe.lock");
     std::fs::write(&legacy, []).unwrap();
-    let rebuilt = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let rebuilt = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", &home)
         .args(["inject", "--fresh", "--lang", "Japanese"])
         .arg(&game)
@@ -665,7 +665,7 @@ fi
     std::fs::write(&list, raw.replace("\"status\": false", "\"status\": true")).unwrap();
     std::fs::write(copy.join(".rpgmrt-observe-active"), "stale").unwrap();
 
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", &home)
         .env("RPGMRT_OBSERVE", "stale")
         .arg("launch")
@@ -1005,10 +1005,10 @@ JSON
     std::fs::create_dir(&cache_dir).unwrap();
     let cache = serde_json::json!({
         "$version": 2,
-        rpgmrt::rpgmaker::text_key("Preparations are complete."): {
+        rpgt::rpgmaker::text_key("Preparations are complete."): {
             "t": "Ready", "meta": {"pass":"manual","reviewed":true}
         },
-        rpgmrt::rpgmaker::text_key("The lights go out at midnight."): {
+        rpgt::rpgmaker::text_key("The lights go out at midnight."): {
             "t": "The English title stays for this edition.", "meta": {"pass":"manual","reviewed":true}
         },
     });
@@ -1050,12 +1050,12 @@ JSON
         "We should wait here until the rain finally stops.",
     ]
     .into_iter()
-    .map(rpgmrt::rpgmaker::text_key)
+    .map(rpgt::rpgmaker::text_key)
     .collect();
     assert_eq!(queue["pending"], serde_json::json!(pending));
 
     let coverage = |extra: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .env("RPGMRT_HOME", &home)
             .arg("coverage")
             .arg(&game)
@@ -1136,7 +1136,7 @@ fi
         String::from_utf8(out.stdout).unwrap()
     };
     let scan = || {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .env("RPGMRT_HOME", &home)
             .arg("literals")
             .arg(&game)
@@ -1194,16 +1194,16 @@ fn a_script_sighting_uses_the_range_of_the_whole_command() {
     let where_ =
         serde_json::json!({"kind":"common_event","common":2,"cmd":4,"cmd_end":6,"code":355});
     assert_eq!(
-        rpgmrt::observe::where_text(&where_),
+        rpgt::observe::where_text(&where_),
         "common_event 2 · command 4..=6 · code 355"
     );
     assert_eq!(
-        rpgmrt::observe::where_hint(&where_).as_deref(),
+        rpgt::observe::where_hint(&where_).as_deref(),
         Some("data/CommonEvents.json → [2].list[4..=6]")
     );
     let old_snapshot = serde_json::json!({"kind":"common_event","common":2,"cmd":4,"code":355});
     assert_eq!(
-        rpgmrt::observe::where_hint(&old_snapshot).as_deref(),
+        rpgt::observe::where_hint(&old_snapshot).as_deref(),
         Some("data/CommonEvents.json → [2].list[4]")
     );
 }
@@ -1223,7 +1223,7 @@ cp "$RPGMRT_HOME/comment-feed.jsonl" rpgmrt-observe.jsonl
     let unseen = "This text is never drawn.";
     let duplicate = "Check the cellar.";
     let tag = |text: &str| format!("<Choice Help: {text}>");
-    let source = |lines: &[&str]| rpgmrt::rpgmaker::text_key(&serde_json::json!(lines).to_string());
+    let source = |lines: &[&str]| rpgt::rpgmaker::text_key(&serde_json::json!(lines).to_string());
     let event = serde_json::json!({"events":[null,{"pages":[{"list":[
         {"code":108,"parameters":["TODO: The guard page needs work."]},
         {"code":408,"parameters":[tag(first)]},
@@ -1262,7 +1262,7 @@ cp "$RPGMRT_HOME/comment-feed.jsonl" rpgmrt-observe.jsonl
         2
     );
     let scan = || {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .env("RPGMRT_HOME", &home)
             .arg("scan")
             .arg(&game)

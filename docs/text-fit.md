@@ -65,9 +65,9 @@ lines, the plugin wraps first. Stock MV help also wraps within its contents
 bitmap when its caller omits the width. Single-row battle log, choice, and name windows
 still fit within their row. Message windows wrap within the space beside the
 face and use the engine's own pagination. If text still exceeds the box,
-RPGMrt shrinks the font. **Smallest font size** under **Settings → Playing
+RPGT shrinks the font. **Smallest font size** under **Settings → Playing
 games → Text fitting** defaults to **8 px**. Raising it sets a higher floor.
-RPGMrt uses the floor as a hard limit when shrinking and removes the former
+RPGT uses the floor as a hard limit when shrinking and removes the former
 two-pixel emergency allowance. Smaller fonts set by the game keep their
 authored size. With message height fitting enabled, the plugin also shrinks
 a page that still needs more vertical space.
@@ -75,10 +75,10 @@ a page that still needs more vertical space.
 A plain label can use two lines if both fit inside its original line-height
 box, first at Unicode line breaks and then, after shrinking, inside a long
 alphabetic run. Combining marks, numbers and punctuation stay intact.
-The observer retains the label as one logical string. RPGMrt always draws
+The observer retains the label as one logical string. RPGT always draws
 the complete wording and never abbreviates a label.
 
-After wrapping and shrinking, RPGMrt can narrow the letters of text that
+After wrapping and shrinking, RPGT can narrow the letters of text that
 still exceeds its width. It uses the stricter threshold from both display
 scales in the [legibility study](text-fit-study.md), with a 100% limit for
 all scripts through 10 px. Between sampled sizes it uses the next smaller
@@ -94,14 +94,14 @@ it at the actual drawn size. At a higher floor, if the allowed squeeze
 still leaves text too wide, the same clipping rule applies. The diagnostic
 reports this as **overflow at limits**.
 
-RPGMrt can widen the generic speaker-name box above the message window to
+RPGT can widen the generic speaker-name box above the message window to
 fit a translated name. It caps the box at the width of the message
 window and uses the engine's own placement to keep the left, centre, or right
 anchor. The runtime checks the sizing and placement methods on MZ's
 `Window_NameBox` and MV's YEP_MessageCore `Window_NameBox` against verified
 stock implementations. If another plugin changes those methods, the box
-keeps its size and RPGMrt fits the text within it. This is the only
-layout element RPGMrt resizes.
+keeps its size and RPGT fits the text within it. This is the only
+layout element RPGT resizes.
 
 Plain window draws fit against the remaining width of the bitmap and the
 fixed contents viewport. TextFit uses the canvas font metrics when available,
@@ -169,7 +169,7 @@ exactly once. A label followed by a colon and a live number can supply a
 numeric slot when the answer preserves that number. The rest of the source
 line anchors the match, and substitutions apply only to rendered text.
 
-At inject time, RPGMrt looks up observed source text in the selected pair's
+At inject time, RPGT looks up observed source text in the selected pair's
 cache. It reads captured draw arguments from the pair's screen-monitor history.
 A usable cached answer can replace any observed source-language draw. This
 covers plugin draws that reuse a string also extracted from the database or a
@@ -248,7 +248,7 @@ the data and with lower priority.
 Candidates are string literals in the enabled plugins and in Script commands
 (codes 355 and 655, joined as the engine runs them), plugin parameters the
 extractor did not take, and CSV, JSON or TXT files in the data folder that a
-plugin names. The `rpgmrt literals` lexer reads the code. Text already
+plugin names. The `rpgt literals` lexer reads the code. Text already
 extracted, asset file names, ASCII identifiers, identifier lists, and
 literals used only for `console` output, an `Error` or a comparison are left
 out.
@@ -268,7 +268,7 @@ eight slots, and two slots may not touch.
   current message page, windows whose recorded draws changed, and PIXI
   labels ([live translation](live-translation.md)).
 
-`rpgmrt lookahead-measure <batch>` (hidden) reports, from a finished
+`rpgt lookahead-measure <batch>` (hidden) reports, from a finished
 diagnostics batch, the runtime-only sightings these candidates cover and the
 share of candidates that no draw matched.
 
@@ -286,3 +286,27 @@ The optional `debug_bridge.json` marker can set `inspectPort` on supported
 NW.js versions. The inspector always binds to `127.0.0.1`. This keeps the
 existing local QA tooling available with a fixed loopback address. The
 human-readable `debug_bridge.status` begins with `[v1]`.
+
+## Unity games
+
+`RPGTTranslate.dll` does this in the running game, and only for translated text (`unity/RPGTTranslate/Fit.cs`, `Fonts.cs`).
+
+**Fit.** Text larger than its place is drawn smaller. The place is the text's own rectangle or the button around it, as far as it is on the screen. Short texts in one row or column that are built alike, such as a menu, share one size. The game's next text gets its own size back.
+- The text is never changed or cut.
+- The smallest size is the one in **Settings**, 8 px by default. It is for a screen 624 px high, in proportion on larger ones. Text inside a 3D scene shrinks to half.
+- What still doesn't fit is drawn whole, and the activity log names it after the game.
+- The **Text fitting** settings apply from the next Play. Message windows have no setting of their own here.
+
+**Fonts.** The game's own font always comes first. Play also puts RPGT's font for the target language in the copy, for characters the game's font lacks:
+
+| Target script | TextMesh Pro | Older Unity text |
+|---|---|---|
+| Latin, Cyrillic | RPGT's font. Can mix with a Japanese font's wide Cyrillic letters | The system's fonts |
+| Han, kana, Hangul | RPGT's font | The system's fonts |
+| Thai | RPGT's font. Stacked marks can touch | The system's fonts |
+| Arabic, Hebrew | RPGT's font | The system's fonts |
+| Others | Only what the game's font has | The system's fonts |
+
+Proton brings the system's fonts with it. TextMesh Pro versions that can't make a font while running keep only the game's.
+
+**Arabic and Hebrew.** Unity's text neither joins Arabic letters nor puts right-to-left text in order, so the plugin does both as it draws (`Rtl.cs`). Saved and sent text stays in normal order. Text keeps the game's alignment. In UI Toolkit, text that wraps has its lines in the wrong order.

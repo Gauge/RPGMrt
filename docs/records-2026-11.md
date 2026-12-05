@@ -503,7 +503,7 @@ The limit is measured, on text whose kind is known: the database labels
 above and the database and event text that isn't a label, counting only
 one-line strings without sentence punctuation, which are the ones the limit
 decides. The study reads only lengths and kinds, never the text
-(`label_threshold_study` in `src/engine/mvmz/loadtime_plugins.rs`):
+(`label_threshold_study` in `crates/core/src/engine/mvmz/loadtime_plugins.rs`):
 
 Widths are in columns. The candidates are the one-line strings without
 sentence punctuation. "Prose" is the database's descriptions, profiles and

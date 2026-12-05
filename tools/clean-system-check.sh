@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Clean-system check: run RPGMrt's system check and a CLI launch in a
-# container that has no Steam, Proton, gamescope, Bubblewrap or display, then
+# Clean-system check: run RPGT's system check and a CLI launch in a
+# container that has no Steam, Proton or gamescope, then
 # in one whose home holds a Flatpak Steam layout with a recording Proton.
 #
 #   tools/clean-system-check.sh [--binary PATH] [--image IMAGE]
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-binary="$root/target/debug/rpgmrt"
+binary="$root/target/debug/rpgt"
 image="registry.fedoraproject.org/fedora-minimal:latest"
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -22,12 +22,12 @@ while [[ $# -gt 0 ]]; do
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
 if [[ ! -x $binary ]]; then
-    (cd "$root" && cargo build --bin rpgmrt)
+    (cd "$root" && cargo build --bin rpgt)
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/rpgmrt-clean-system.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rpgt-clean-system.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-install -m 755 "$binary" "$work/rpgmrt"
+install -m 755 "$binary" "$work/rpgt"
 
 # A synthetic Windows-build MZ game (G5: no real game content).
 game="$work/game/Fixture"
@@ -40,9 +40,9 @@ run() { # name, home setup script
     local name=$1 setup=$2
     echo "== $name"
     podman run --rm --network none --userns keep-id \
-        -e HOME=/home/tester -e RPGMRT_HOME=/home/tester/rpgmrt \
+        -e HOME=/home/tester -e RPGMRT_HOME=/home/tester/rpgt \
         -e PATH=/usr/local/bin:/usr/bin -e DISPLAY= -e WAYLAND_DISPLAY= \
-        -v "$work/rpgmrt:/usr/local/bin/rpgmrt:ro,z" \
+        -v "$work/rpgt:/usr/local/bin/rpgt:ro,z" \
         -v "$work/game:/games:ro,z" \
         --tmpfs /home/tester:rw,exec,mode=1777 \
         "$image" sh -c "
@@ -50,12 +50,12 @@ run() { # name, home setup script
             mkdir -p \$RPGMRT_HOME
             echo '{\"source_language\":\"Japanese\",\"target_language\":\"English\",\"gamescope\":true}' >\$RPGMRT_HOME/config.json
             $setup
-            echo '-- rpgmrt system-check'
-            rpgmrt system-check
-            echo '-- rpgmrt inject'
-            rpgmrt inject /games/Fixture --target English >/dev/null || exit 3
-            echo '-- rpgmrt launch'
-            rpgmrt launch /games/Fixture; echo \"exit \$?\"
+            echo '-- rpgt system-check'
+            rpgt system-check
+            echo '-- rpgt inject'
+            rpgt inject /games/Fixture --target English >/dev/null || exit 3
+            echo '-- rpgt launch'
+            rpgt launch /games/Fixture; echo \"exit \$?\"
             if [ -f /home/tester/proton-record ]; then echo '-- proton was called with:'; cat /home/tester/proton-record; fi
         " 2>&1 | tee "$work/$name.log"
 }
@@ -81,8 +81,6 @@ refuse() {
 run bare ":"
 expect bare "[missing] Proton isn't installed" "Proton reported missing"
 expect bare "[missing] Gamescope isn't installed" "gamescope reported missing"
-expect bare "[missing] Bubblewrap isn't installed" "Bubblewrap reported missing"
-expect bare "[missing] No X11 display" "display reported missing"
 expect bare "Install guide: docs/install-guide.md#proton" "guide link"
 expect bare "Proton isn't installed. Install Steam with Proton, or GE-Proton" "launch gives the plain reason"
 refuse bare "--proton" "no CLI-style Proton advice"

@@ -25,7 +25,7 @@ impl Fixture {
     fn with_endpoint(address: &str, model: &str, source_lang: &str, trace: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "rpgmrt-translate-{}-{}",
+            "rpgt-translate-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
@@ -70,7 +70,7 @@ impl Fixture {
     }
 
     fn translate(&self, game: &Path) -> (bool, String) {
-        self.translate_command(game, &mut Command::new(env!("CARGO_BIN_EXE_rpgmrt")))
+        self.translate_command(game, &mut Command::new(env!("CARGO_BIN_EXE_rpgt")))
     }
 
     fn translate_command(&self, game: &Path, command: &mut Command) -> (bool, String) {
@@ -82,7 +82,7 @@ impl Fixture {
             .env("NO_PROXY", "127.0.0.1")
             .env("no_proxy", "127.0.0.1")
             .output()
-            .expect("run rpgmrt");
+            .expect("run rpgt");
         (
             out.status.success(),
             format!(
@@ -94,7 +94,7 @@ impl Fixture {
     }
 
     fn editor_status(&self, game: &Path, status: &str) -> Vec<Value> {
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("edit")
             .arg(game)
             .args(["--list", "--filter", status])
@@ -116,7 +116,7 @@ impl Fixture {
     fn working_text(&self, game: &Path) -> Vec<String> {
         let cfg: Value =
             serde_json::from_slice(&fs::read(self.home.join("config.json")).unwrap()).unwrap();
-        let target = rpgmrt::lang::canonical_lang_key(cfg["target_language"].as_str().unwrap());
+        let target = rpgt::lang::canonical_lang_key(cfg["target_language"].as_str().unwrap());
         map_text(&self.home.join("games").join(format!(
             "{}.{target}",
             game.file_name().unwrap().to_string_lossy()
@@ -128,7 +128,7 @@ impl Fixture {
             .unwrap()
             .lines()
             .map(|line| {
-                let event = rpgmrt::telemetry::parse_event(line.as_bytes()).unwrap();
+                let event = rpgt::telemetry::parse_event(line.as_bytes()).unwrap();
                 assert_eq!(event["v"], 1, "{name}");
                 event
             })
@@ -247,7 +247,7 @@ fn refill_preserves_requests_and_translations_while_a_peer_is_slow() {
         bodies.sort();
         (text, bodies, overlapped)
     };
-    let candidate = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_rpgmrt"));
+    let candidate = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_rpgt"));
     let (text, bodies, overlapped) = run(2, candidate);
     assert!(overlapped >= 2, "refill only dispatched {overlapped} peers");
     let (serial_text, serial_bodies, serial_overlap) = run(1, candidate);
@@ -323,7 +323,7 @@ fn structural_garbage_retries_and_replaces_an_old_cached_answer() {
     let fixture = Fixture::new(&server, "Japanese", false);
     let game = fixture.game("StructuralGarbage", &[SOURCE]);
 
-    let mut cache = rpgmrt::cache::TranslationCache::at(
+    let mut cache = rpgt::cache::TranslationCache::at(
         fixture.home.join("cache/japanese_english.json"),
         "Japanese",
         "English",
@@ -335,7 +335,7 @@ fn structural_garbage_retries_and_replaces_an_old_cached_answer() {
     let (ok, out) = fixture.translate(&game);
     assert!(ok && out.contains("0 cached, 1 pending"), "{out}");
     assert_eq!(fixture.working_text(&game), [TARGET]);
-    let activity = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let activity = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["activity", "--show", "last"])
         .env("RPGMRT_HOME", &fixture.home)
         .output()
@@ -420,7 +420,7 @@ fn mv_restores_letter_escape_boundaries_for_the_active_parser() {
     assert!(ok, "{output}");
     let working = fixture.working_text(&game);
     assert_eq!(working[1..], ANSWERS, "{output}");
-    let cache = rpgmrt::cache::TranslationCache::at(
+    let cache = rpgt::cache::TranslationCache::at(
         fixture.home.join("cache/japanese_english.json"),
         "Japanese",
         "English",
@@ -526,7 +526,7 @@ fn mv_name_boxes_reuse_actor_translation_without_reasking_cached_dialogue() {
     )
     .unwrap();
     let cache_path = fixture.home.join("cache/japanese_english.json");
-    let mut cache = rpgmrt::cache::TranslationCache::at(cache_path, "Japanese", "English").unwrap();
+    let mut cache = rpgt::cache::TranslationCache::at(cache_path, "Japanese", "English").unwrap();
     cache.put(SPOKEN, LEGACY);
     cache.put_with_meta(
         "エミ",
@@ -535,7 +535,7 @@ fn mv_name_boxes_reuse_actor_translation_without_reasking_cached_dialogue() {
     );
     cache.flush().unwrap();
     let inject = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("inject")
             .arg(&game)
             .env("RPGMRT_HOME", &fixture.home)
@@ -582,7 +582,7 @@ fn mv_name_boxes_reuse_actor_translation_without_reasking_cached_dialogue() {
 
 #[test]
 fn endpoint_parallelism_publishes_out_of_order_replies_and_backs_off_on_429() {
-    use rpgmrt::activity::{ActivityKind, AiEvent, AppEvent, Store, Warnings};
+    use rpgt::activity::{ActivityKind, AiEvent, AppEvent, Store, Warnings};
     use std::collections::BTreeSet;
 
     let mut script = standard_script();
@@ -997,7 +997,7 @@ fn auto_detects_each_game_and_records_each_call_once() {
     let a = fixture.game("GameA", &[SOURCE]);
     let b = fixture.game("GameB", &[OTHER]);
     let inject = |game: &Path| {
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("inject")
             .arg(game)
             .env("RPGMRT_HOME", &fixture.home)
@@ -1012,7 +1012,7 @@ fn auto_detects_each_game_and_records_each_call_once() {
         .join("cache/unknown_english.json.lock")
         .exists());
     let library = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(["library", "--path"])
             .arg(&fixture.root)
             .env("RPGMRT_HOME", &fixture.home)
@@ -1115,20 +1115,30 @@ fn detection_is_counted_once_in_the_api_ledger() {
 #[test]
 fn model_discovery_falls_back_to_api_key_and_rejects_http_error_json() {
     if let Some(game_path) = std::env::var_os("RPGMRT_AUTH_TEST_GAME") {
-        let game = rpgmrt::detect::Game::detect(game_path.to_str().unwrap()).unwrap();
-        let mut cfg = rpgmrt::config::try_load_config().unwrap();
+        let game = rpgt::detect::Game::detect(game_path.to_str().unwrap()).unwrap();
+        let mut cfg = rpgt::config::try_load_config().unwrap();
         cfg.insert("api_key".into(), "fixture-key".into());
-        let scan = rpgmrt::flow::scan_cfg(&cfg, &game).unwrap();
+        let scan = rpgt::flow::scan_cfg(&cfg, &game).unwrap();
         let mut lines = Vec::new();
-        let stats = rpgmrt::pipeline::translate_game(
+        let ctl = rpgt::pipeline::Ctl::silent();
+        let mut ready = Vec::new();
+        let stats = rpgt::pipeline::translate_game_ctl(
             &game,
             &mut cfg,
             scan.as_ref(),
             None,
             false,
-            &mut |line| lines.push(line.to_owned()),
+            &mut |line| {
+                lines.push(line.to_owned());
+                if lines.iter().any(|line| line.starts_with("Scan complete")) {
+                    ready.push(ctl.snapshot().total);
+                }
+            },
+            &ctl,
         )
         .unwrap();
+        // The bar of the finished scan doesn't stay while the translator gets ready.
+        assert_eq!(ready[0], 0);
         assert_eq!(stats.translated, 1);
         assert!(lines
             .iter()
@@ -1187,7 +1197,7 @@ fn list_models_falls_back_to_tags_after_forbidden_response() {
     script.expect("GET", "/api/tags", |_| Reply::tags());
     let server = script.start();
     assert_eq!(
-        rpgmrt::provider::list_models(&server.url(), "fixture-key")
+        rpgt::provider::list_models(&server.url(), "fixture-key")
             .unwrap()
             .into_iter()
             .map(|model| model.id)
@@ -1223,10 +1233,10 @@ fn configured_model_refresh_uses_the_saved_keychain_and_router_metadata() {
         }
         keyring::set_default_credential_builder(Box::new(FixtureKeychain));
         let stored: serde_json::Map<String, Value> =
-            serde_json::from_slice(&fs::read(rpgmrt::config::config_path()).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(rpgt::config::config_path()).unwrap()).unwrap();
         assert!(!stored.contains_key("api_key"));
-        let cfg = rpgmrt::config::Settings::from(stored);
-        let models = rpgmrt::provider::refresh_models(&cfg).unwrap();
+        let cfg = rpgt::config::Settings::from(stored);
+        let models = rpgt::provider::refresh_models(&cfg).unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].id, "router-model");
         assert_eq!(models[0].name.as_deref(), Some("Router Model"));
@@ -1276,15 +1286,15 @@ fn configured_model_refresh_uses_the_saved_keychain_and_router_metadata() {
 
 #[test]
 fn connections_apply_verified_thinking_controls_and_keep_legacy_opt_out() {
-    use rpgmrt::llm::Llm;
-    use rpgmrt::provider::{cached_thinking_support, ThinkingSupport};
+    use rpgt::llm::Llm;
+    use rpgt::provider::{cached_thinking_support, ThinkingSupport};
 
     const CHILD: &str = "RPGMRT_THINKING_ENDPOINT_CHILD";
     const LEVELS: [&str; 9] = [
         "minimal", "low", "medium", "high", "xhigh", "max", "none", "off", "high",
     ];
     if let Ok(mode) = std::env::var(CHILD) {
-        let mut cfg = rpgmrt::config::try_load_config().unwrap();
+        let mut cfg = rpgt::config::try_load_config().unwrap();
         let base = cfg.connection.api_url.as_deref().unwrap();
         assert_eq!(
             cached_thinking_support(base, MODEL).unwrap(),
@@ -1467,11 +1477,11 @@ fn a_catalogue_endpoint_alias_uses_the_native_template_and_pair_restrictions() {
     const CHILD: &str = "RPGMRT_NATIVE_ENDPOINT_CHILD";
     const ALIAS: &str = "plamo-3-translate-2b:latest";
     if let Ok(mode) = std::env::var(CHILD) {
-        let cfg = rpgmrt::config::try_load_config().unwrap();
-        let open = || rpgmrt::llm::Llm::new(&cfg, &mut |_| {});
+        let cfg = rpgt::config::try_load_config().unwrap();
+        let open = || rpgt::llm::Llm::new(&cfg, &mut |_| {});
         let verified = || {
             let cache: Value =
-                serde_json::from_slice(&fs::read(rpgmrt::provider::providers_path()).unwrap())
+                serde_json::from_slice(&fs::read(rpgt::provider::providers_path()).unwrap())
                     .unwrap();
             cache
                 .as_object()
@@ -1504,7 +1514,7 @@ fn a_catalogue_endpoint_alias_uses_the_native_template_and_pair_restrictions() {
         let llm = open().unwrap();
         assert!(open().unwrap().capabilities().template_options);
         assert_eq!(llm.capabilities().max_parallel_requests, 7);
-        let prompt = rpgmrt::runtime::prompt_profile("plamo-3-translate-2b").unwrap();
+        let prompt = rpgt::runtime::prompt_profile("plamo-3-translate-2b").unwrap();
         assert_eq!(
             llm.batch_limits(),
             (prompt.batch_strings, prompt.batch_chars)
@@ -1546,7 +1556,7 @@ fn a_catalogue_endpoint_alias_uses_the_native_template_and_pair_restrictions() {
             }
             Reply::json(200, json!({"data": [entry]}))
         });
-        let sample = rpgmrt::runtime::preflight_samples("japanese").unwrap()[0];
+        let sample = rpgt::runtime::preflight_samples("japanese").unwrap()[0];
         const PROBE_TRANSLATION: &str = "Don't wake the guard who's nodding off.";
         if mode == "transient" {
             script.expect("POST", CHAT, |_| Reply::raw(200, "invalid JSON"));
@@ -1576,7 +1586,7 @@ fn a_catalogue_endpoint_alias_uses_the_native_template_and_pair_restrictions() {
                     script.expect("POST", CHAT, |_| Reply::chat(PROBE_TRANSLATION));
                 }
                 script.expect("POST", CHAT, move |request| {
-                    let english = rpgmrt::runtime::preflight_samples("english").unwrap()[0];
+                    let english = rpgt::runtime::preflight_samples("english").unwrap()[0];
                     assert_eq!(request.user(), english);
                     assert_eq!(
                         request.body["chat_template_kwargs"],
@@ -1896,7 +1906,7 @@ fn capped_batch_discards_all_rows_and_retries_the_halves() {
     let game = fixture.game("CappedHalves", &[SOURCE, SECOND, THIRD, FOURTH]);
     let (ok, out) = fixture.translate_command(
         &game,
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt")).env("RPGMRT_BENCH_BATCH_CAP", "4"),
+        Command::new(env!("CARGO_BIN_EXE_rpgt")).env("RPGMRT_BENCH_BATCH_CAP", "4"),
     );
     assert!(ok && out.contains("1 batch cap hit"), "{out}");
     assert!(out.contains("retrying as two half-size batches"), "{out}");
@@ -1957,7 +1967,7 @@ fn capped_half_reasks_only_its_lines_and_reports_a_persistent_loop() {
     let game = fixture.game("CappedSingles", &[SOURCE, SECOND, THIRD, FOURTH]);
     let (ok, out) = fixture.translate_command(
         &game,
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt")).env("RPGMRT_BENCH_BATCH_CAP", "4"),
+        Command::new(env!("CARGO_BIN_EXE_rpgt")).env("RPGMRT_BENCH_BATCH_CAP", "4"),
     );
     assert!(ok && out.contains("2 batch cap hits"), "{out}");
     assert!(out.contains("model repeated itself"), "{out}");
@@ -2041,7 +2051,7 @@ fn numbered_recovery_obeys_the_batch_cap() {
     let game = fixture.game("CappedNumbered", &[SOURCE, SECOND]);
     let (ok, out) = fixture.translate_command(
         &game,
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt")).env("RPGMRT_BENCH_BATCH_CAP", "4"),
+        Command::new(env!("CARGO_BIN_EXE_rpgt")).env("RPGMRT_BENCH_BATCH_CAP", "4"),
     );
     assert!(ok && out.contains("1 batch cap hit"), "{out}");
     assert_eq!(fixture.working_text(&game), [TARGET, "Watch your step."]);
@@ -2193,7 +2203,7 @@ fn partial_and_failed_strings_are_visible_in_the_live_log() {
     let record: Value = serde_json::from_str(&record).unwrap();
     assert_eq!(record["version"], 1);
     assert_eq!(
-        record["entries"][rpgmrt::rpgmaker::text_key(SECOND)]["status"],
+        record["entries"][rpgt::rpgmaker::text_key(SECOND)]["status"],
         "failed"
     );
     server.finish();
@@ -2282,7 +2292,7 @@ fn menu_echoes_get_one_focused_retry_and_untranslated_items_stay_pending() {
 
 #[test]
 fn japanese_prose_echo_requeues_but_plausible_and_explicit_keeps_resume() {
-    use rpgmrt::{
+    use rpgt::{
         cache::{Entry, Pass, Provenance, TranslationCache},
         rpgmaker::text_key,
     };
@@ -2540,7 +2550,7 @@ fn translate_asks_for_observed_queue_before_other_pending_lines() {
     let queue = pair.join("queue.json");
     fs::write(
         &queue,
-        json!({"v":1, "pending":[rpgmrt::rpgmaker::text_key(queued)]}).to_string(),
+        json!({"v":1, "pending":[rpgt::rpgmaker::text_key(queued)]}).to_string(),
     )
     .unwrap();
     let (ok, out) = fixture.translate(&game);
@@ -2658,7 +2668,7 @@ module.exports = {loadCSVFile};
     ))
     .parse_script(&boa_ast::scope::Scope::new_global(), &mut interner)
     .unwrap();
-    let reinjected = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let reinjected = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .arg("inject")
         .arg(&game)
         .env("RPGMRT_HOME", &fixture.home)
@@ -2703,7 +2713,7 @@ fn install_csv_boot_fixture(fixture: &Fixture, game: &Path) {
 fn check_csv_boot(fixture: &Fixture, game: &Path, line: &str) {
     let mut paths = vec![fixture.root.join("bin")];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let boot = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let boot = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["launch", "--check", "--seconds", "0"])
         .arg(game)
         .env("PATH", std::env::join_paths(paths).unwrap())
@@ -2760,7 +2770,7 @@ fn usk_csv_requires_a_matching_screen_draw_and_uses_the_runtime_backstop() {
     let relfile = "data/nested/hints.csv";
     fs::write(game.join(relfile), &original).unwrap();
     let scan = || {
-        let result = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let result = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("scan")
             .arg(&game)
             .env("RPGMRT_HOME", &fixture.home)
@@ -2779,7 +2789,7 @@ fn usk_csv_requires_a_matching_screen_draw_and_uses_the_runtime_backstop() {
         .home
         .join("observe/coverage")
         .join(key)
-        .join(rpgmrt::lang::cache_file_name("Japanese", "English"));
+        .join(rpgt::lang::cache_file_name("Japanese", "English"));
     fs::create_dir_all(&evidence).unwrap();
     let feed = format!(
         "{}\n",
@@ -2791,7 +2801,7 @@ fn usk_csv_requires_a_matching_screen_draw_and_uses_the_runtime_backstop() {
         json!({
             "v":1, "bytes":feed.len(),
             "measurement":{"distinct":2,"judged":2,"untranslated":2},
-            "diagnostic":[rpgmrt::rpgmaker::text_key(visible), rpgmrt::rpgmaker::text_key(duplicate)]
+            "diagnostic":[rpgt::rpgmaker::text_key(visible), rpgt::rpgmaker::text_key(duplicate)]
         })
         .to_string(),
     )
@@ -2811,7 +2821,7 @@ fn usk_csv_requires_a_matching_screen_draw_and_uses_the_runtime_backstop() {
     assert!(fs::read_to_string(Path::new(copy).join("js/plugins.js"))
         .unwrap()
         .contains(answer));
-    let history = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let history = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["activity", "--show", "last", "--type", "translation"])
         .env("RPGMRT_HOME", &fixture.home)
         .output()
@@ -2908,7 +2918,7 @@ fn translate_observed_displays_without_writing_the_plugin_or_game_state() {
     let cache_dir = fixture.home.join("cache");
     fs::create_dir(&cache_dir).unwrap();
     let pair = cache_dir.join("japanese_english.json");
-    let key = rpgmrt::rpgmaker::text_key;
+    let key = rpgt::rpgmaker::text_key;
     fs::write(
         &pair,
         json!({key(term): "Resume adventure", key(actor): "Ada"}).to_string(),
@@ -3037,7 +3047,7 @@ fn translate_observed_displays_without_writing_the_plugin_or_game_state() {
 
 #[test]
 fn character_pronouns_respect_scenes_review_and_the_resume_cache() {
-    use rpgmrt::rpgmaker::text_key;
+    use rpgt::rpgmaker::text_key;
     const NAME: &str = "ヴェラ";
     const OTHER: &str = "Bryn";
     const FIRST: &str = "荷物を持っていきます。\\V[1]";
@@ -3129,7 +3139,7 @@ fn character_pronouns_respect_scenes_review_and_the_resume_cache() {
     )
     .unwrap();
     let cli = |args: &[&str], tail: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let result = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(args)
             .arg(&game)
             .args(tail)
@@ -3198,7 +3208,7 @@ fn models_test_scores_a_saved_endpoint_using_only_the_selected_synthetic_pair() 
             .unwrap()
             .iter()
             .filter(|item| item["source_language"] == "Japanese")
-            .map(|item| rpgmrt::codes::mask_codes(item["text"].as_str().unwrap()).0)
+            .map(|item| rpgt::codes::mask_codes(item["text"].as_str().unwrap()).0)
             .collect();
         assert_eq!(inputs, expected);
         let markers = regex::Regex::new(r"§\d+§").unwrap();
@@ -3218,7 +3228,7 @@ fn models_test_scores_a_saved_endpoint_using_only_the_selected_synthetic_pair() 
     let fixture = Fixture::new(&server, "Spanish", false);
     let config_path = fixture.home.join("config.json");
     let before = fs::read(&config_path).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["models", "test", "Fixture service", "--pair", "ja:en"])
         .env("RPGMRT_HOME", &fixture.home)
         .output()
@@ -3240,7 +3250,7 @@ fn models_test_scores_a_saved_endpoint_using_only_the_selected_synthetic_pair() 
 
 #[test]
 fn explicit_glossary_and_character_names_can_remain_inside_quotes() {
-    use rpgmrt::rpgmaker::text_key;
+    use rpgt::rpgmaker::text_key;
     use sha2::{Digest, Sha256};
     let source = "灯子と星彦は古い地図を見つけた。";
     let answer = "The keepers 『灯子』 and 『星彦』 found an old map.";
@@ -3427,7 +3437,13 @@ fn the_title_is_the_first_request_and_the_game_is_started() {
     let game = titled_game(&fixture, "Forest", TITLE);
     let (ok, out) = fixture.translate(&game);
     assert!(ok, "{out}");
-    assert_eq!(games_list(&fixture).trim(), "Forest");
+    assert_eq!(
+        games_list(&fixture).trim(),
+        format!(
+            "/{hash}/Forest\nForest",
+            hash = rpgt::cache::game_key(&game).unwrap()
+        )
+    );
     let started = fs::read_dir(fixture.home.join("scan-summaries/started"))
         .unwrap()
         .count();
@@ -3469,7 +3485,13 @@ fn a_failed_title_is_retried_first_and_the_game_stays_started() {
     assert!(ok, "{out}");
     let first = asked.lock().unwrap().first().cloned().unwrap();
     assert!(first.contains(TITLE) && !first.contains(SOURCE), "{first}");
-    assert_eq!(games_list(&fixture).trim(), "Forest");
+    assert_eq!(
+        games_list(&fixture).trim(),
+        format!(
+            "/{hash}/Forest\nForest",
+            hash = rpgt::cache::game_key(&game).unwrap()
+        )
+    );
     let cache = fs::read_to_string(fixture.home.join("cache/japanese_english.json")).unwrap();
     assert!(cache.contains(TARGET) && !cache.contains(TITLE_EN));
     asked.lock().unwrap().clear();

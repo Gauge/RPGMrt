@@ -2,7 +2,7 @@
 #[allow(dead_code)]
 mod support;
 
-use rpgmrt::rpgmaker::text_key;
+use rpgt::rpgmaker::text_key;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -95,7 +95,7 @@ impl Fixture {
     }
 
     fn cli(&self, command: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg(command)
             .arg(&self.game)
             .args(args)

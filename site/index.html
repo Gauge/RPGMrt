@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RPGMrt: play RPG Maker games in your language</title>
-<meta name="description" content="A free app for Windows and Linux that translates RPG Maker games on your own PC.">
-<meta property="og:title" content="Play RPG Maker games in your language">
-<meta property="og:description" content="RPGMrt is a free app that translates RPG Maker games on your own PC.">
+<title>RPGT: play games in your language</title>
+<meta name="description" content="A free app for Windows and Linux that translates RPG Maker and Unity games on your own PC.">
+<meta property="og:title" content="Play games in your language">
+<meta property="og:description" content="RPGT is a free app that translates RPG Maker and Unity games on your own PC.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://gauge.github.io/RPGMrt/">
-<meta property="og:image" content="https://gauge.github.io/RPGMrt/img/share.png">
+<meta property="og:url" content="https://gauge.github.io/RPGT/">
+<meta property="og:image" content="https://gauge.github.io/RPGT/img/share.png">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
 <style>
 /* Layout: a playable-looking game scene carries the pitch and the download;
@@ -116,14 +116,14 @@ footer a:not(.get) { color: var(--parchment) }
 <header class="hero">
   <canvas id="scene" aria-hidden="true"></canvas>
   <div class="wrap stage">
-    <div class="bar"><img src="img/icon.svg" alt="">RPGMrt</div>
+    <div class="bar"><img src="img/icon.svg" alt="">RPGT</div>
     <div class="pitch" id="pitch">
-      <h1>Play RPG&nbsp;Maker games in your language</h1>
-      <p>RPGMrt is a free app that translates the game for you, on your own PC. Pick a game, press Translate, then play.</p>
-      <a class="get" id="get" data-os="windows" href="https://github.com/Gauge/RPGMrt/releases/latest">Download for Windows</a>
+      <h1>Play games in your language</h1>
+      <p>RPGT is a free app that translates the game for you, on your own PC. Pick a game, press Translate, then play.</p>
+      <a class="get" id="get" data-os="windows" href="https://github.com/Gauge/RPGT/releases/latest">Download for Windows</a>
       <div class="facts">
         <span id="facts" data-release="windows">Free, latest version</span>
-        <span id="other">Also for <a data-os="linux" href="https://github.com/Gauge/RPGMrt/releases/latest">Linux and Steam Deck</a></span>
+        <span id="other">Also for <a data-os="linux" href="https://github.com/Gauge/RPGT/releases/latest">Linux and Steam Deck</a></span>
       </div>
     </div>
     <div class="strip" id="strip"></div>
@@ -144,55 +144,55 @@ footer a:not(.get) { color: var(--parchment) }
   </div>
   <div class="split" id="windows">
     <ol>
-      <li><h3>Unpack the download</h3><p>Open your Downloads folder, right-click the RPGMrt file and choose <b>Extract All</b>.</p></li>
-      <li><h3>Start RPGMrt</h3><p>Open the new folder and double-click <b>rpgmrt</b>, the one with this icon: <img class="inline" src="img/icon.svg" width="26" height="26" alt="a blue book with a gold ring"></p></li>
-      <li><h3>If Windows shows a blue warning</h3><p>Click <b>More info</b>, then <b>Run anyway</b> to open RPGMrt. Windows shows this for apps without a paid certificate. It only asks once.</p></li>
-      <li><h3>If Smart App Control blocks it</h3><p>This Windows 11 setting can block apps without a paid certificate, and it has no <b>Run anyway</b>. To open RPGMrt you'd have to turn the setting off, which lowers protection for every app on your PC. <a href="https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003">About Smart App Control</a></p></li>
+      <li><h3>Unpack the download</h3><p>Open your Downloads folder, right-click the RPGT file and choose <b>Extract All</b>.</p></li>
+      <li><h3>Start RPGT</h3><p>Open the new folder and double-click <b>rpgt.exe</b>, the one with this icon: <img class="inline" src="img/icon.svg" width="26" height="26" alt="a blue book with a gold ring"></p></li>
+      <li><h3>If Windows shows a blue warning</h3><p>Click <b>More info</b>, then <b>Run anyway</b> to open RPGT. Windows shows this for apps without a paid certificate. It only asks once.</p></li>
+      <li><h3>If Smart App Control blocks it</h3><p>This Windows 11 setting can block apps without a paid certificate, and it has no <b>Run anyway</b>. To open RPGT you'd have to turn the setting off, which lowers protection for every app on your PC. <a href="https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003">About Smart App Control</a></p></li>
     </ol>
     <figure>
-      <div class="warn"><b>Windows protected your PC</b><div><span>More info</span><mark>Click this first</mark></div><p><mark>Then this opens RPGMrt</mark><i>Run anyway</i></p></div>
+      <div class="warn"><b>Windows protected your PC</b><div><span>More info</span><mark>Click this first</mark></div><p><mark>Then this opens RPGT</mark><i>Run anyway</i></p></div>
       <figcaption>What the warning looks like. <b>Run anyway</b> appears after you click <b>More info</b>.</figcaption>
     </figure>
   </div>
   <div id="linux" hidden>
     <ol class="row">
-      <li><h3>Unpack the download</h3><p>Right-click the RPGMrt file and choose <b>Extract</b>.</p></li>
-      <li><h3>Start RPGMrt</h3><p>Open the new folder and double-click <b>rpgmrt</b>. If your file manager asks, choose <b>Run</b>.</p></li>
-      <li><h3>Get Proton for Windows games</h3><p>Most games are made for Windows. Install Steam, then install Proton from its Tools list. RPGMrt finds it on its own and tells you if it's missing.</p></li>
+      <li><h3>Unpack the download</h3><p>Right-click the RPGT file and choose <b>Extract</b>.</p></li>
+      <li><h3>Start RPGT</h3><p>Open the new folder and double-click <b>rpgt</b>. If your file manager asks, choose <b>Run</b>.</p></li>
+      <li><h3>Get Proton for Windows games</h3><p>Most games are made for Windows. Install Steam, then install Proton from its Tools list. RPGT finds it on its own and tells you if it's missing.</p></li>
     </ol>
   </div>
 </div></section>
 
 <section><div class="wrap">
-  <div class="intro"><h2>Translate your first game</h2><p>RPGMrt walks you through this the first time it opens.</p></div>
+  <div class="intro"><h2>Translate your first game</h2><p>RPGT walks you through this the first time it opens.</p></div>
   <ol class="row">
-    <li><h3>Choose your language</h3><p>RPGMrt then suggests a translator that suits your PC and downloads it for you.</p></li>
-    <li><h3>Add your games folder</h3><p>Your RPG Maker games appear in a list. Pick the one you want to play.</p></li>
+    <li><h3>Choose your language</h3><p>RPGT then suggests a translator that suits your PC and downloads it for you.</p></li>
+    <li><h3>Add your games folder</h3><p>Your RPG Maker and Unity games appear in a list. Pick the one you want to play.</p></li>
     <li><h3>Press Translate, then Play</h3><p>With most games you can start playing while it's still translating.</p></li>
   </ol>
-  <figure class="shot"><img src="img/app.png" width="1280" height="800" alt="The RPGMrt window: a list of games on the left, and the selected game with its Play and Translate buttons."><figcaption>RPGMrt with example games.</figcaption></figure>
+  <figure class="shot"><img src="img/app.png" width="1280" height="770" alt="The RPGT window: a list of games on the left, and the selected game being translated with Play and Stop buttons and a progress bar showing Menus, Story and Other."><figcaption>RPGT with example games.</figcaption></figure>
 </div></section>
 
 <section><div class="wrap">
   <div class="intro"><h2>Good to know</h2></div>
   <dl>
-    <div><dt>Which games work?</dt><dd>Games made with RPG Maker MV, MZ or VX Ace. If you're not sure, add the folder and RPGMrt tells you. You need your own copy of the game.</dd></div>
+    <div><dt>Which games work?</dt><dd>Games made with RPG Maker MV, MZ or VX Ace, and many Windows games made with Unity. If you're not sure, add the folder and RPGT tells you. You need your own copy of the game.</dd></div>
     <div><dt>Which languages?</dt><dd>English, Japanese, Chinese, Korean, Spanish, Portuguese, French, German, Russian, Vietnamese, Indonesian and Thai. Japanese to English gets the best results.</dd></div>
     <div><dt>How good is the translation?</dt><dd>Good enough to follow the story and enjoy the game, but it's done by AI, so some lines will read oddly. Words drawn into pictures stay as they are.</dd></div>
     <div><dt>Is my game safe?</dt><dd>Yes. Your game's own files aren't changed, and your saves are kept.</dd></div>
     <div><dt>Do I need a powerful PC?</dt><dd>No. Any recent PC can do it. A typical Japanese game takes roughly an hour, or minutes with a good graphics card.</dd></div>
-    <div><dt>Does anything get sent online?</dt><dd>Not with the translator RPGMrt downloads for you. It runs on your PC and works without internet afterwards.</dd></div>
+    <div><dt>Does anything get sent online?</dt><dd>Not with the translator RPGT downloads for you. It runs on your PC and works without internet afterwards.</dd></div>
   </dl>
 </div></section>
 </main>
 
 <footer><div class="wrap">
-  <a class="get" data-os="windows" id="get2" href="https://github.com/Gauge/RPGMrt/releases/latest">Download for Windows</a>
+  <a class="get" data-os="windows" id="get2" href="https://github.com/Gauge/RPGT/releases/latest">Download for Windows</a>
   <nav aria-label="More">
-    <a href="https://github.com/Gauge/RPGMrt/blob/main/docs/getting-started.md">Full guide</a>
-    <a href="https://github.com/Gauge/RPGMrt/issues">Report a problem</a>
-    <a href="https://github.com/Gauge/RPGMrt/releases">All versions</a>
-    <a href="https://github.com/Gauge/RPGMrt">Source code</a>
+    <a href="https://github.com/Gauge/RPGT/blob/main/docs/getting-started.md">Full guide</a>
+    <a href="https://github.com/Gauge/RPGT/issues">Report a problem</a>
+    <a href="https://github.com/Gauge/RPGT/releases">All versions</a>
+    <a href="https://github.com/Gauge/RPGT">Source code</a>
   </nav>
 </div></footer>
 

@@ -16,7 +16,7 @@ It runs on the Linux desktop with plain QEMU/KVM; libvirt is not used.
 | Files | under `~/vm/` (`RPGMRT_WINVM_ROOT`): the ISOs, the OpenSSH MSI and the VM folder `~/vm/rpgmrt-win11/` (`RPGMRT_WINVM_DIR`). Nothing is written to the repository or `~/.config`. |
 | Licence | 90-day evaluation from activation (`slmgr /xpr` prints the date; the first build expires 2027-02-24). After that, rebuild with `create --force`. |
 
-Only RPGMrt builds and sample games from the local sample library
+Only RPGT builds and sample games from the local sample library
 (`RPGMRT_SAMPLES`) go into the VM. Never copy a personal game library into it.
 
 ## Commands
@@ -59,11 +59,11 @@ Host needs: `qemu-system-x86_64`, `qemu-img`, `swtpm`, `swtpm_setup`,
 - **Display:** egui's minimum window (1280×800) doesn't fit a 1280×800
   screen with the taskbar; the VGA device advertises 1920×1080 by EDID.
 - **No OpenGL 2:** the Microsoft Basic Display Adapter offers OpenGL 1.1
-  only. Current builds of `rpgmrt.exe` open on Direct3D 12 through WARP
+  only. Current builds of `rpgt.exe` open on Direct3D 12 through WARP
   here. Older builds couldn't open their window;
   for them, `smoke/stage --mesa` puts Mesa's `opengl32.dll` and
   `libgallium_wgl.dll` (mesa-dist-win 26.3.1, SHA-256 in `smoke/stage`)
-  beside `rpgmrt.exe` with `GALLIUM_DRIVER=softpipe`. The `llvmpipe`
+  beside `rpgt.exe` with `GALLIUM_DRIVER=softpipe`. The `llvmpipe`
   driver exits with `0x80070057` in this VM.
 - **Games:** NW.js in this VM has no WebGL, so RPG Maker MZ games show
   "Failed to initialize graphics" even when started directly. MV games

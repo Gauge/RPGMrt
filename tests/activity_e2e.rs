@@ -2,7 +2,7 @@
 #[allow(dead_code)]
 mod support;
 
-use rpgmrt::{
+use rpgt::{
     activity::{
         self, ActivityKind, AiEvent, AppEvent, Category, Cursor, Filter, TranslationResult,
     },
@@ -25,7 +25,7 @@ fn activity_records_line_outcomes_requests_and_app_actions() {
     const PARTIAL_ANSWER: &str = "Go to the 北の塔.";
     const FIXED_ANSWER: &str = "Take §1§ from the chest.";
     const ACCEPTED_ANSWER: &str = "Please open the cellar door.";
-    let root = std::env::temp_dir().join(format!("rpgmrt-activity-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-activity-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
@@ -113,7 +113,7 @@ fn activity_records_line_outcomes_requests_and_app_actions() {
         &cfg,
         "Japanese",
         "English",
-        rpgmrt::workdir::CopyMode::Rebuild,
+        rpgt::workdir::CopyMode::Rebuild,
         &mut print,
         &ctl,
     )
@@ -273,7 +273,7 @@ fn activity_records_line_outcomes_requests_and_app_actions() {
     assert!(reloaded.iter().eq(all.events.iter().map(|row| &**row)));
 
     let run = |args: &[&str]| {
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(["activity"])
             .args(args)
             .env("RPGMRT_HOME", &home)
@@ -338,7 +338,7 @@ fn cli_activity_is_enabled_by_default_and_honors_the_saved_switch() {
     let _cleanup = Cleanup(root.clone());
     fs::create_dir(root.join("library")).unwrap();
     let cli = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(args)
             .env("RPGMRT_HOME", &root)
             .output()
@@ -445,10 +445,8 @@ fn activity_ring_reports_eviction_filters_and_export_round_trip() {
         })
         .is_empty());
 
-    let path = std::env::temp_dir().join(format!(
-        "rpgmrt-activity-export-{}.jsonl",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("rpgt-activity-export-{}.jsonl", std::process::id()));
     log.save_to_file(&path).unwrap();
     let exported = fs::read_to_string(&path).unwrap();
     assert!(log.save_to_file(&path).is_err());

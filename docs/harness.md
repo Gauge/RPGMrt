@@ -37,7 +37,7 @@ human references ([experiment, November 2026](records-2026-11.md#translation-har
    See [managed slot sizing](local-hosting.md#server-lifecycle) and [endpoint
    overrides](configuration.md#expert-translation-overrides) for each backend.
 2. **Output length cap: adopted** (2026-11-21), narrowly:
-   - **Scope:** only one-line requests to RPGMrt's own Self Host server, with
+   - **Scope:** only one-line requests to RPGT's own Self Host server, with
      the model's thinking switched off.
    - **Size:** 4 × the source line's tokens + 64, with a floor of 96.
    - **Hitting the cap means a loop, not a translation.** The truncated answer is
@@ -51,7 +51,7 @@ human references ([experiment, November 2026](records-2026-11.md#translation-har
    model context before they stop. Enable a cap per profile only after a
    comparison shows accuracy within the uncapped runs' variation.
 4. **External single-line retries** use `max_tokens: 8000` when no smaller
-   guard applies (decided 2026-12-02). RPGMrt discards truncated answers. When
+   guard applies (decided 2026-12-02). RPGT discards truncated answers. When
    an HTTP 400 or 422 names `max_tokens`, it replays the request once without
    the limit and remembers the rejection for that connection.
 

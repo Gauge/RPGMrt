@@ -1,0 +1,17 @@
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo DOTNET_ROOT=/opt/dotnet
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config python3 cmake ninja-build \
+ g++-mingw-w64-x86-64-posix jq zip unzip git curl ca-certificates file libicu74 \
+ libegl-dev libgl-dev libwayland-dev libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.0 -t x86_64-pc-windows-gnu
+ARG DOTNET_SDK_VERSION=10.0.404
+ARG DOTNET_SDK_SHA512=577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50
+RUN curl -fsSL -o /tmp/dotnet-sdk.tar.gz \
+ "https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_SDK_VERSION}/dotnet-sdk-${DOTNET_SDK_VERSION}-linux-x64.tar.gz" \
+ && echo "${DOTNET_SDK_SHA512}  /tmp/dotnet-sdk.tar.gz" | sha512sum -c - \
+ && mkdir -p /opt/dotnet \
+ && tar -xzf /tmp/dotnet-sdk.tar.gz -C /opt/dotnet \
+ && rm /tmp/dotnet-sdk.tar.gz
+ENV PATH=/opt/cargo/bin:/opt/dotnet:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++-posix

@@ -1,6 +1,6 @@
 # Platforms
 
-RPGMrt launches a verified working copy. On Linux it prefers a usable native
+RPGT launches a verified working copy. On Linux it prefers a usable native
 NW.js build and otherwise runs the Windows program through Proton, optionally
 through gamescope. On Windows it runs the selected Windows program directly.
 NW.js runs with a private browser profile. See [Saves](saves.md) for profile
@@ -8,7 +8,7 @@ isolation and migration.
 
 ext4, btrfs and NTFS treat the precomposed (NFC) and decomposed (NFD) Unicode
 forms of a name as different names. A game whose data asks for `し` + `゛`
-while its file is named `じ` cannot find its own asset. Every time RPGMrt
+while its file is named `じ` cannot find its own asset. Every time RPGT
 prepares a working copy, it makes each asset name under the web root
 available in both forms: files get a hard link (or a copy), and folders get a
 folder of hard links. `data/`, `js/` and `save/` are excluded, and so are names
@@ -16,7 +16,7 @@ that the original already holds in both forms. The original is never touched.
 Activity records how many names were added.
 
 Under Proton, Wine draws a Windows title bar on the game window. For a
-windowed gamescope launch of an MV/MZ game, RPGMrt sets
+windowed gamescope launch of an MV/MZ game, RPGT sets
 `RPGMRT_GAMESCOPE_FILL=1`, and the boot guard plugin puts the NW.js window in
 full screen. Full screen removes the title bar, so the game fills the gamescope
 output. The guard restores full screen after the engine's startup resize.
@@ -26,12 +26,12 @@ use the flag.
 ## Game display GPU
 
 On Linux, open **Settings → Playing games → Game display GPU** or pass
-`rpgmrt launch --gpu <id|auto>`. Use `rpgmrt hardware` to find the GPU ID.
+`rpgt launch --gpu <id|auto>`. Use `rpgt hardware` to find the GPU ID.
 The CLI override applies to a single launch. The choice is independent of the
 device used by managed translation.
 
 **Automatic** uses normal desktop GPU routing. For a nested gamescope
-window, RPGMrt prefers the display GPU if all active displays use one adapter
+window, RPGT prefers the display GPU if all active displays use one adapter
 and the session has no explicit offload setting. When launching an MV or MZ game
 from the app during a managed translation on a discrete GPU, Automatic prefers
 a Vulkan-capable integrated GPU if the discrete GPU has less than 4 GiB free
@@ -43,10 +43,10 @@ NVIDIA PRIME for the proprietary NVIDIA driver. It also passes the vendor and
 device IDs to gamescope and the Vulkan UUID to Proton's DXVK when available.
 Which adapter a game can use ultimately depends on the installed drivers
 and graphics API. During ordinary Play, if a manually selected GPU reports
-an unsupported WebGL error at game startup, RPGMrt closes that launch and
+an unsupported WebGL error at game startup, RPGT closes that launch and
 retries once with the desktop's default GPU. Activity names the selected GPU
 and explains the retry. The saved GPU choice stays in Settings. Boot checks
-and Run Diagnostics report the result of the selected GPU directly.
+report the result of the selected GPU directly.
 On systems with identical NVIDIA cards, NVIDIA's native GLX
 offload can still use the first NVIDIA screen. See the [Mesa environment variables](https://docs.mesa3d.org/envvars.html),
 [NVIDIA PRIME Render Offload guide](https://download.nvidia.com/XFree86/Linux-x86_64/530.41.03/README/primerenderoffload.html),
@@ -54,17 +54,18 @@ offload can still use the first NVIDIA screen. See the [Mesa environment variabl
 and [DXVK device filter](https://github.com/doitsujin/dxvk/blob/master/README.md#device-filter).
 
 On Windows, use **Settings → System → Display → Graphics** to choose a GPU for
-the game's executable. RPGMrt disables its game display GPU control and shows
+the game's executable. RPGT disables its game display GPU control and shows
 the Windows settings path.
 
 ## Choosing the game's executable
 
-Play, Run Diagnostics and the Library use the same executable finder.
+Play and the Library use the same executable finder.
 It reads the program's ELF or PE headers without running files and checks the
 game folder and its immediate subfolders. For MV and MZ, a dependency on the
 bundled NW.js runtime is strong evidence. VX Ace uses the Windows RGSS3 player,
 including under Proton. A bundled RGSS3 DLL declared in the game's INI or
-imported by the player identifies that runtime.
+imported by the player identifies that runtime. A Unity game's program has the
+name of its `_Data` folder.
 
 Known helpers and installers are skipped. An existing unambiguous Windows
 launcher in the game root keeps its selection. For additional candidates the
@@ -89,7 +90,7 @@ See [Game boot diagnostics](boot-check.md) for the launch check and error log.
 
 Gamescope makes the game window fill its nested display, with matching nested
 and output dimensions. The outer window follows the [Playing games settings](configuration.md).
-On Linux RPGMrt reads the preferred EDID timing of the largest connected display
+On Linux RPGT reads the preferred EDID timing of the largest connected display
 by pixel area. Windows reads the current mode of the largest active display.
 
 ## Windows game session
@@ -101,36 +102,52 @@ second process. The session lasts until the job has no processes: the game
 page shows it running, and a pending injection waits, until the last one
 exits. **Close game** terminates the whole job. The exit status recorded is
 the first process's. Headless and diagnostic checks keep their earlier
-behaviour: no console window, and the job (with the game) ends if RPGMrt
+behaviour: no console window, and the job (with the game) ends if RPGT
 ends. If Windows refuses to attach Play's game to a job, the game still
-starts and RPGMrt watches only its first process, as before, and says so in
+starts and RPGT watches only its first process, as before, and says so in
 the console window. A game that a storefront client starts on its own (for
 example through a `steam://` link) is outside the job and isn't tracked.
+
+## Steam games
+
+A game may ask Steam to start it again if Steam didn't start it. Steam starts the
+original, so the player would see an untranslated game. RPGT therefore gives a
+Unity game from a Steam library its Steam app ID, as Steam does (`SteamAppId` and
+`SteamGameId`). The ID comes from the library's `appmanifest` file. Steam's own
+files are never changed, and a game with Steam's copy protection gets no ID.
+
+With the ID, and with Steam running, the translated game is connected to the
+player's account: Steam shows it as played, counts achievements, and gives it the
+same Steam Cloud saves as the original. Proton also applies its settings for that
+game. RPGT backs up the shared Steam Cloud saves before the first Play with the
+ID, and leaves the ID out if that backup fails or the copy is out of date. The
+copy's existing saves stay in place. See [Unity saves](saves.md#unity-games) for
+backup and recovery details.
 
 ## Linux session
 
 Linux Play reserves the working copy until session cleanup finishes. Closing
 Gamescope, quitting from the game's menu, pressing **Close game** or choosing
-**Stop game** in the game page's **⋯** menu ends the launch. RPGMrt watches the launched game
+**Stop game** in the game page's **⋯** menu ends the launch. RPGT watches the launched game
 executable so a lingering Wine service cannot keep Gamescope open after the
-game exits. After the executable exits, RPGMrt waits for two seconds with
+game exits. After the executable exits, RPGT waits for two seconds with
 only known session helpers left. A restart or launcher handoff keeps the
 session open until the replacement exits. It asks the copy's Wine server
 to shut down when the prefix is exclusive to the session. It sends TERM to
 remaining session processes and force-stops survivors after a short grace
-period. The next Play also checks earlier RPGMrt launch records for orphaned
+period. The next Play also checks earlier RPGT launch records for orphaned
 processes.
 
 Some native NW.js releases bundle a `libnode.so` with an executable
 `PT_GNU_STACK` program header. glibc 2.41 stopped enabling an executable
 stack when a library is loaded dynamically. With glibc 2.42 and later,
-RPGMrt sets `glibc.rtld.execstack=2` for a native launch when that bundled
+RPGT sets `glibc.rtld.execstack=2` for a native launch when that bundled
 library requests it. On glibc 2.41, it explains the incompatibility and uses
 the same release's `Game.exe` under Proton if present.
 
 ## The window
 
-RPGMrt draws its window with OpenGL (glow) or with wgpu, and tries the other
+RPGT draws its window with OpenGL (glow) or with wgpu, and tries the other
 when the first can't start. Windows tries wgpu on Direct3D 12 first: it also
 runs on WARP, Windows' software renderer, so the window opens on PCs without
 a vendor GPU driver (VMs, the Microsoft Basic Display Adapter, whose OpenGL is
@@ -142,31 +159,31 @@ the data folder, and the reason is also printed to the terminal.
 
 The window state (size, position) is saved in `data/app.ron` in the data
 folder. The GUI library (eframe) writes and reads this file in its own
-format, and RPGMrt never reads it, so it carries no RPGMrt version. If
+format, and RPGT never reads it, so it carries no RPGT version. If
 eframe can't parse it (for example, after a newer eframe changes the format),
 it starts with the default window state and writes a new file. Deleting the
 file resets only the window's size and position.
 
-`rpgmrt.exe` is a Windows GUI program, so a double-click opens only the
+`rpgt.exe` is a Windows GUI program, so a double-click opens only the
 window, without a console window. Windows shells don't wait for a GUI
 program, though: PowerShell would return at once without an exit code, and
-`$out = & rpgmrt.exe library` would capture nothing. So the ZIP also holds
-`rpgmrt.com`, a small console launcher. Typing `rpgmrt` in cmd or PowerShell
-runs it (`PATHEXT` lists `.COM` before `.EXE`); it starts `rpgmrt.exe` with
+`$out = & rpgt.exe library` would capture nothing. So the ZIP also holds
+`rpgt.com`, a small console launcher. Typing `rpgt` in cmd or PowerShell
+runs it (`PATHEXT` lists `.COM` before `.EXE`); it starts `rpgt.exe` with
 the terminal's input and output, waits, and returns its exit code. Started
-directly from a terminal, `rpgmrt.exe` still attaches to that console and
+directly from a terminal, `rpgt.exe` still attaches to that console and
 prints there, and output redirected to a file or a pipe works either way.
 
 ## Data folder
 
-RPGMrt uses `~/.rpg-translator` on Linux and `%LOCALAPPDATA%\RPGMrt` on
+RPGT uses `~/.rpg-translator` on Linux and `%LOCALAPPDATA%\RPGMrt` on
 Windows. `RPGMRT_HOME` overrides the default.
 
 ## Copies, hardware and the managed server
 
-RPGMrt tries a reflink on Linux or a block clone on Windows. When the
-filesystem cannot clone a file, a thin working copy (the default for MV and
-MZ) hard-links files that only get read, if both folders are on one volume.
+RPGT tries a reflink on Linux or a block clone on Windows. When the
+filesystem cannot clone a file, a thin working copy (the default for MV, MZ
+and Unity) hard-links files that only get read, if both folders are on one volume.
 Everything else is a plain copy. Windows uses extended paths for launches and
 checks names that differ only by
 case or Win32 trailing-dot and space normalization, and reports files held
@@ -176,7 +193,7 @@ Windows inventories hardware adapters and their dedicated video memory through
 DXGI. It checks the installed CUDA driver through `nvcuda.dll` and the
 Vulkan loader through `vulkan-1.dll`. GPU detection failures that leave no
 usable backend fall back to CPU and show the reason in Activity. The
-`rpgmrt hardware` command prints the inventory and selected backend.
+`rpgt hardware` command prints the inventory and selected backend.
 See [managed hardware selection](local-hosting.md#hardware-detection).
 
 The Windows sidecar installs the pinned llama.cpp ZIP for the selected
@@ -189,19 +206,17 @@ install made before that is rebuilt from its cached archives on next use.
 
 ## System check
 
-RPGMrt checks this PC for the software it uses at startup, on **Check again**
+RPGT checks this PC for the software it uses at startup, on **Check again**
 (the first-run popup, or **Settings → System check**) and with
-`rpgmrt system-check`. Each item is ok, missing or unknown (it couldn't be
+`rpgt system-check`. Each item is ok, missing or unknown (it couldn't be
 checked), with what it affects and the [install guide](install-guide.md)
-section that fixes it. The checks are file and environment lookups plus one
-`bwrap --version`; nothing is downloaded or launched.
+section that fixes it. The checks are file and environment lookups; nothing is
+downloaded or launched.
 
 | Item | Platform | Missing means | Opens the popup |
 |---|---|---|---|
-| Proton (the discovery above) | Linux | Windows builds can't be played or diagnosed. Translate still works. Play and Run Diagnostics are unavailable for them with that reason. | Yes |
-| gamescope on `PATH` | Linux | Optional. The Gamescope setting is unavailable; when it is already on, Play starts a normal window and says so once. Diagnostics open a visible window. | No |
-| Bubblewrap (`bwrap`) 0.9 or newer | Linux | Run Diagnostics is unavailable. An older version only blocks Valve's Proton, which needs the overlay (GE-Proton still runs); it opens the popup only when every installed Proton is Valve's. | Yes |
-| An X11 display (X11 or Xwayland) | Linux | Diagnostics without gamescope can't open their window. Not needed when gamescope is installed. | Yes |
+| Proton (the discovery above) | Linux | Windows builds can't be played. Translate still works. Play is unavailable for them with that reason. | Yes |
+| gamescope on `PATH` | Linux | Optional. The Gamescope setting is unavailable; when it is already on, Play starts a normal window and says so once. | No |
 | Visual C++ runtime (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`) | Windows | Fallback only. Every pinned b12627 Windows build (CPU, CUDA 12.4, Vulkan) imports these DLLs without bundling them (checked with `objdump -p`, 2026-11-26), so the managed install puts them beside `llama-server.exe`. The item is ok when System32 has them, when every managed llama.cpp install has its app-local copy, or before the first install (which brings them). It is missing only when an install lacks its copy and System32 lacks them too; Self Host then can't start llama.cpp. If Windows still can't load them (`STATUS_DLL_NOT_FOUND`), Self Host says so and points to this guide section. | Yes |
 | GPU driver (CUDA or Vulkan, from hardware detection) | Windows | Report only: Self Host uses the CPU. | No |
 | Free space in the data folder, under 5 GB | Both | Model downloads and working copies may fail. | Yes |
@@ -242,10 +257,10 @@ the fixture that needs it.
 
 ### Clean-system check
 
-`tools/clean-system-check.sh` (needs podman) runs `rpgmrt system-check`, an
+`tools/clean-system-check.sh` (needs podman) runs `rpgt system-check`, an
 inject and a CLI `launch` of a synthetic Windows-build game in a Fedora
-minimal container with no Steam, Proton, gamescope, Bubblewrap, display or
-network, and with `gamescope` turned on in the config. It expects every item
+minimal container with no Steam, Proton, gamescope or network, and with
+`gamescope` turned on in the config. It expects every item
 reported missing with its guide section, the launch refused with the plain
 "Proton isn't installed" reason and no `--proton` advice, and no gamescope
 failure. A second run adds a Flatpak Steam layout
@@ -268,11 +283,9 @@ runs in a Windows 11 virtual machine with no GPU
 the window on Direct3D 12 WARP, the first-run wizard and System check, the
 data-folder move to `%LOCALAPPDATA%\RPGMrt`, Translate with a fake server
 and with a CPU managed model, Play and **Close game** on an MV game, the live
-table and Auto fix counters, Run Diagnostics, long paths and Unicode names,
-the Visual C++ runtime fallback and the `rpgmrt.com` console launcher.
-**Documented limit:** RPGMrt has not been tested on real Windows hardware
-with a GPU. Self Host on CUDA or Vulkan, and RPG Maker MZ games (which need
-WebGL, which the VM lacks), have not been run on Windows.
+table and Auto fix counters, long paths and Unicode names,
+the Visual C++ runtime fallback and the `rpgt.com` console launcher.
+What has not been run on Windows is in the [README](../README.md).
 
 ### Checks for the Windows VM
 
@@ -285,13 +298,10 @@ real Windows 11 run, by hand in the
   a pending injection waits for it, and **Close game** closes every game
   process. Plain MV/MZ games: the session ends promptly when the window
   closes (no NW.js helper such as a crash handler keeps the job alive).
-  RPGMrt started from inside another job (a terminal or a launcher that uses
-  jobs) still tracks the game. Headless checks still stop when RPGMrt exits.
-- **Exe choice.** Play and diagnostics start `Game.exe` on real MV and MZ
+  RPGT started from inside another job (a terminal or a launcher that uses
+  jobs) still tracks the game. Headless checks still stop when RPGT exits.
+- **Exe choice.** Play starts `Game.exe` on real MV and MZ
   deployments, and an ambiguous folder shows the refusal with its candidates.
-- **Spoiler warning.** Run Diagnostics twice in a row: the spoiler warning
-  shows before each run while **Warn before visible diagnostics** is on, and
-  not after **Don't show this again**.
 - **Visual C++ runtime.** On a clean Windows 11 without the Redistributable
   (no `vcruntime140*.dll` in System32), set up Self Host for CPU, Vulkan and
   CUDA: the three DLLs appear beside `llama-server.exe`, the server starts

@@ -4,8 +4,8 @@ The game page has two buttons, **▶ Play** and **Translate ▾**. The filled
 one is the next step. While **Translate** runs it becomes **Stop**, and
 **Play** stays available. While the game runs, **Play** becomes **Close
 game**. You can also start **Translate** while the game's working copy is
-running. The ▾ menu holds **Translate everything again**, **Run
-Diagnostics** and, when Auto fix has lines left, **Forget these lines**.
+running. The ▾ menu holds **Translate everything again** and, when Auto fix has
+lines left, **Forget these lines**.
 **Stop** keeps answers that arrived and passed the checks. It skips further
 requests and leaves unfinished lines for the next Translate. An HTTP request
 already in flight may take time to return. The game continues running.
@@ -49,20 +49,33 @@ of the stats strip, **Auto fixed** and **Queued**, are described with
 
 ## Translation order
 
-For RPG Maker MV and MZ, Translate works in rough play order, so the start
-of the game is ready first:
-1. names, menus, system terms and the database;
+The game page shows Translate and Auto fix in one bar. **On screen** goes
+first while you play. Translate continues through **Menus**, **Story** and
+**Other**. Auto fix on its own shows **On screen** and **This area**. A
+section is **Ready** when its lines have been processed. Failed lines are
+shown below the bar. Once RPGT has measured its speed, the current section
+shows an estimate and the place name if known.
+
+RPG Maker MV, MZ and VX Ace use a rough play order, so the start of the
+game is ready first:
+1. names, menus, system terms, plugin parameters and the database;
 2. common events;
 3. maps reached from the start map by Transfer Player commands with a fixed
    map number, nearest first;
 4. every other map, by map number.
 
 Transfers chosen by a variable, a plugin or a script are not followed, so
-those maps come in the last group. If the game's `System.json` or a map it
+those maps come in the last group. If the game's system data or a map it
 leads to cannot be read, Translate keeps the file order. Untranslated lines
 show in the original language until their answer arrives.
 
-While you play, Translate follows the game. Between batches it moves
+Unity starts with labels and localization tables. Recognizable story
+scripts and dialogue-shaped files, fields and columns come next. Varied prose can count as dialogue without sentence marks. Other shipped text
+remains in the queue. Several distinct lines seen while playing can move
+their source group earlier. After substantial play, groups with no evidence
+of use can move later. This uses the local seen list.
+
+While you play RPG Maker, Translate follows the game. Between batches it moves
 forward:
 1. the scenes of the map you most recently entered;
 2. the maps that map leads to by Transfer Player commands with a fixed map
@@ -112,7 +125,7 @@ rewrites the [translation file](translation-file.md); for a game set to **Write
 translations into a game copy** it applies the cache to the copy's data
 files. The next launch then loads the translations. The live table stays in the copy until the
 update succeeds. If applying fails, **Retry** applies the saved answers
-again. If RPGMrt closes before it can apply them, run **Translate** again
+again. If RPGT closes before it can apply them, run **Translate** again
 after the game closes. Accepted answers are already in the cache.
 
 ## Auto fix
@@ -166,6 +179,13 @@ batch takes the model's time plus a fraction of a second. While **Translate** ru
 what you see, and the rest of that map or menu, to the front of Translate's
 queue instead; runtime-only lines wait until Translate ends.
 
+**Unity games** ask for every line they show. While **Translate** runs, lines it
+has already done appear at once. New lines go in front of the rest: Translate
+finishes the batches it has sent, translates what is on the screen, then goes on.
+A line that differs only in its numbers is asked once. If the game's language
+isn't known yet, RPGT finds it in the game's files while the game starts. If
+the files don't tell, the first menu or notice decides until more text is seen.
+
 **How answers reach the screen.** Extracted lines go to the live table and
 are built into the data files when the game closes, as above. A line the
 cache already answers gets its live row too. Runtime-only
@@ -191,7 +211,7 @@ two tiles under the action row carry the numbers. **Queued** is the lines
 Auto fix still has to do. They are kept when the game closes: press
 **Continue**, or play, and they go first.
 **Auto fixed** is every line it has fixed for this game and language
-pair, which survives restarting RPGMrt and resets with **Clear translations**.
+pair, which survives restarting RPGT and resets with **Clear translations**.
 Hovering **Auto fixed** splits the current or last session out of that total,
 with what it couldn't do: *"This session: 27 fixed, 2 couldn't · Total:
 132"*. Lines it couldn't fix count in neither tile. Activity has an entry for
@@ -199,8 +219,7 @@ each batch and, when the game closes, one **Auto fix session ended** entry
 that lists every line it couldn't translate; **Translate** asks about those
 lines again, and the [editor](editor.md) can fix them by hand. Every runtime-only line it catches is recorded, with the plugin
 that drew it, in the local issue log
-`<app dir>/diagnostics/play/<game key>/issues.jsonl` (the
-[diagnostics](diagnostic-reports.md) `issues.jsonl` schema, kind
+`<app dir>/diagnostics/play/<game key>/issues.jsonl` (kind
 `runtime-only`). An answer that arrived for a draw the plugin could not
 redraw is recorded there too, kind `not-redrawn`, with the window class or
 `bitmap`. That log holds game text and stays on this PC.
@@ -212,12 +231,12 @@ off in Settings), `no_live_row`, `kept_original` (the answer keeps the
 original on purpose, such as a kept name), and `not_sent` (handed to the translation
 run but never sent, which would be a bug).
 
-**Explaining a session.** `rpgmrt autofix-explain <game> [--session latest]`
+**Explaining a session.** `rpgt autofix-explain <game> [--session latest]`
 replays a play session's saved screen monitor feed through the same
 mapping, queue, checks and live rows, against the cache and working copy as
 they are now. It prints counts and reason codes per stage and never game
 text, so its output can be shared. On the synthetic game of
-`src/autofix/tests/batch.rs`, after its batches:
+`crates/core/src/autofix/tests/batch.rs`, after its batches:
 
 ```
 monitor untranslated 4
@@ -247,11 +266,11 @@ Untranslated text you see is then only queued for the next Translate.
 ## Live table format
 
 `rpgmrt-live.jsonl` sits beside the working copy's `.rpgmrt-source` marker,
-including for games with a `www/` layout. RPGMrt flushes accepted
+including for games with a `www/` layout. RPGT flushes accepted
 answers to the cache before appending and flushing the batch's live rows.
 The format contains the answers eligible for runtime substitution. An
 [Improve](improve.md) suggestion accepted in the editor or applied by
-`rpgmrt improve --apply` is also published while the game runs, unless
+`rpgt improve --apply` is also published while the game runs, unless
 another line in the same scene shares its wording.
 Scene-specific differences take effect through data injection, which can
 tell those locations apart.
@@ -282,16 +301,16 @@ if a row is malformed or has an unknown version it logs one boot diagnostic
 and stops reloading for that play session. Previously loaded translations
 stay available.
 
-The live file is derived from the cache. RPGMrt removes it after successful
+The live file is derived from the cache. RPGT removes it after successful
 GUI injection so it cannot reapply older answers over reviewed lines or a
 later run.
 
 ## Game events
 
-`rpgmrt-events.jsonl` sits beside the live table. RPGMrt creates it empty
+`rpgmrt-events.jsonl` sits beside the live table. RPGT creates it empty
 when Translate starts with the game's working copy and removes it when
 Translate ends. With Auto fix on, it exists for the whole play session
-instead: RPGMrt creates it when the game starts and removes it when the game
+instead: RPGT creates it when the game starts and removes it when the game
 closes, unless a Translate is still running. The TranslatorTextFit plugin appends to it only while it
 exists, and checks for it every 2.5 seconds. Each UTF-8 line is one JSON
 object stamped `"v": 1`:

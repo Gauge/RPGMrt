@@ -159,7 +159,7 @@ for (const kind of ["MV", "MZ"]) {
 // The watcher: a rewritten file (temporary file renamed over it) is read
 // once, applied, and its drawn rows handed to text fit before a redraw.
 {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rpgmrt-lt-live-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rpgt-lt-live-"));
     try {
         const file = path.join(dir, "rpgmrt-translation.japanese-english.json");
         fs.writeFileSync(file, JSON.stringify(translation));
@@ -189,6 +189,13 @@ for (const kind of ["MV", "MZ"]) {
         fs.writeFileSync(file, "{");
         assert.equal(poll(), false);
         assert.equal(log.filter((row) => row.kind === "error").length, 1);
+        assert.equal(g.$dataItems[2].description, "Restores mana.");
+        // Reloading a valid snapshot resets the failure latch.
+        fs.writeFileSync(file, JSON.stringify(more));
+        assert.equal(poll(), true);
+        fs.truncateSync(file, 256 * 1024 * 1024 + 1);
+        assert.equal(poll(), false);
+        assert.match(log.at(-1).message, /256 MiB limit/);
         assert.equal(g.$dataItems[2].description, "Restores mana.");
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

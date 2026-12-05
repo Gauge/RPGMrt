@@ -50,7 +50,7 @@ impl Fixture {
     }
 
     fn edit(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("edit")
             .arg(&self.game)
             .args(args)

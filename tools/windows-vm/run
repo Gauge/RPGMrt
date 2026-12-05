@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run a PowerShell command in the guest.
 #   run 'Get-ChildItem C:\rpgmrt'              (SSH session, no desktop)
-#   run --gui C:\rpgmrt\rpgmrt.exe [ARGS]       (on tester's visible desktop)
+#   run --gui C:\rpgmrt\rpgt.exe [ARGS]       (on tester's visible desktop)
 source "$(dirname "$0")/lib.sh"
 if [[ ${1:-} == --gui ]]; then
     shift

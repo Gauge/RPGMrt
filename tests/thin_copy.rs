@@ -1,4 +1,4 @@
-//! A thin working copy end to end: `rpgmrt inject` with `working_copy = "thin"`
+//! A thin working copy end to end: `rpgt inject` with `working_copy = "thin"`
 //! builds it, `copy-info` reports it, writes into it and a `--fresh` rebuild
 //! leave every byte of the original as it was.
 
@@ -34,7 +34,7 @@ fn hash_tree(root: &Path) -> Vec<(PathBuf, String, std::time::SystemTime)> {
                 .to_string_lossy()
                 .starts_with("rpgmrt-translation.")
             {
-                // The translation file is the one file RPGMrt writes in
+                // The translation file is the one file RPGT writes in
                 // the game's folder, in both modes.
             } else {
                 out.push((
@@ -87,16 +87,16 @@ fn game(root: &Path) {
     write(&root.join("save/file1.rmmzsave"), b"original save");
 }
 
-fn rpgmrt(home: &Path, args: &[&str]) -> String {
+fn rpgt(home: &Path, args: &[&str]) -> String {
     pin::copy_mode(home);
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(args)
         .env("RPGMRT_HOME", home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "rpgmrt {args:?} failed:\n{text}");
+    assert!(out.status.success(), "rpgt {args:?} failed:\n{text}");
     text
 }
 
@@ -106,7 +106,7 @@ impl Scratch {
     fn new() -> Scratch {
         let pid = std::process::id();
         for index in 0.. {
-            let path = std::env::temp_dir().join(format!("rpgmrt-thin-e2e-{pid}-{index}"));
+            let path = std::env::temp_dir().join(format!("rpgt-thin-e2e-{pid}-{index}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Scratch(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -149,7 +149,7 @@ fn a_thin_copy_is_built_reported_rebuilt_and_never_writes_the_original() {
     let before = hash_tree(&original);
     let game_arg = original.to_str().unwrap();
 
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert!(out.contains("(thin: "), "{out}");
     let copy = home.join("games/ExampleGame.english");
@@ -157,7 +157,7 @@ fn a_thin_copy_is_built_reported_rebuilt_and_never_writes_the_original() {
     assert!(map.contains("[Hello]"), "{map}");
     assert_eq!(hash_tree(&original), before, "inject wrote the original");
 
-    let info = rpgmrt(&home, &["copy-info", game_arg]);
+    let info = rpgt(&home, &["copy-info", game_arg]);
     assert_eq!(line("Layout:", &info), "thin", "{info}");
     let now = line("Now:", &info);
     // Whatever the file system offers, data and plugins have their own files:
@@ -183,7 +183,7 @@ fn a_thin_copy_is_built_reported_rebuilt_and_never_writes_the_original() {
     );
 
     // Rebuild: a fresh thin copy, the copy's saves carried over.
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(
         out.contains("carried over") && out.contains("(thin: "),
         "{out}"
@@ -206,12 +206,12 @@ fn a_thin_copy_is_built_reported_rebuilt_and_never_writes_the_original() {
         &home.join("config.json"),
         br#"{"source_language": "Japanese", "target_language": "English", "working_copy": "full"}"#,
     );
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(
         out.contains("(full: ") && out.contains(", 0 linked,"),
         "{out}"
     );
-    let info = rpgmrt(&home, &["copy-info", game_arg]);
+    let info = rpgt(&home, &["copy-info", game_arg]);
     assert_eq!(line("Layout:", &info), "full", "{info}");
     assert!(line("Now:", &info).contains(" 0 linked"), "{info}");
     assert_eq!(hash_tree(&original), before);
@@ -232,7 +232,7 @@ fn a_load_time_thin_copy_shares_everything_but_what_is_written() {
         format!("{{\"{}\": \"[Hello]\"}}", sha256(LINE.as_bytes())).as_bytes(),
     );
     let game_arg = original.to_str().unwrap();
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("(thin: "), "{out}");
     // The translation file beside the executable is the one write to the
     // original folder; everything the game shipped is unchanged.
@@ -241,7 +241,7 @@ fn a_load_time_thin_copy_shares_everything_but_what_is_written() {
             .filter(|(path, _, _)| !path.to_string_lossy().starts_with("rpgmrt-translation."))
             .collect::<Vec<_>>()
     };
-    let info = rpgmrt(&home, &["copy-info", game_arg]);
+    let info = rpgt(&home, &["copy-info", game_arg]);
     let now = line("Now:", &info);
     let counts: Vec<u64> = now
         .split(',')
@@ -249,7 +249,7 @@ fn a_load_time_thin_copy_shares_everything_but_what_is_written() {
         .collect();
     let (cloned, linked, copied) = (counts[0], counts[1], counts[2]);
     // Shared: the engine, the plugin, data and assets. Own: the plugin list,
-    // the page, package.json, the save, RPGMrt's plugins and state.
+    // the page, package.json, the save, RPGT's plugins and state.
     assert!(cloned + linked >= 8, "{info}");
     assert!(
         cloned > 0 || linked > 0,
@@ -262,7 +262,7 @@ fn a_load_time_thin_copy_shares_everything_but_what_is_written() {
         map
     );
     let before = shipped(hash_tree(&original));
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(out.contains("(thin: "), "{out}");
     assert_eq!(shipped(hash_tree(&original)), before);
 }

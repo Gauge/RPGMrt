@@ -30,7 +30,7 @@ fn play_driver_pieces_work_without_a_game() {
 
 #[test]
 fn explorer_is_hidden_from_normal_cli_help() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .arg("--help")
         .output()
         .unwrap();
@@ -48,7 +48,7 @@ fn expanded_marker_survives_translation_validation_for_both_source_scripts() {
         ("The lantern by the door is lit.", "English", "Spanish"),
         ("庭にある扉が開いた。", "Japanese", "English"),
     ] {
-        assert!(rpgmrt::scriptcheck::translation_ok(
+        assert!(rpgt::scriptcheck::translation_ok(
             original, marker, source, target
         ));
     }

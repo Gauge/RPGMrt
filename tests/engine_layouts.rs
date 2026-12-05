@@ -10,7 +10,7 @@ fn write(path: &Path, content: &str) {
 
 fn cli(root: &Path, args: &[&str]) -> (Output, String) {
     pin::copy_mode(&root.join("home"));
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", root.join("home"))
         .args(args)
         .output()
@@ -25,7 +25,7 @@ fn cli(root: &Path, args: &[&str]) -> (Output, String) {
 
 #[test]
 fn old_engine_refusals_are_named_in_scan_and_library() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-legacy-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-legacy-{}", std::process::id()));
     let library = root.join("library");
     for (folder, label, engine, marker) in [
         ("VxData", "VX", "VX", "Game.rvdata"),
@@ -67,7 +67,7 @@ fn vx_ace_system(title: &str) -> Vec<u8> {
 
 #[test]
 fn vx_ace_is_scanned_listed_and_unpacked_into_its_copy() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-vxace-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-vxace-{}", std::process::id()));
     let library = root.join("library");
     let game = library.join("AceData");
     fs::create_dir_all(game.join("Data")).unwrap();
@@ -109,7 +109,7 @@ fn vx_ace_is_scanned_listed_and_unpacked_into_its_copy() {
 
 #[test]
 fn nested_web_game_is_classified_and_scanned_from_its_own_folder() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-nested-web-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-nested-web-{}", std::process::id()));
     let library = root.join("library");
     let outer = library.join("Download");
     let game = outer.join("Game_EN");
@@ -126,7 +126,7 @@ fn nested_web_game_is_classified_and_scanned_from_its_own_folder() {
     let (out, text) = cli(&root, &["scan", outer.to_str().unwrap()]);
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains(&rpgmrt::platform::shown_path(&game.canonicalize().unwrap()))
+        text.contains(&rpgt::platform::shown_path(&game.canonicalize().unwrap()))
             && text.contains("Engine:  MV"),
         "{text}"
     );
@@ -146,7 +146,7 @@ fn nested_web_game_is_classified_and_scanned_from_its_own_folder() {
 
 #[test]
 fn scan_names_the_engine_of_a_folder_it_cannot_translate() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-named-engine-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-named-engine-{}", std::process::id()));
     for (folder, files, engine) in [
         ("godot", &["Game.x86_64", "Game.pck"][..], "Godot"),
         ("gamemaker", &["Game.exe", "data.win"][..], "GameMaker"),
@@ -174,7 +174,7 @@ fn scan_names_the_engine_of_a_folder_it_cannot_translate() {
 
 #[test]
 fn map_json_without_engine_scripts_does_not_assign_an_engine() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-map-only-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-map-only-{}", std::process::id()));
     let game = root.join("Game");
     write(&game.join("www/data/Map001.json"), "{}");
     let (out, text) = cli(&root, &["scan", game.to_str().unwrap()]);
@@ -195,10 +195,8 @@ fn mac_bundle_scans_and_injects_without_a_windows_executable() {
 }
 
 fn check_mac_bundle(engine: &str, core: &str, www: bool) {
-    let root = std::env::temp_dir().join(format!(
-        "rpgmrt-bundle-{engine}{www}-{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("rpgt-bundle-{engine}{www}-{}", std::process::id()));
     let game = root.join("library/Fixture");
     let rel = if www {
         "Game.app/Contents/Resources/app.nw/www"
@@ -217,7 +215,7 @@ fn check_mac_bundle(engine: &str, core: &str, www: bool) {
         &root.join("home/config.json"),
         r#"{"source_language":"Japanese","target_language":"English"}"#,
     );
-    let key = rpgmrt::rpgmaker::text_key("テストゲーム");
+    let key = rpgt::rpgmaker::text_key("テストゲーム");
     write(
         &root.join("home/cache/japanese_english.json"),
         &serde_json::json!({key: "Test game"}).to_string(),
@@ -261,7 +259,7 @@ fn mv_fixture(game: &Path) {
 
 #[test]
 fn wrapper_depth_is_bounded_and_documentation_does_not_block_discovery() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-depth-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-depth-{}", std::process::id()));
     let library = root.join("library");
     for depth in 1..=4 {
         let wrapper = library.join(format!("Depth{depth}"));
@@ -280,7 +278,7 @@ fn wrapper_depth_is_bounded_and_documentation_does_not_block_discovery() {
             assert!(
                 text.contains(&format!(
                     "Game:    {}",
-                    rpgmrt::platform::shown_path(&game.canonicalize().unwrap())
+                    rpgt::platform::shown_path(&game.canonicalize().unwrap())
                 )),
                 "{text}"
             );
@@ -305,7 +303,7 @@ fn wrapper_depth_is_bounded_and_documentation_does_not_block_discovery() {
 
 #[test]
 fn wrapper_discovery_stops_at_game_content_and_excluded_folders() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-excluded-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-excluded-{}", std::process::id()));
     for (folder, nested) in [
         ("Hidden", ".hidden"),
         ("Dependencies", "node_modules"),
@@ -332,7 +330,7 @@ fn wrapper_discovery_stops_at_game_content_and_excluded_folders() {
 
 #[test]
 fn two_games_at_the_end_of_a_wrapper_chain_are_refused() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-ambiguous-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-ambiguous-{}", std::process::id()));
     let library = root.join("library");
     let outer = library.join("Archive");
     mv_fixture(&outer.join("Extracted/A"));
@@ -348,7 +346,7 @@ fn two_games_at_the_end_of_a_wrapper_chain_are_refused() {
 
 #[test]
 fn legacy_game_subfolder_is_recognised_beside_the_launcher() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-legacy-wrapped-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-legacy-wrapped-{}", std::process::id()));
     let library = root.join("library");
     let outer = library.join("Archive");
     write(&outer.join("Release/game/RPG_RT.ldb"), "");
@@ -371,7 +369,7 @@ fn legacy_game_subfolder_is_recognised_beside_the_launcher() {
 
 #[test]
 fn installers_are_named_in_scan_and_library() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-installer-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-installer-{}", std::process::id()));
     let library = root.join("library");
 
     let mut pe = vec![0; 128];
@@ -412,7 +410,7 @@ fn installers_are_named_in_scan_and_library() {
 
 #[test]
 fn nested_linux_build_scans_without_an_exe_and_play_refuses_it() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-linux-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-linux-{}", std::process::id()));
     let outer = root.join("Archive");
     let game = outer.join("Release/Fixture");
     mv_fixture(&game);
@@ -435,7 +433,7 @@ fn nested_linux_build_scans_without_an_exe_and_play_refuses_it() {
 
 #[test]
 fn wrapper_extras_are_ignored_but_an_executable_or_second_folder_blocks_descent() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-extras-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-extras-{}", std::process::id()));
     let library = root.join("library");
     let outer = library.join("Archive");
     let wrapper = outer.join("Release");
@@ -477,7 +475,7 @@ fn wrapper_extras_are_ignored_but_an_executable_or_second_folder_blocks_descent(
 
 #[test]
 fn legacy_release_detects_an_arbitrary_data_folder_or_uses_the_launcher_hint() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-legacy-layout-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-legacy-layout-{}", std::process::id()));
     let library = root.join("library");
     let data = library.join("Archive/Release");
     write(&data.join("start.exe"), "");

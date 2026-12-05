@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- .NET 3.5 loads in both the Mono and the IL2CPP (.NET 6) package. -->
+    <TargetFramework>net35</TargetFramework>
+    <Version>1.1.0</Version>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <PathMap>$(MSBuildThisFileDirectory)=/rpgt/</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Reference Include="XUnity.AutoTranslator.Plugin.Core" HintPath="$(XUnityDir)plugins/XUnity.AutoTranslator/XUnity.AutoTranslator.Plugin.Core.dll" Private="false" />
+    <Reference Include="XUnity.Common" HintPath="$(XUnityDir)core/XUnity.Common.dll" Private="false" />
+  </ItemGroup>
+</Project>

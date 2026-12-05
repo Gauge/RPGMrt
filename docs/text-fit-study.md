@@ -4,7 +4,7 @@ The measured limit at the default **8 px** font floor is **100%**. The first
 squeezed test point, 95%, exceeded the 5 percentage-point character error
 margin in all three scripts at 8 px on a 2× display. At that size, pooled
 character error rose from 2.0% to 7.6% for Latin, 0.4% to 7.1% for Cyrillic,
-and 37.6% to 53.5% for CJK. RPGMrt uses the more conservative measurement
+and 37.6% to 53.5% for CJK. RPGT uses the more conservative measurement
 at each size, keeps full width through 10 px, and chooses the limit by
 script at larger sizes. See [Runtime text display](text-fit.md).
 

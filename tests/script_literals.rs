@@ -74,13 +74,13 @@ fn synthetic_game(root: &Path) {
     );
 }
 
-fn rpgmrt(home: &Path, args: &[&str]) -> String {
+fn rpgt(home: &Path, args: &[&str]) -> String {
     pin::copy_mode(home);
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(args)
         .env("RPGMRT_HOME", home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     text
@@ -109,11 +109,11 @@ fn setup(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 
 #[test]
 fn a_display_sink_literal_is_rewritten_and_its_code_survives() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-lits-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-lits-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = setup(&tmp);
 
-    let report = rpgmrt(
+    let report = rpgt(
         &home,
         &["literals", game.to_str().unwrap(), "--examples", "2"],
     );
@@ -121,7 +121,7 @@ fn a_display_sink_literal_is_rewritten_and_its_code_survives() {
     assert!(report.contains("battlemanager._logwindow.push"), "{report}");
     assert!(report.contains("setvalue"), "{report}");
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Script-command literal"), "{out}");
     let wd = home.join("games/ScriptGame.english");
 
@@ -163,7 +163,7 @@ fn a_display_sink_literal_is_rewritten_and_its_code_survives() {
 
     // A second inject finds its own output and changes no byte.
     let before = fs::read(wd.join("data/CommonEvents.json")).unwrap();
-    rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert_eq!(before, fs::read(wd.join("data/CommonEvents.json")).unwrap());
 
     // The original game is untouched.
@@ -178,7 +178,7 @@ fn a_display_sink_literal_is_rewritten_and_its_code_survives() {
 /// literals existed: the literal stays, and it refuses the identical data string.
 #[test]
 fn literals_can_be_switched_off_by_config() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-litoff-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-litoff-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = setup(&tmp);
     write(
@@ -186,7 +186,7 @@ fn literals_can_be_switched_off_by_config() {
         "{\"source_language\": \"Japanese\", \"target_language\": \"English\", \"translate_script_literals\": \"off\"}",
     );
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
     let wd = home.join("games/ScriptGame.english");
     let text = fs::read_to_string(wd.join("data/CommonEvents.json")).unwrap();
@@ -294,11 +294,11 @@ fn popup_setup(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf
 
 #[test]
 fn a_plugin_command_popup_is_translated_and_its_dispatch_is_not() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-litpc-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-litpc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = popup_setup(&tmp);
 
-    let report = rpgmrt(
+    let report = rpgt(
         &home,
         &["literals", game.to_str().unwrap(), "--examples", "1"],
     );
@@ -313,7 +313,7 @@ fn a_plugin_command_popup_is_translated_and_its_dispatch_is_not() {
     );
     assert!(report.contains("variable:877"), "{report}");
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Script-command literal"), "{out}");
     let wd = home.join("games/PopupGame.english");
     let text = fs::read_to_string(wd.join("data/CommonEvents.json")).unwrap();
@@ -383,7 +383,7 @@ fn a_plugin_command_popup_is_translated_and_its_dispatch_is_not() {
 
     // A second inject changes no byte, and the original game is untouched.
     let before = fs::read(wd.join("data/CommonEvents.json")).unwrap();
-    rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert_eq!(before, fs::read(wd.join("data/CommonEvents.json")).unwrap());
     let orig = fs::read_to_string(game.join("data/CommonEvents.json")).unwrap();
     assert!(orig.contains(POPUP) && !orig.contains(POPUP_TR), "{orig}");
@@ -397,7 +397,7 @@ fn plugin_files_are_opt_in_and_every_rewrite_is_verified_as_one_document() {
     use boa_interner::Interner;
     use boa_parser::{Parser, Source};
 
-    let temp = std::env::temp_dir().join(format!("rpgmrt-source-lits-{}", std::process::id()));
+    let temp = std::env::temp_dir().join(format!("rpgt-source-lits-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     let (game, home) = setup(&temp);
     let config = |opt_in| {
@@ -427,7 +427,7 @@ fn plugin_files_are_opt_in_and_every_rewrite_is_verified_as_one_document() {
     };
     persist_cache(false);
     write(&home.join("config.json"), &config(false).to_string());
-    let inject = || rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let inject = || rpgt(&home, &["inject", game.to_str().unwrap()]);
     inject();
     let destination = home.join("games/ScriptGame.english").join(file);
     assert_eq!(fs::read_to_string(&destination).unwrap(), original);
@@ -462,7 +462,7 @@ fn plugin_files_are_opt_in_and_every_rewrite_is_verified_as_one_document() {
 
 #[test]
 fn continuation_locations_are_grouped_and_the_join_is_verified_before_writing() {
-    let temp = std::env::temp_dir().join(format!("rpgmrt-joined-lits-{}", std::process::id()));
+    let temp = std::env::temp_dir().join(format!("rpgt-joined-lits-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     let (game, home) = setup(&temp);
     let file = "data/CommonEvents.json";
@@ -473,12 +473,12 @@ fn continuation_locations_are_grouped_and_the_join_is_verified_before_writing() 
     ]}]);
     write(&game.join(file), &list.to_string());
     let path = game.to_str().unwrap();
-    let report = rpgmrt(&home, &["literals", path, "--grep", LOG_LINE]);
+    let report = rpgt(&home, &["literals", path, "--grep", LOG_LINE]);
     assert!(
         report.contains("CommonEvents.json#/1/list/0..=2"),
         "{report}"
     );
-    rpgmrt(&home, &["inject", path]);
+    rpgt(&home, &["inject", path]);
     let destination = home.join("games/ScriptGame.english").join(file);
     let output: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(destination).unwrap()).unwrap();
@@ -493,7 +493,7 @@ fn continuation_locations_are_grouped_and_the_join_is_verified_before_writing() 
 
 #[test]
 fn local_flow_and_comment_captures_inject_only_display_values() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-local-flow-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-local-flow-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = setup(&tmp);
     write(
@@ -547,7 +547,7 @@ fn local_flow_and_comment_captures_inject_only_display_values() {
         &home.join("cache/japanese_english.json"),
         &serde_json::Value::Object(cache).to_string(),
     );
-    let inject = || rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let inject = || rpgt(&home, &["inject", game.to_str().unwrap()]);
     inject();
     let copy = home.join("games/ScriptGame.english").join(data_path);
     let first = fs::read_to_string(&copy).unwrap();
@@ -608,7 +608,7 @@ fn local_flow_and_comment_captures_inject_only_display_values() {
 
 #[test]
 fn game_variable_text_requires_display_only_reads_and_string_writes() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-variable-display-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-variable-display-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let (game, home) = setup(&root);
     write(
@@ -690,7 +690,7 @@ fn game_variable_text_requires_display_only_reads_and_string_writes() {
         &home.join("cache/japanese_english.json"),
         &serde_json::Value::Object(cache).to_string(),
     );
-    let inject = || rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let inject = || rpgt(&home, &["inject", game.to_str().unwrap()]);
     let report = inject();
     let copy = home.join("games/ScriptGame.english").join(path);
     let first = fs::read_to_string(&copy).unwrap_or_else(|error| panic!("{error}\n{report}"));
@@ -725,7 +725,7 @@ fn game_variable_text_requires_display_only_reads_and_string_writes() {
         &game.join(path),
         &serde_json::json!([null, {"id":1,"list":commands}]).to_string(),
     );
-    assert!(rpgmrt(&home, &["literals", game.to_str().unwrap()])
+    assert!(rpgt(&home, &["literals", game.to_str().unwrap()])
         .contains("0 a proven display sink takes"));
     fs::remove_dir_all(root).unwrap();
 }

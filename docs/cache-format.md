@@ -53,10 +53,12 @@ replacing existing entries.
 
 Moving or renaming the original game folder changes its path-based key and
 leaves the old overrides behind. Move the game's translation file
-(beside `Game.exe`) with the folder: RPGMrt takes it in when it scans the
+(beside `Game.exe`) with the folder: RPGT takes it in when it scans the
 game at its new location, below any line edited there.
 
-`cache/<pair>.games.txt` records folder names for the library. A game is
+`cache/<pair>.games.txt` records path identities for the library. It also
+keeps folder names for older versions. An older name without a path identity
+is used only when it identifies one game in the library. A game is
 added the moment Translate starts for the pair, before any line is answered,
 so a stopped or failed first run still lists it under **Translated**. **Clear
 translations for this pair** moves the shared file, game list, version stamp
@@ -91,9 +93,9 @@ reader supports are preserved and reported.
 
 > **Deprecated.** From 1.1 the [translation file](translation-file.md)
 > beside `Game.exe` is the translation, in both modes: to share it, copy it
-> next to the other copy's `Game.exe`, and RPGMrt takes it in when it scans
+> next to the other copy's `Game.exe`, and RPGT takes it in when it scans
 > that game. The game page has no pack export or import any more.
-> `rpgmrt pack export` and `rpgmrt pack import` keep working, unchanged, for
+> `rpgt pack export` and `rpgt pack import` keep working, unchanged, for
 > one more release and are then removed.
 
 A `.rpgmrt` pack is UTF-8 JSON. JSON lets the tool share and inspect a single
@@ -129,8 +131,8 @@ entries stay on the originating machine.
 Packs are command line only:
 
 ```
-rpgmrt pack export <game> <file.rpgmrt> [--lang <source>] [--target <target>]
-rpgmrt pack import <game> <file.rpgmrt> [--yes]
+rpgt pack export <game> <file.rpgmrt> [--lang <source>] [--target <target>]
+rpgt pack import <game> <file.rpgmrt> [--yes]
 ```
 
 Export requires a new file outside the selected original. Import checks the

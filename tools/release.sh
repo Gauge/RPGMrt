@@ -18,44 +18,48 @@ trap 'rm -rf -- "$stage"' EXIT
 # licenses and local source paths from metadata.
 for target in "$linux" "$windows"; do
     cargo metadata --offline --locked --format-version 1 --filter-platform "$target" >"$stage/$target.json"
-    cargo tree --offline --locked --target "$target" --edges normal --prefix none --format '{p}' |
+    cargo tree -p rpgt --offline --locked --target "$target" --edges normal --prefix none --format '{p}' |
         awk 'NR > 1 { print $1, $2 }' | sort -u >"$stage/$target.normal"
 done
 
 version=$(jq -er '.resolve.root as $root | .packages[] | select(.id == $root) | .version' "$stage/$linux.json")
 target_dir=$(jq -er '.target_directory' "$stage/$linux.json")
-prefix="rpgmrt-$version"
+prefix="rpgt-$version"
 
 license_notice() {
-    local target=$1 name ver license repository manifest explicit dir path declared
+    local target=$1 name ver license repository manifest explicit source dir path declared
     local -a texts
-    printf 'RPGMrt third-party licenses for %s\n\n' "$target"
+    printf 'RPGT third-party licenses for %s\n\n' "$target"
     printf 'Bundled fonts (SIL Open Font License 1.1)\n\n'
     cat assets/fonts/OFL.txt
-    printf '\nRPGMrt app icon glyphs (SIL Open Font License 1.1, text above)\n\n'
-    printf '  The あ and A in the RPGMrt icon (rpgmrt.svg, rpgmrt.ico, the hicolor PNGs\n'
+    printf '\nRPGT app icon glyphs (SIL Open Font License 1.1, text above)\n\n'
+    printf '  The あ and A in the RPGT icon (rpgt.svg, rpgt.ico, the hicolor PNGs\n'
     printf '  and the window icon) are outlines converted from Noto Sans CJK JP Black\n'
     printf '  (Noto Sans JP), (c) 2014-2021 Adobe, with Reserved Font Name Source.\n'
-    printf '\nBundled RPGMrt assets covered by LICENSE\n\n'
+    printf '\nBundled RPGT assets covered by LICENSE\n\n'
     printf '  assets/RPGMrtBootGuard.js\n  assets/RPGMrtExplorer.js\n  assets/RPGMrtLoadTime.js\n  assets/RPGMrtObserve.js\n'
     printf '  assets/RPGMrtPlayer.js\n  assets/TranslatorTextFit.js\n'
-    printf '  assets/rpgmrt.desktop\n  assets/rpgmrt.svg (icon artwork; glyphs as noted above)\n'
-    printf '  assets/rpgmrt.ico and assets/icons/rpgmrt-*.png (from rpgmrt.svg)\n'
+    printf '  assets/rpgt.desktop\n  assets/rpgt.svg (icon artwork; glyphs as noted above)\n'
+    printf '  assets/rpgt.ico and assets/icons/rpgt-*.png (from rpgt.svg)\n'
     printf '  catalogue/models.json, catalogue/prompt-profiles.json, catalogue/recognition.json and catalogue/recommendations.json (model metadata, prompt profiles, recognition and recommendations)\n'
 
+    printf '\nUnity serialized-file reader (adapted from unity-rs-core 0.6.3, MIT)\n\n'
+    cat crates/unity/src/assets/format/LICENSE-MIT
     jq -cr --rawfile normal "$stage/$target.normal" '
       ($normal | split("\n") | map({key: ., value: true}) | from_entries) as $included
       | .packages | sort_by(.name, .version) | .[]
       | select($included[.name + " v" + .version])
-      | [.name, .version, .license, .repository, .manifest_path, .license_file]
+      | [.name, .version, .license, .repository, .manifest_path, .license_file, .source]
       ' "$stage/$target.json" >"$stage/$target.crates"
     jq -r '.[0] + " v" + .[1]' "$stage/$target.crates" | sort -u |
         diff -u "$stage/$target.normal" - >&2
     while IFS= read -r row; do
         # US separates fields so Bash preserves empty values from Cargo.
-        IFS=$'\x1f' read -r name ver license repository manifest explicit < <(
+        IFS=$'\x1f' read -r name ver license repository manifest explicit source < <(
             jq -r 'map(. // "-") | join("\u001f")' <<<"$row"
         )
+        # Workspace crates are covered by the bundled RPGT license.
+        [[ "$source" != "-" ]] || continue
         dir=${manifest%/*}
         if [[ "$name" == ferrous-opencc-compiler && "$repository" == "-" ]]; then
             # Its published .cargo_vcs_info.json identifies the compiler as a
@@ -105,24 +109,31 @@ license_notice "$windows" >"$windows_dir/THIRD-PARTY-LICENSES"
 tools/build-ct2.sh "$linux" "$linux_dir" "$linux_dir/THIRD-PARTY-LICENSES"
 tools/build-ct2.sh "$windows" "$windows_dir" "$windows_dir/THIRD-PARTY-LICENSES"
 
-cargo build --offline --locked --release --bin rpgmrt --target "$linux"
+# The Unity translator plugin ships beside the app on both platforms.
+# Its tests run inside build.sh and stop the release if any check fails.
+unity/RPGTTranslate/build.sh
+
+cargo build --offline --locked --release --bin rpgt --target "$linux"
 RPGMRT_WINDRES="${RPGMRT_WINDRES:-x86_64-w64-mingw32-windres}" \
-    cargo build --offline --locked --release --bin rpgmrt --bin rpgmrt-console --target "$windows"
+    cargo build --offline --locked --release --bin rpgt --bin rpgt-console --target "$windows"
 
 cp README.md LICENSE docs/install-guide.md "$linux_dir/"
 cp README.md LICENSE docs/install-guide.md "$windows_dir/"
-cp assets/rpgmrt.desktop assets/rpgmrt.svg "$linux_dir/"
+cp target/unity/RPGTTranslate.dll "$linux_dir/"
+cp target/unity/RPGTTranslate.dll "$windows_dir/"
+cp assets/rpgt.desktop assets/rpgt.svg "$linux_dir/"
 # The icon theme layout, ready to copy into ~/.local/share/icons.
 for size in 16 24 32 48 64 128 256; do
-    install -Dm644 "assets/icons/rpgmrt-$size.png" \
-        "$linux_dir/icons/hicolor/${size}x$size/apps/rpgmrt.png"
+    install -Dm644 "assets/icons/rpgt-$size.png" \
+        "$linux_dir/icons/hicolor/${size}x$size/apps/rpgt.png"
 done
-install -Dm644 assets/rpgmrt.svg "$linux_dir/icons/hicolor/scalable/apps/rpgmrt.svg"
-install -m 755 "$target_dir/$linux/release/rpgmrt" "$linux_dir/"
-cp "$target_dir/$windows/release/rpgmrt.exe" "$windows_dir/"
-# The console launcher: typing `rpgmrt` in a terminal runs this one (see
-# src/bin/rpgmrt-console.rs).
-cp "$target_dir/$windows/release/rpgmrt-console.exe" "$windows_dir/rpgmrt.com"
+install -Dm644 assets/rpgt.svg "$linux_dir/icons/hicolor/scalable/apps/rpgt.svg"
+install -m 755 "$target_dir/$linux/release/rpgt" "$linux_dir/"
+cp "$target_dir/$windows/release/rpgt.exe" "$windows_dir/"
+# The console launcher: typing `rpgt` in a terminal runs this one (see
+# src/bin/rpgt-console.rs).
+cp "$target_dir/$windows/release/rpgt-console.exe" "$windows_dir/rpgt.com"
+tools/check-package.sh "$linux_dir" "$windows_dir"
 (
     cd "$stage"
     linux_archive="${linux_dir##*/}.tar.gz"

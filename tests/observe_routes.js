@@ -471,7 +471,7 @@ const integrityPlugin = `
     var integrity = { kept: Bitmap.prototype.drawText,
                       intact: function() { return Bitmap.prototype.drawText === this.kept; } };
 `;
-// A game plugin that wraps drawText after load: RPGMrt's hooks go on top of it.
+// A game plugin that wraps drawText after load: RPGT's hooks go on top of it.
 const wrappingPlugin = `
     var gameDraws = 0;
     var gameDraw = Bitmap.prototype.drawText;

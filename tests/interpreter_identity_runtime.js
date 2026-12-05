@@ -1,6 +1,6 @@
 // A dialogue plugin that took over Game_Interpreter.prototype.command101
 // checks, when the game objects are created, that the engine still runs
-// its own function, and alerts when it does not. RPGMrt replaces no
+// its own function, and alerts when it does not. RPGT replaces no
 // interpreter command: in every mode the plugin finds its own function,
 // and draw-time still answers a message and its choices by the location
 // the running interpreter shows (the map's, the troop's, a common event's
@@ -136,7 +136,7 @@ function makeEngine(kind) {
     return g;
 }
 
-// A dialogue plugin loaded before RPGMrt: it owns the message command and
+// A dialogue plugin loaded before RPGT: it owns the message command and
 // checks the engine still runs it whenever the game objects are created
 // (a new game and a loaded save).
 function installDialoguePlugin(g) {

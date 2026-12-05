@@ -1,4 +1,4 @@
-use rpgmrt::cache::TranslationCache;
+use rpgt::cache::TranslationCache;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -20,7 +20,7 @@ fn cache_writer_child() {
 
 #[test]
 fn separate_processes_merge_updates_without_resurrecting_dropped_entries() {
-    let home = std::env::temp_dir().join(format!("rpgmrt-cache-e2e-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("rpgt-cache-e2e-{}", std::process::id()));
     let path = home.join("cache/japanese_english.json");
     let mut cache = TranslationCache::at(path.clone(), "Japanese", "English").unwrap();
     cache.put("old entry", "to be dropped");

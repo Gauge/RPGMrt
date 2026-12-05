@@ -1,10 +1,10 @@
 // A double-click opens only the window, no console. Started from a terminal,
 // the command-line tools attach to that console (`attach_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! rpgmrt — command-line face of the crate. The GUI (no subcommand) and this
+//! rpgt — command-line face of the crate. The GUI (no subcommand) and this
 //! CLI share the exact same core; every behaviour here is callable from both.
 
-use rpgmrt::{
+use rpgt::{
     activity, characters, config, detect, extract, flow, gui, library, llm, observe, pipeline,
     runner, runtime, sinks, telemetry, workdir,
 };
@@ -21,13 +21,13 @@ fn cut(s: &str, n: usize) -> String {
     }
 }
 use clap::{Args, Parser, Subcommand};
-use rpgmrt::game_mode::GameMode;
+use rpgt::game_mode::GameMode;
 
 #[derive(Parser)]
 #[command(
-    name = "rpgmrt",
-    version = env!("RPGMRT_VERSION"),
-    about = "Translate RPG Maker MV, MZ and VX Ace games and play them"
+    name = "rpgt",
+    version = rpgt::VERSION,
+    about = "RPGT (Role Playing Game Translator)\nTranslate RPG Maker MV, MZ, VX Ace and Unity games and play them"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -37,6 +37,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run headless diagnostics: a shareable report and a local issue log
+    #[command(hide = true)]
     Diagnose {
         /// The game folder to run
         #[arg(required_unless_present_any = ["repro", "compare", "batch", "rebuild"])]
@@ -115,7 +116,7 @@ enum Command {
     Activity(ActivityArgs),
     /// Report hardware and the selected backend for managed local models
     Hardware,
-    /// Check for the software RPGMrt uses (Proton, gamescope, Bubblewrap, …)
+    /// Check for the software RPGT uses (Proton, gamescope, Bubblewrap, …)
     SystemCheck,
     /// List, test, download, or select a translator
     Models {
@@ -151,7 +152,7 @@ enum Command {
         /// Pin the source language (default: detect it locally from the game text, asking the model only if that fails)
         #[arg(long)]
         lang: Option<String>,
-        /// Translation GPU ID from `rpgmrt hardware`, auto, or cpu
+        /// Translation GPU ID from `rpgt hardware`, auto, or cpu
         #[arg(long, value_name = "ID|AUTO|CPU")]
         gpu: Option<String>,
         /// Translate at most N pending strings (trial runs)
@@ -252,7 +253,7 @@ enum Command {
         /// Proton folder name (default: newest installed stable)
         #[arg(long)]
         proton: Option<String>,
-        /// Game display GPU ID from `rpgmrt hardware`, or auto (Linux)
+        /// Game display GPU ID from `rpgt hardware`, or auto (Linux)
         #[arg(long, value_name = "ID|AUTO")]
         gpu: Option<String>,
         /// Run inside gamescope (needed by a few NW.js builds)
@@ -329,7 +330,7 @@ enum ModelsCommand {
     Add { file: std::path::PathBuf },
     /// Forget an added GGUF file (the file itself stays on disk)
     Remove { id: String },
-    /// Show what RPGMrt reads from a GGUF file and how it recognises it, without loading it
+    /// Show what RPGT reads from a GGUF file and how it recognises it, without loading it
     Inspect { file: std::path::PathBuf },
     /// Test a downloaded or added model, a saved connection ID or name, or
     /// `connection` for the active connection
@@ -337,7 +338,7 @@ enum ModelsCommand {
         /// A model ID, a saved connection ID or name, or `connection`
         #[arg(value_name = "ID|connection")]
         id: String,
-        /// Translation GPU ID from `rpgmrt hardware`, auto, or cpu
+        /// Translation GPU ID from `rpgt hardware`, auto, or cpu
         #[arg(long, value_name = "ID|AUTO|CPU")]
         gpu: Option<String>,
     },
@@ -506,7 +507,7 @@ fn models(
             )?;
             print_user_model(&model);
             println!(
-                "Added as {}. Test it with `rpgmrt models test {} --pair SOURCE:TARGET`.",
+                "Added as {}. Test it with `rpgt models test {} --pair SOURCE:TARGET`.",
                 model.id, model.id
             );
         }
@@ -544,7 +545,7 @@ fn models(
                 runtime::ensure_supported(runtime::prompt_profile(&entry.prompt_profile)?, pair)?;
                 anyhow::ensure!(
                     store.model_state(entry)? == runtime::ModelState::Downloaded,
-                    "Download {} first with `rpgmrt models download {id}`",
+                    "Download {} first with `rpgt models download {id}`",
                     entry.display_name
                 );
                 let model = runtime::ManagedModel::start(
@@ -578,7 +579,7 @@ fn models(
                 if !address.is_empty() {
                     eprintln!(
                         "Synthetic test text will be sent to the selected endpoint ({})",
-                        rpgmrt::connections::Privacy::for_address(address).label()
+                        rpgt::connections::Privacy::for_address(address).label()
                     );
                 }
                 runtime::test_connection_pair(&cfg, connection.as_ref(), pair, &ctl, &mut log)?
@@ -628,7 +629,7 @@ fn models(
                 }
                 std::ops::ControlFlow::Continue(())
             })?;
-            println!("Verified {}", rpgmrt::platform::shown_path(model.path()));
+            println!("Verified {}", rpgt::platform::shown_path(model.path()));
         }
         Some(ModelsCommand::Use { id }) => {
             let entry = runtime::catalogue_model(&id)?;
@@ -636,7 +637,7 @@ fn models(
             anyhow::ensure!(fit.fit != runtime::Fit::WontFit, "{}", fit.reason);
             anyhow::ensure!(
                 store.model_state(entry)? == runtime::ModelState::Downloaded,
-                "Download {} first with `rpgmrt models download {id}`",
+                "Download {} first with `rpgt models download {id}`",
                 entry.display_name
             );
             config::save_config(&serde_json::Map::from_iter([(
@@ -648,7 +649,7 @@ fn models(
         Some(ModelsCommand::Improve { id: _ }) => {
             anyhow::bail!(
                 "There is no separate Improve model any more. {ONE_MODEL} Choose it with \
-                 `rpgmrt models use <ID>` or a connection in the Translator page."
+                 `rpgt models use <ID>` or a connection in the Translator page."
             );
         }
     }
@@ -714,7 +715,7 @@ enum PackCommand {
 }
 
 fn pack(action: PackCommand) -> anyhow::Result<()> {
-    use rpgmrt::pack;
+    use rpgt::pack;
     use std::io::Write;
 
     let cfg = config::try_load_config()?;
@@ -849,8 +850,8 @@ fn run_gui() -> anyhow::Result<()> {
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
         if std::thread::current().name() == Some("main") {
-            rpgmrt::platform::show_error_box(&format!(
-                "RPGMrt stopped because of an internal error.\n\n{info}\n\nRPGMrt's data folder: {}",
+            rpgt::platform::show_error_box(&format!(
+                "RPGT stopped because of an internal error.\n\n{info}\n\nRPGT's data folder: {}",
                 config::app_dir().display()
             ));
         }
@@ -861,9 +862,9 @@ fn run_gui() -> anyhow::Result<()> {
         gui::run()
     })();
     if let Err(error) = &result {
-        rpgmrt::platform::show_error_box(&format!(
-            "RPGMrt could not open its window.\n\n{error:#}\n\nRPGMrt's data folder: {}\n\n\
-             The command-line tools still work: run rpgmrt.exe --help in a terminal.",
+        rpgt::platform::show_error_box(&format!(
+            "RPGT could not open its window.\n\n{error:#}\n\nRPGT's data folder: {}\n\n\
+             The command-line tools still work: run rpgt.exe --help in a terminal.",
             config::app_dir().display()
         ));
     }
@@ -874,7 +875,7 @@ fn main() -> anyhow::Result<()> {
     // No subcommand: open the window. The GUI is the intended way to use this
     // tool; the subcommands below are the same operations for scripts and for
     // people ssh'd in.
-    rpgmrt::platform::attach_console();
+    rpgt::platform::attach_console();
     let cli = Cli::parse();
     let Some(command) = cli.command else {
         return run_gui();
@@ -905,7 +906,7 @@ fn main() -> anyhow::Result<()> {
             batch,
             jobs,
             rebuild,
-        } => rpgmrt::diagnostics::diagnose_cli(rpgmrt::diagnostics::DiagnoseArgs {
+        } => rpgt::diagnostics::diagnose_cli(rpgt::diagnostics::DiagnoseArgs {
             game,
             mode,
             minutes,
@@ -917,7 +918,7 @@ fn main() -> anyhow::Result<()> {
             jobs: jobs as usize,
             rebuild,
         }),
-        Command::LookaheadMeasure { batch } => rpgmrt::diagnostics::lookahead_measure(batch),
+        Command::LookaheadMeasure { batch } => rpgt::diagnostics::lookahead_measure(batch),
         Command::DiagnosticExplorer {
             copy,
             proton,
@@ -925,9 +926,7 @@ fn main() -> anyhow::Result<()> {
             minutes,
             seed,
             driver,
-        } => {
-            rpgmrt::diagnostics::diagnostic_explorer(copy, proton, visible, minutes, seed, &driver)
-        }
+        } => rpgt::diagnostics::diagnostic_explorer(copy, proton, visible, minutes, seed, &driver),
         Command::Explore {
             copy,
             source,
@@ -961,7 +960,7 @@ fn main() -> anyhow::Result<()> {
             lang,
             target,
         } => {
-            use rpgmrt::improve::{self, Outcome, Request};
+            use rpgt::improve::{self, Outcome, Request};
             let mut cfg = config::try_load_config()?;
             if let Some(lang) = lang {
                 cfg.insert("source_language".into(), lang.into());
@@ -1078,9 +1077,9 @@ fn main() -> anyhow::Result<()> {
             let hardware = cfg!(target_os = "windows").then(runtime::Hardware::detect);
             print!(
                 "{}",
-                rpgmrt::requirements::report(
-                    &rpgmrt::requirements::check(&config::app_dir(), hardware.as_ref()),
-                    &rpgmrt::requirements::guide_location()
+                rpgt::requirements::report(
+                    &rpgt::requirements::check(&config::app_dir(), hardware.as_ref()),
+                    &rpgt::requirements::guide_location()
                 )
             );
             Ok(())
@@ -1095,7 +1094,7 @@ fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Command::AutofixExplain { game, session } => rpgmrt::autofix::explain::run(&game, &session),
+        Command::AutofixExplain { game, session } => rpgt::autofix::explain::run(&game, &session),
         Command::Coverage { path, target, save } => {
             observe::report_game(&path, target.as_deref(), save.as_deref())
         }
@@ -1167,7 +1166,7 @@ fn main() -> anyhow::Result<()> {
             anyhow::ensure!(
                 copy.is_dir(),
                 "no working copy at {}",
-                rpgmrt::platform::shown_path(&copy)
+                rpgt::platform::shown_path(&copy)
             );
             let info = workdir::copy_info(&copy, &original)?;
             let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
@@ -1176,7 +1175,7 @@ fn main() -> anyhow::Result<()> {
                 Some(workdir::Layout::Full) => "full",
                 None => "full (built before layouts were recorded)",
             };
-            println!("Copy:     {}", rpgmrt::platform::shown_path(&copy));
+            println!("Copy:     {}", rpgt::platform::shown_path(&copy));
             println!("Layout:   {layout}");
             if let Some(built) = info.built {
                 println!(
@@ -1209,7 +1208,7 @@ fn main() -> anyhow::Result<()> {
             let t0 = std::time::Instant::now();
             let ex = extract::extract(&g, cfg.as_ref(), assets.as_ref())?;
             let secs = t0.elapsed().as_secs_f64();
-            println!("Game:    {}", rpgmrt::platform::shown_path(&g.path));
+            println!("Game:    {}", rpgt::platform::shown_path(&g.path));
             println!("Engine:  {}", g.engine);
             println!("Exe:     {}", g.exe.as_deref().unwrap_or("(none)"));
             println!("Title:   {}", g.title);
@@ -1242,7 +1241,7 @@ fn main() -> anyhow::Result<()> {
             if ex.script_seen > 0 {
                 println!(
                     "Script-command literals: {} seen, {} a display sink takes, {} refused  \
-                     (`rpgmrt literals` lists them by sink)",
+                     (`rpgt literals` lists them by sink)",
                     ex.script_seen, ex.script_display, ex.script_refused
                 );
             }
@@ -1252,7 +1251,7 @@ fn main() -> anyhow::Result<()> {
             for (file, n) in &ex.stats {
                 println!("  {file:<30} {n}");
             }
-            if let Some((categories, scripts)) = rpgmrt::engine::scan_report(&g) {
+            if let Some((categories, scripts)) = rpgt::engine::scan_report(&g) {
                 println!("By category:");
                 for (label, n) in categories {
                     println!("  {label:<34} {n}");
@@ -1284,7 +1283,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
-            println!("Game:   {}", rpgmrt::platform::shown_path(&g.path));
+            println!("Game:   {}", rpgt::platform::shown_path(&g.path));
             println!(
                 "Literals inside Script commands: {} seen · {} a proven display sink takes · {} \
                  refused · {} in JavaScript this tool could not lex",
@@ -1400,7 +1399,7 @@ fn main() -> anyhow::Result<()> {
                 m.cache_hits,
                 m.cache_misses
             );
-            if let Some(notice) = rpgmrt::flow::left_notice(&stats) {
+            if let Some(notice) = rpgt::flow::left_notice(&stats) {
                 println!("{notice}");
             }
             if !stats.refused.is_empty() {
@@ -1467,7 +1466,7 @@ fn main() -> anyhow::Result<()> {
                 r.applied, r.applied_script, r.files, r.untranslated
             );
             println!(
-                "Done in {:.1}s. Launch with: rpgmrt launch <{}>",
+                "Done in {:.1}s. Launch with: rpgt launch <{}>",
                 r.seconds,
                 r.workdir.display()
             );
@@ -1501,7 +1500,7 @@ fn main() -> anyhow::Result<()> {
                 // The plugin's mode parameter follows the choice.
                 let source = flow::game_source_language(&cfg, None, &g.path)?;
                 let mut g_cfg = cfg.clone();
-                rpgmrt::game_mode::apply(&mut g_cfg, &g);
+                rpgt::game_mode::apply(&mut g_cfg, &g);
                 flow::prepare_for_play(
                     &g,
                     &g_cfg,
@@ -1532,7 +1531,7 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// What `rpgmrt models` says about the single model.
+/// What `rpgt models` says about the single model.
 const ONE_MODEL: &str = "The selected model does everything: Translate, Auto fix and the \
                          editor's Improve and judge.";
 
@@ -1548,22 +1547,22 @@ fn switch_mode(
     lang: Option<&str>,
     switch: bool,
 ) -> anyhow::Result<bool> {
-    if rpgmrt::game_mode::set_by_hand(cfg)? {
+    if rpgt::game_mode::set_by_hand(cfg)? {
         return Ok(false);
     }
     let to_copy = mode == GameMode::GameCopy;
     let target = flow::target_language(cfg);
     let copy = workdir::copy_path_for(&game.path, &target);
-    let switching = rpgmrt::game_mode::wants_copy(cfg, game) != to_copy
+    let switching = rpgt::game_mode::wants_copy(cfg, game) != to_copy
         && workdir::has_target_copy(&copy, &game.path, &target);
     if !switch || !switching {
-        rpgmrt::game_mode::save_mode(&game.path, mode)?;
+        rpgt::game_mode::save_mode(&game.path, mode)?;
         return Ok(false);
     }
     let source = flow::game_source_language(cfg, lang, &game.path)?;
     let mut cfg = cfg.clone();
     cfg.playing.translation_mode = Some(mode);
-    let done = rpgmrt::game_mode::switch(
+    let done = rpgt::game_mode::switch(
         game,
         &cfg,
         to_copy,
@@ -1571,11 +1570,11 @@ fn switch_mode(
         &mut |line: &str| println!("{line}"),
         &pipeline::Ctl::silent(),
     )?;
-    rpgmrt::game_mode::save_mode(&game.path, mode)?;
+    rpgt::game_mode::save_mode(&game.path, mode)?;
     println!();
     if let Some(backup) = &done.backup {
         println!(
-            "Data files changed outside RPGMrt were backed up to {}",
+            "Data files changed outside RPGT were backed up to {}",
             backup.display()
         );
     }
@@ -1592,4 +1591,26 @@ fn switch_mode(
         done.copy.display()
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn diagnose_is_hidden_from_help_but_still_parses() {
+        let help = Cli::command().render_help().to_string();
+        assert!(!help.contains("\n  diagnose"), "{help}");
+        let parsed =
+            Cli::try_parse_from(["rpgt", "diagnose", "some-game", "--minutes", "5"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Some(Command::Diagnose {
+                game: Some(ref game),
+                minutes: Some(5),
+                ..
+            }) if game == "some-game"
+        ));
+    }
 }

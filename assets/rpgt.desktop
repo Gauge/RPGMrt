@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RPGT
+Comment=Translate RPG Maker and Unity games
+Exec=rpgt
+Icon=rpgt
+Terminal=false
+Categories=Game;

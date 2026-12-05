@@ -6,7 +6,7 @@ models were tuned and checked on real Japanese → English lines.
 
 ## Goal
 
-A user with no AI setup at all can install RPGMrt, pick a model from a short
+A user with no AI setup at all can install RPGT, pick a model from a short
 list and translate a game. The app does the rest: it downloads the model and
 the server, runs it, and stops it again.
 
@@ -39,7 +39,7 @@ release model.
 |---|---|
 | `id`, `display_name`, `tier` | A unique lowercase hyphenated ID, a picker label and `any-device` or `high`. |
 | `download` | The GGUF filename, HTTPS URL containing the immutable commit revision as a path segment, the same revision in `revision`, exact `bytes` and lowercase `sha256`. |
-| `licence` | The licence `id` and a one-line `reason` it permits RPGMrt to download and run this quantization. Optional `terms` (one line: conditions such as registration or revenue limits) and `url` (HTTPS). A licence with `terms` must be accepted before its first download: the app asks in a confirmation (from the Translator page, the game page or first-run setup), and `rpgmrt models download` asks on the terminal or takes `--accept-licence`. The acceptance (licence, terms, link and date) is kept in the settings under `accepted_licences`, and RPGMrt asks again only when the terms or link change. The check sits where every model fetch passes (also a missing file that Translate, Improve, Auto fix or Test would fetch): an unaccepted licence stops the fetch with a pointer to the Translator page or `rpgmrt models download <id>`. |
+| `licence` | The licence `id` and a one-line `reason` it permits RPGT to download and run this quantization. Optional `terms` (one line: conditions such as registration or revenue limits) and `url` (HTTPS). A licence with `terms` must be accepted before its first download: the app asks in a confirmation (from the Translator page, the game page or first-run setup), and `rpgt models download` asks on the terminal or takes `--accept-licence`. The acceptance (licence, terms, link and date) is kept in the settings under `accepted_licences`, and RPGT asks again only when the terms or link change. The check sits where every model fetch passes (also a missing file that Translate, Improve, Auto fix or Test would fetch): an unaccepted licence stops the fetch with a pointer to the Translator page or `rpgt models download <id>`. |
 | `minimum_ram_bytes`, `minimum_vram_bytes`, `recommended_vram_bytes` | Measured memory requirements in bytes. Use zero minimum VRAM for CPU-capable `any-device` models and a positive minimum for `high`. Recommended VRAM must meet or exceed the minimum. |
 | `context_length`, `prompt_profile` | Model context length in tokens and the ID of its embedded prompt profile. |
 | `benchmarks` | Historical measurements with canonical `source` and `target` keys, `format_pass_rate`, `chrf`, `seconds_per_string` and `host`. |
@@ -66,7 +66,7 @@ For another pair the model lists stay complete: such a model is shown last and
 greyed out, with "Translates only Japanese → English", and its Download, Use
 and Test actions are disabled (its details and licence stay readable). The
 Translator page and the game page warn when the model in use does not
-translate the current pair; Translate, Improve and `rpgmrt models test` refuse
+translate the current pair; Translate, Improve and `rpgt models test` refuse
 such a pair before the model is loaded, naming the pairs it does. The check
 before Translate uses the model's own direction, with two invented lines per
 language from the synthetic test set (a dialogue line and one with two
@@ -74,7 +74,7 @@ colour codes), so a Japanese → English model is checked in Japanese.
 
 ### Native request shapes (dedicated translation models)
 
-A dedicated translation model translates RPGMrt's instructions as if they were
+A dedicated translation model translates RPGT's instructions as if they were
 game text. Its prompt profile can carry a `request` block instead, and Translate
 then sends only the line as the user message (no system prompt) and the model's
 options as `chat_template_kwargs`; the GGUF's own chat template builds the prompt.
@@ -133,7 +133,7 @@ suggests. Your selected model stays in use until you change it.
   micro-batch, flash attention, KV cache type, CPU threads). The objective is
   accuracy first (graded meaning, chrF, failures, codes), then speed. The
   sweep and its results are recorded with the profile.
-- **Sorted for the user.** The Self Host list and `rpgmrt models --pair` sort by
+- **Sorted for the user.** The Self Host list and `rpgt models --pair` sort by
   quality score, then speed on this PC. Models that don't fit this PC come after
   the ones that do, and models that don't translate the pair come last. The
   recommendation badge follows `catalogue/recommendations.json`.
@@ -273,7 +273,7 @@ it from the model's `prompt_profile` field.
   chosen switch with the model before recording evidence.
 - Set `output_constraint` to `"exact-array"` or `"array"`. The pinned
   llama-server b12627 accepts native `json_schema` on a chat completion.
-  RPGMrt sends a root array of strings. With `"exact-array"` its `minItems`
+  RPGT sends a root array of strings. With `"exact-array"` its `minItems`
   and `maxItems` are the current batch length, including when recovery splits
   a batch; with `"array"` the length is free (1 to the batch length plus 2),
   so a model that slips by a line gives a wrong count, which recovery then
@@ -281,7 +281,7 @@ it from the model's `prompt_profile` field.
   uses `"array"`; keep `"exact-array"` unless a model measures better without
   the count. Numbered-line and plain-text
   recovery keep their own formats. Use `"none"` to measure unconstrained
-  output in a benchmark. On HTTP 400 RPGMrt logs the demotion, retries the
+  output in a benchmark. On HTTP 400 RPGT logs the demotion, retries the
   same prompt without the schema, and disables the constraint for the rest
   of the job. The usual code, chatter and language checks still run.
   [Pinned llama-server documentation](https://github.com/ggml-org/llama.cpp/blob/b12627/tools/server/README.md)

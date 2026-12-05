@@ -1,6 +1,6 @@
 # Translation checks
 
-RPGMrt checks the model's answer before saving a finished translation. The
+RPGT checks the model's answer before saving a finished translation. The
 injector separately checks the decoded cache value for structure, control codes,
 and chatter before writing it to a working copy. Cache entries still use the SHA-256 of the original, unmasked UTF-8 string.
 
@@ -24,7 +24,7 @@ and `\<`. MV and MZ handle these escape codes in
 `Window_Base.processEscapeCharacter` and `Window_Message.processEscapeCharacter`.
 An unusually large field with control-code syntax is refused with a reason.
 
-When a restored letter-only escape runs into an ASCII letter, RPGMrt adds one
+When a restored letter-only escape runs into an ASCII letter, RPGT adds one
 space to preserve the code boundary. This also applies to closing alignment
 tags that RS_MessageAlign expands into a letter-only escape. In Show Text,
 verified fixed-prefix parsers such as YEP_MessageCore's `\FB`, `\FI` and
@@ -70,7 +70,7 @@ takes precedence.
 
 ## Language and incomplete answers
 
-RPGMrt hides engine codes before checking language. Lingua compares the visible
+RPGT hides engine codes before checking language. Lingua compares the visible
 text against the supported language models. The checker looks at a whole line
 and, when it contains several sentences, at its sentence-sized segments.
 Quoted text is checked as a separate span when the rest of the answer shows

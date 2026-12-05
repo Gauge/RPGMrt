@@ -31,7 +31,7 @@ from boot_check_support import ExplorerMarker, describe_env, headless_env, isola
 parser = argparse.ArgumentParser(description="Explore marker-translated copies of local MV/MZ samples")
 parser.add_argument("games", nargs="*", type=Path)
 parser.add_argument("--all", action="store_true", help="try every release in the local sample library")
-parser.add_argument("--bin", type=Path, default=Path("target/debug/rpgmrt"))
+parser.add_argument("--bin", type=Path, default=Path("target/debug/rpgt"))
 parser.add_argument("--proton")
 parser.add_argument("--source", help="override local source detection")
 parser.add_argument("--target", default="English")
@@ -56,7 +56,7 @@ if not (1 <= args.minutes <= 1440 and 1 <= args.map_seconds <= 3600
     parser.error("invalid budgets or seed")
 
 # The local sample library is the folder named by RPGMRT_SAMPLES; the
-# rpgmrt explorer reads the same variable.
+# rpgt explorer reads the same variable.
 if not os.environ.get("RPGMRT_SAMPLES"):
     parser.error("set RPGMRT_SAMPLES to the local sample library folder")
 library = Path(os.environ["RPGMRT_SAMPLES"]).expanduser().resolve(strict=True)
@@ -319,7 +319,7 @@ class ExpansionMarker(ExplorerMarker):
 
 
 with tempfile.TemporaryDirectory(prefix="binary-", dir=trial) as snapshot:
-    binary = Path(snapshot) / "rpgmrt"
+    binary = Path(snapshot) / "rpgt"
     shutil.copy2(source_bin, binary)
     handler = ExpansionMarker if args.expansion else ExplorerMarker
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:

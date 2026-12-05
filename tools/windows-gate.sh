@@ -33,7 +33,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-cargo clippy --target "$target" --all-targets --features full-tests -- -D warnings 9>&-
+cargo clippy --workspace --target "$target" --all-targets --features full-tests -- -D warnings 9>&-
 
 if [[ ! -f "$WINEPREFIX/system.reg" ]]; then
     status=0
@@ -98,5 +98,5 @@ for arg in "$@"; do
         break
     fi
 done
-CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine cargo test --target "$target" --features full-tests \
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine cargo test --workspace --target "$target" --features full-tests \
     "$@" "${separator[@]}" --skip game_store::tests::atomic_snapshots_can_replace_a_file_held_open_for_reading 9>&-

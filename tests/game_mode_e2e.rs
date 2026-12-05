@@ -80,15 +80,15 @@ fn game(root: &Path) {
     write(&root.join("save/file1.rmmzsave"), b"original save");
 }
 
-fn rpgmrt(home: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+fn rpgt(home: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(args)
         .env("RPGMRT_HOME", home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "rpgmrt {args:?} failed:\n{text}");
+    assert!(out.status.success(), "rpgt {args:?} failed:\n{text}");
     text
 }
 
@@ -98,7 +98,7 @@ impl Scratch {
     fn new() -> Scratch {
         let pid = std::process::id();
         for index in 0.. {
-            let path = std::env::temp_dir().join(format!("rpgmrt-mode-e2e-{pid}-{index}"));
+            let path = std::env::temp_dir().join(format!("rpgt-mode-e2e-{pid}-{index}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Scratch(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -169,7 +169,7 @@ fn a_new_game_is_translated_as_it_loads_in_a_thin_copy() {
     let (_tmp, original, home) = setup(PAIR);
     let before = hash_tree(&original);
     let game_arg = original.to_str().unwrap();
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("(thin: "), "{out}");
     let copy = home.join("games/ExampleGame.english");
     // The copy's data stay original; the translation file holds the line.
@@ -185,7 +185,7 @@ fn a_new_game_is_translated_as_it_loads_in_a_thin_copy() {
     assert!(file.contains("[Hello]"), "{file}");
     // The original is unchanged except for the translation file.
     assert_eq!(without_translation_file(hash_tree(&original)), before);
-    let info = rpgmrt(&home, &["copy-info", game_arg]);
+    let info = rpgt(&home, &["copy-info", game_arg]);
     assert_eq!(line("Layout:", &info), "thin", "{info}");
     // Where the copy hard-links (one volume, no clones), the data files stay
     // linked: load-time Inject never writes them.
@@ -211,7 +211,7 @@ fn write_new_games_into_a_game_copy_makes_a_full_copy_with_written_files() {
     );
     let before = hash_tree(&original);
     let game_arg = original.to_str().unwrap();
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("(full: "), "{out}");
     let copy = home.join("games/ExampleGame.english");
     assert!(fs::read_to_string(copy.join("data/Map001.json"))
@@ -236,13 +236,13 @@ fn an_existing_full_copy_keeps_copy_mode_after_the_upgrade() {
         r#"{"source_language": "Japanese", "target_language": "English", "translation_mode": "copy", "working_copy": "full"}"#,
     );
     let game_arg = original.to_str().unwrap();
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     let copy = home.join("games/ExampleGame.english");
     // An older copy has no record of what it wrote.
     fs::remove_file(copy.join(".rpgmrt-written.json")).unwrap();
     // The new version, with nothing set by hand and no choice recorded.
     write(&home.join("config.json"), PAIR.as_bytes());
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(!out.contains("load-time:"), "{out}");
     assert!(fs::read_to_string(copy.join("data/Map001.json"))
         .unwrap()
@@ -258,7 +258,7 @@ fn an_existing_full_copy_keeps_copy_mode_after_the_upgrade() {
 fn a_failed_mode_switch_keeps_the_previous_choice_for_a_retry() {
     let (_tmp, original, home) = setup(PAIR);
     let game_arg = original.to_str().unwrap();
-    rpgmrt(&home, &["inject", "--mode", "copy", game_arg]);
+    rpgt(&home, &["inject", "--mode", "copy", game_arg]);
     let copy = home.join("games/ExampleGame.english");
     let choices = game_choice(&home);
     let edited = b"{\"gameTitle\":\"Edited by hand\"}";
@@ -266,7 +266,7 @@ fn a_failed_mode_switch_keeps_the_previous_choice_for_a_retry() {
     let backup = copy.join(".rpgmrt-backup");
     write(&backup, b"obstruction");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["inject", "--mode", "load_time", game_arg])
         .env("RPGMRT_HOME", &home)
         .output()
@@ -276,7 +276,7 @@ fn a_failed_mode_switch_keeps_the_previous_choice_for_a_retry() {
     assert_eq!(game_choice(&home), choices);
 
     fs::remove_file(&backup).unwrap();
-    let output = rpgmrt(&home, &["inject", "--mode", "load_time", game_arg]);
+    let output = rpgt(&home, &["inject", "--mode", "load_time", game_arg]);
     assert!(
         output.contains("Switched to load-time translation"),
         "{output}"
@@ -293,12 +293,12 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
     let (_tmp, original, home) = setup(PAIR);
     let before = hash_tree(&original);
     let game_arg = original.to_str().unwrap();
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     let copy = home.join("games/ExampleGame.english");
     write(&copy.join("save/file2.rmmzsave"), b"made in load-time mode");
 
     // Load-time → copy: a full copy with written data files, no load-time plugin.
-    let out = rpgmrt(&home, &["inject", "--mode", "copy", game_arg]);
+    let out = rpgt(&home, &["inject", "--mode", "copy", game_arg]);
     assert!(out.contains("Switched to a game copy"), "{out}");
     assert_eq!(game_choice(&home).as_object().unwrap().len(), 1);
     assert!(game_choice(&home)
@@ -310,7 +310,7 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
         .unwrap()
         .contains("[Hello]"));
     assert!(!plugins(&copy).contains("RPGMrtLoadTime"));
-    let info = rpgmrt(&home, &["copy-info", game_arg]);
+    let info = rpgt(&home, &["copy-info", game_arg]);
     assert_eq!(line("Layout:", &info), "full", "{info}");
     assert!(line("Now:", &info).contains(" 0 linked"), "{info}");
     assert_eq!(
@@ -319,8 +319,8 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
     );
     write(&copy.join("save/file3.rmmzsave"), b"made in copy mode");
 
-    // Copy → load-time with nothing changed outside RPGMrt: no backup.
-    let out = rpgmrt(&home, &["inject", "--mode", "load_time", game_arg]);
+    // Copy → load-time with nothing changed outside RPGT: no backup.
+    let out = rpgt(&home, &["inject", "--mode", "load_time", game_arg]);
     assert!(out.contains("Switched to load-time translation"), "{out}");
     assert!(!out.contains("backed up"), "{out}");
     assert!(!copy.join(".rpgmrt-backup").exists());
@@ -328,7 +328,7 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
     assert!(!fs::read_to_string(copy.join("data/Map001.json"))
         .unwrap()
         .contains("[Hello]"));
-    let info = rpgmrt(&home, &["copy-info", game_arg]);
+    let info = rpgt(&home, &["copy-info", game_arg]);
     assert_eq!(line("Layout:", &info), "thin", "{info}");
     for (save, bytes) in [
         ("save/file1.rmmzsave", &b"original save"[..]),
@@ -338,11 +338,11 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
         assert_eq!(fs::read(copy.join(save)).unwrap(), bytes, "{save}");
     }
 
-    // Back to copy, then change a data file outside RPGMrt and switch again.
-    rpgmrt(&home, &["inject", "--mode", "copy", game_arg]);
+    // Back to copy, then change a data file outside RPGT and switch again.
+    rpgt(&home, &["inject", "--mode", "copy", game_arg]);
     let edited = b"{\n\"gameTitle\": \"Edited by hand\"\n}";
     fs::write(copy.join("data/System.json"), edited).unwrap();
-    let out = rpgmrt(&home, &["inject", "--mode", "load_time", game_arg]);
+    let out = rpgt(&home, &["inject", "--mode", "load_time", game_arg]);
     assert!(out.contains("backed up"), "{out}");
     let backups: Vec<_> = fs::read_dir(copy.join(".rpgmrt-backup"))
         .unwrap()
@@ -359,7 +359,7 @@ fn switching_both_ways_keeps_saves_and_backs_up_outside_changes() {
         fs::read(backups[0].join("data/System.json")).unwrap(),
         edited
     );
-    // Only the changed file: Map001.json was RPGMrt's own.
+    // Only the changed file: Map001.json was RPGT's own.
     assert!(!backups[0].join("data/Map001.json").exists());
     assert_eq!(
         fs::read(copy.join("data/System.json")).unwrap(),
@@ -390,16 +390,16 @@ fn a_translation_file_from_another_player_is_taken_in_on_scan() {
         .as_bytes(),
     );
     let game_arg = original.to_str().unwrap();
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     assert!(original.join(FILE).is_file());
-    // The file RPGMrt wrote itself is never taken in again.
-    let out = rpgmrt(&home, &["scan", game_arg]);
+    // The file RPGT wrote itself is never taken in again.
+    let out = rpgt(&home, &["scan", game_arg]);
     assert!(!out.contains("Translation file found"), "{out}");
 
     // Another player, with one line edited by hand, receives the file.
     let other = home.with_file_name("other-home");
     write(&other.join("config.json"), PAIR.as_bytes());
-    rpgmrt(
+    rpgt(
         &other,
         &[
             "edit",
@@ -409,7 +409,7 @@ fn a_translation_file_from_another_player_is_taken_in_on_scan() {
             "Edited by hand",
         ],
     );
-    let out = rpgmrt(&other, &["scan", game_arg]);
+    let out = rpgt(&other, &["scan", game_arg]);
     assert!(
         out.contains("Translation file found beside the game: 1 lines taken in"),
         "{out}"
@@ -421,6 +421,6 @@ fn a_translation_file_from_another_player_is_taken_in_on_scan() {
         "{cache}"
     );
     // Taken in once: the next scan finds nothing new.
-    let out = rpgmrt(&other, &["scan", game_arg]);
+    let out = rpgt(&other, &["scan", game_arg]);
     assert!(!out.contains("Translation file found"), "{out}");
 }

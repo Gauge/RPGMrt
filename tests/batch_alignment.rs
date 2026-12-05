@@ -85,10 +85,10 @@ fn run(lines: &[&str], first: Vec<&'static str>, finish: &'static str) -> (Vec<S
         }
     });
     let server = script.start();
-    let cfg = rpgmrt::config::defaults();
-    let profile = rpgmrt::runtime::prompt_profile("index-translate-2b").unwrap();
+    let cfg = rpgt::config::defaults();
+    let profile = rpgt::runtime::prompt_profile("index-translate-2b").unwrap();
     let llm =
-        rpgmrt::llm::Llm::with_prompt_profile(&cfg, &server.url(), "fixture", profile, &mut |_| {})
+        rpgt::llm::Llm::with_prompt_profile(&cfg, &server.url(), "fixture", profile, &mut |_| {})
             .unwrap();
     let strings: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
     let out = llm

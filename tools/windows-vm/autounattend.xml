@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- RPGMrt Windows 11 test VM: unattended install of the Enterprise
+<!-- RPGT Windows 11 test VM: unattended install of the Enterprise
      evaluation. Local account only, minimum telemetry. The first logon runs
      setup.ps1 from the RPGMRTCFG disc, which shuts the VM down when done. -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend"
@@ -50,8 +50,8 @@
       </ImageInstall>
       <UserData>
         <AcceptEula>true</AcceptEula>
-        <FullName>RPGMrt Tester</FullName>
-        <Organization>RPGMrt</Organization>
+        <FullName>RPGT Tester</FullName>
+        <Organization>RPGT</Organization>
       </UserData>
     </component>
   </settings>
@@ -110,7 +110,7 @@
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
           <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "$d = (Get-Volume | Where-Object FileSystemLabel -eq 'RPGMRTCFG').DriveLetter; &amp; ($d + ':\setup.ps1')"</CommandLine>
-          <Description>RPGMrt test VM setup</Description>
+          <Description>RPGT test VM setup</Description>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>

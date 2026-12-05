@@ -33,7 +33,7 @@ worded differently for the shipped default (a run names one it does serve, and s
 so) than for a name somebody chose (a run sends it as written).
 
 The registry has a top-level `"providers_version": 1`. An absent stamp means
-v1. RPGMrt reports newer registry versions and leaves the file intact. The
+v1. RPGT reports newer registry versions and leaves the file intact. The
 per-profile `verdict_version` tracks the definition used by the probes.
 
 Two things follow, and the run log says both instead of leaving them to be
@@ -95,7 +95,7 @@ managed catalogue. Results stay in the current app session.
 An Internet or network endpoint receives synthetic test text only. The
 test does not read a game's files, change the active translator or write
 to the translation cache. On the command line, run
-`rpgmrt models test connection --pair ja:en` for the active endpoint or
+`rpgt models test connection --pair ja:en` for the active endpoint or
 replace `connection` with a saved connection's name or ID.
 
 For small managed models, compare whole-game wall time alongside the

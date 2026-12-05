@@ -31,7 +31,7 @@ Re-checking every line is mostly wasted work, and an unguided second opinion is 
 
 For each line:
 
-1. **Gather context**, all from data RPGMrt already has; no model call is needed:
+1. **Gather context**, all from data RPGT already has; no model call is needed:
    - the scene: up to about a dozen lines before and after, with their current translations, the speaker, and the map or menu it is on (the scene index);
    - the game's names: actor, class, item, skill, state, enemy and map names whose source appears in the line, each with its current translation. This replaces Heavy's model-built glossary, which took 37 minutes on the reference game;
 2. **Write candidates** with the selected translator. The scene's earlier lines go in as a conversation ([strategy C](records-2026-11.md#translation-harness-experiment): source as the user turn, accepted translation as the assistant turn), followed by the line itself. This gives the translator what the batch pass lacked: who is speaking, to whom, and what was just said. It produces two candidates with different sampling.
@@ -93,12 +93,12 @@ lines with no usable answer, exactly like Translate's gap-filling run.
 ## Command line
 
 ```sh
-rpgmrt improve <game> --line <location-or-hash> …
-rpgmrt improve <game> --line <location-or-hash> … --apply
+rpgt improve <game> --line <location-or-hash> …
+rpgt improve <game> --line <location-or-hash> … --apply
 ```
 
 Use the location, location hash or unique source hash from
-[`rpgmrt edit --list`](editor.md). The command prints each result and its reason.
+[`rpgt edit --list`](editor.md). The command prints each result and its reason.
 `--apply` runs unattended. It applies only a candidate preferred by a judge
 and protects manual and reviewed lines. Results go to the live table during a
 monitored session. Otherwise the command injects them into the working copy.

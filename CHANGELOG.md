@@ -7,6 +7,31 @@ and the patch number goes up for a fixes-only build. The app shows the
 version and the commit it was built from (`rpgmrt --version`, and the status
 bar).
 
+## 3.0.0 — 2026-12-04
+
+### Added
+- **Unity games:** play Windows builds of Unity games from RPGT and have their text translated as it appears. **Translate** also translates the text in the game's files before you play, starting with dialogue and the text you are likeliest to see. Native Linux builds, games with anti-cheat and games that already have a mod loader are not supported.
+- **Unity games built with IL2CPP:** turn on **Unity IL2CPP games** in **Settings → Playing games** to play them and translate their text while you play. This setting is off by default.
+- **Unity text display:** translated text stays inside its button or box and on the screen, missing characters are drawn, and Arabic and Hebrew text is drawn joined and in the right order.
+- **Unity tools, saves and updates:** RPGT downloads BepInEx and XUnity.AutoTranslator itself, and for a few games with cut-down core files it downloads 11 MB of Unity's own files once. Existing saves carry over on Linux and are backed up before the first **Play** on Windows; Steam games use your Steam Cloud saves when Steam is running, backed up first. After a game update, **Play** renews the working copy and keeps your saves. The game page says when a game crashes or stops while loading or when translation stops working; if the translation tools fail to start, the next **Play** opens the game without them (**Rebuild** tries translation again).
+- **Unity live translation:** while **Translate** runs, new text on the screen is translated first. Lines that differ only in their numbers, such as a clock or a counter, are translated once and shown at once.
+- **Progress bar in sections:** for every game, the progress bar shows what is being translated. Its sections start with the text you are likeliest to see: **Menus**, **Story**, then **Other**. Each says when it's ready, so you can choose when to start playing. Auto fix uses the same bar and adds what is **On screen**.
+
+### Changed
+- **RPGMrt is now RPGT (Role Playing Game Translator).** The program is `rpgt` (`rpgt.exe` on Windows). Your games, saves, translations and settings carry over, and you can switch between 2.0.x and 3.0.0.
+- The window stays responsive while Auto fix loads or saves its lines, and while coverage reports are read or saved.
+
+### Removed
+- **Run Diagnostics.** If a game doesn't work, report which game it is.
+
+### Fixed
+- Adding the folder of a single RPG Maker MV game works. **Play** used to say it found no Windows program there.
+- Two games whose folders have the same name no longer share their translated status.
+- Windows: starting a game while its working copy is being rebuilt says so, instead of mixing the two.
+- Translation files and packs over 256 MiB are refused, and nothing is overwritten.
+- A full disk at the start of a rebuild no longer leaves a game that can't be played or rebuilt.
+- The progress bar no longer looks full while the translator gets ready.
+
 ## 2.0.1 — 2026-12-03
 
 ### Changed

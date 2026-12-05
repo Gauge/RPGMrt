@@ -4,7 +4,7 @@
 #[allow(dead_code)]
 mod support;
 
-use rpgmrt::rpgmaker::text_key;
+use rpgt::rpgmaker::text_key;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -154,7 +154,7 @@ impl Fixture {
     fn new(small: &Server, large: Option<&Server>, leftover: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "rpgmrt-retry-{}-{}",
+            "rpgt-retry-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
@@ -213,7 +213,7 @@ impl Fixture {
     }
 
     fn translate(&self) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("translate")
             .arg(&self.game)
             .env("RPGMRT_HOME", &self.home)

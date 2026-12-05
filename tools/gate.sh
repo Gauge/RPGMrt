@@ -39,6 +39,6 @@ step() {
   "$@"
 }
 
-step cargo fmt --check
-step cargo clippy --all-targets --features full-tests -- -D warnings
-step cargo test --no-fail-fast "${tier[@]}" "$@"
+step cargo fmt --all --check
+step cargo clippy --workspace --all-targets --features full-tests -- -D warnings
+step cargo test --workspace --no-fail-fast "${tier[@]}" "$@"

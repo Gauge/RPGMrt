@@ -15,9 +15,9 @@ Remove-Item C:\rpgmrt-tools\extract.done -EA 0
 & C:\rpgmrt-tools\gui-run.ps1 -Exe powershell.exe -Arguments "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $job" | Out-Null
 for ($i = 0; $i -lt 60 -and -not (Test-Path C:\rpgmrt-tools\extract.done); $i++) { Start-Sleep 1 }
 "extracted: " + ((Get-ChildItem $dir).Name -join ', ')
-"web mark on rpgmrt.exe: " + ((Get-Content "$dir\rpgmrt.exe" -Stream Zone.Identifier -EA 0) -join ' ')
+"web mark on rpgt.exe: " + ((Get-Content "$dir\rpgt.exe" -Stream Zone.Identifier -EA 0) -join ' ')
 $before = @(Get-MpThreatDetection).Count
 Start-MpScan -ScanType CustomScan -ScanPath $dir
 "Defender: signatures $((Get-MpComputerStatus).AntivirusSignatureLastUpdated), new detections $(@(Get-MpThreatDetection).Count - $before)"
 # A launch through ShellExecute (what a double-click does) for the SmartScreen check.
-Set-Content C:\rpgmrt-tools\launch.ps1 -Value "Start-Process '$dir\rpgmrt.exe' -WorkingDirectory '$dir'"
+Set-Content C:\rpgmrt-tools\launch.ps1 -Value "Start-Process '$dir\rpgt.exe' -WorkingDirectory '$dir'"

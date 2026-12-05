@@ -43,8 +43,8 @@ to the working copy and the translation file.
 ## Command line
 
 ```sh
-rpgmrt edit <game> --list [--filter failed|partly|unreviewed|reviewed] [--search TEXT]
-rpgmrt edit <game> --set <location-or-hash> <text> [--only-here] [--reviewed]
+rpgt edit <game> --list [--filter failed|partly|unreviewed|reviewed] [--search TEXT]
+rpgt edit <game> --set <location-or-hash> <text> [--only-here] [--reviewed]
 ```
 
 The command uses the configured target and the pinned or detected source.

@@ -26,3 +26,8 @@ fn unittest(dir: &str, module: &str) {
 fn explorer_fake_translator() {
     unittest("tests", "explorer_marker");
 }
+
+#[test]
+fn download_page_release_assets() {
+    unittest("tools", "test_site_release");
+}

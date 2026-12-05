@@ -105,7 +105,7 @@ signingkey = $ca/signkey.pem
 issuercert = $ca/issuercert.pem
 certserial = $ca/certserial
 CONF
-    printf -- '--platform-manufacturer RPGMrt\n--platform-version 2.1\n--platform-model QEMU\n' \
+    printf -- '--platform-manufacturer RPGT\n--platform-version 2.1\n--platform-model QEMU\n' \
         >"$VM_DIR/swtpm-localca.options"
     swtpm_env swtpm_setup --tpm2 --tpmstate "$TPM_DIR" --config "$VM_DIR/swtpm_setup.conf" \
         --create-ek-cert --create-platform-cert --lock-nvram --overwrite \

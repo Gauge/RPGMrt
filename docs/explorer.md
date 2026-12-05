@@ -1,10 +1,8 @@
 # Internal MV/MZ content explorer
 
-The game page's **Run Diagnostics** action uses the same driver on disposable
-working copies of any MV or MZ game and writes a shareable tier-one report.
-The two paths have separate launch and report requirements. This page covers
-the developer harness. See [diagnostic reports](diagnostic-reports.md) for the
-product action.
+The hidden `rpgt diagnose` CLI command uses the same driver on disposable
+working copies of any MV or MZ game and writes a tier-one report. This page
+covers the developer harness.
 
 The explorer samples player-facing text from disposable copies of the local
 sample library. It starts a new game, advances messages and choices, visits
@@ -15,7 +13,7 @@ game diagnostics alongside the driver's timeouts and recovered exceptions.
 ## Run a sample or batch
 
 ```sh
-cargo build --bin rpgmrt
+cargo build --bin rpgt
 export RPGMRT_SAMPLES=/path/to/sample-library
 tools/explore.sh --seed 7 --minutes 10 "$RPGMRT_SAMPLES/<sample-folder>"
 tools/explore.sh --all --jobs 2
@@ -50,7 +48,7 @@ The launch uses the boot check's headless gamescope and private network,
 mount and PID namespaces. It prefers Python 3.13 for Proton when available
 and shares the boot check's Vulkan and WineD3D selection. Translation takes
 place outside the game namespace so it can contact the localhost fake
-endpoint. The hidden `rpgmrt explore` command requires a trial home and a
+endpoint. The hidden `rpgt explore` command requires a trial home and a
 loopback-only network namespace. Use the wrapper to set up the full
 isolation. `--untreated` creates a fresh copy and launches the same driver
 with the boot guard. It skips translation, TextFit and screen capture so
@@ -68,9 +66,8 @@ Use another `--seed` to sample a different sequence of choices.
 
 **Sweep**, described below, forces every map and event in turn. It is the only
 driver of `tools/explore.sh`. **Play** starts from New Game and plays like a
-player. Run Diagnostics and `rpgmrt diagnose` default to play for half the run
-and then sweep the maps play never reached. See
-[Coverage diagnostic reports](diagnostic-reports.md#53-the-player).
+player. `rpgt diagnose` defaults to play for half the run and then sweeps the
+maps play never reached.
 
 ## How the sweep runs
 

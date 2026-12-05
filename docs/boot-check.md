@@ -1,6 +1,6 @@
 # Game boot diagnostics and verification
 
-RPGMrt installs `RPGMrtBootGuard.js` at the start of the MV/MZ plugin list
+RPGT installs `RPGMrtBootGuard.js` at the start of the MV/MZ plugin list
 in a working copy. The guard records when the engine starts its title scene,
 or the first playable scene for games that skip the title. It records
 uncaught browser errors and asset, font and data load failures. Those
@@ -31,13 +31,28 @@ go to local Activity. See [the monitor and Activity](observe.md#game-popups-and-
 CLI Play prints diagnostic counts when the game exits. Open **Details** on
 the game page or the working copy's game log for popup messages and answers.
 
+## Unity games
+
+Unity games have no guard. While one runs, RPGT reads the engine's `Player.log`
+or older `output_log.txt` and the loader's `BepInEx/LogOutput.log`. Many games
+log errors that harm nothing, so RPGT reports only these (`engine/unity/failures.rs`):
+
+| What happened | Signs |
+|---|---|
+| The game stopped while loading | An uncaught error ended a coroutine in the first scene. For 30 seconds after it, the game logs nothing, loads no scene and shows no new text. |
+| The game crashed | The engine logs a crash before it logs that it is closing. Engines that don't log their state are left out, because many games crash while closing. |
+| The translation tools did not start | The first scene is loaded, but the loader hasn't finished 30 seconds later. |
+| The translation tools stopped | The loader or XUnity logs that it gave up. |
+
+A game without `app.info` has no known engine log, so only the loader is watched.
+
 For broader marker-translation coverage on disposable samples, use the
 [internal content explorer](explorer.md).
 
 ## Check one game
 
 ```sh
-rpgmrt launch --check /path/to/game --seconds 5
+rpgt launch --check /path/to/game --seconds 5
 ```
 
 The check makes an untreated working copy if needed. With an existing copy
@@ -74,7 +89,7 @@ hide sound devices inside the mount namespace.
 Build the development binary, then run the opt-in suite on local paths.
 
 ```sh
-cargo build --bin rpgmrt
+cargo build --bin rpgt
 tools/boot-check.sh --seconds 5 /path/to/sample-one /path/to/sample-two
 ```
 

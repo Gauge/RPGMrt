@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy host files or folders into the guest over SSH.
 # Usage: copy-in SOURCE... GUEST_DIR      (GUEST_DIR like C:/rpgmrt/games)
-# Only RPGMrt builds and sample games from the local sample library
+# Only RPGT builds and sample games from the local sample library
 # (RPGMRT_SAMPLES) belong in this VM.
 source "$(dirname "$0")/lib.sh"
 (($# >= 2)) || die "usage: copy-in SOURCE... GUEST_DIR"

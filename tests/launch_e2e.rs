@@ -102,8 +102,7 @@ fn game_copy(tmp: &Path) -> std::path::PathBuf {
 #[test]
 #[cfg(target_os = "linux")]
 fn observe_leaves_the_active_copy_feed_when_play_reservation_is_denied() {
-    let tmp =
-        std::env::temp_dir().join(format!("rpgmrt-observe-reservation-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-observe-reservation-{}", std::process::id()));
     let wd = game_copy(&tmp);
     let original = tmp.join("original");
     write(&original.join("js/rmmz_core.js"), "// core");
@@ -130,7 +129,7 @@ fn observe_leaves_the_active_copy_feed_when_play_reservation_is_denied() {
     }
     let lease = fs::File::create(wd.join(".rpgmrt-play.lock")).unwrap();
     lease.try_lock().unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let result = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["observe", wd.to_str().unwrap()])
         .env("RPGMRT_HOME", &home)
         .output()
@@ -156,7 +155,7 @@ fn observe_leaves_the_active_copy_feed_when_play_reservation_is_denied() {
 #[test]
 #[cfg(target_os = "linux")] // Requires the recording Proton harness or Linux discovery.
 fn launch_invokes_proton_the_way_steam_does() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let wd = game_copy(&tmp);
     let record = tmp.join("record.json");
@@ -165,7 +164,7 @@ fn launch_invokes_proton_the_way_steam_does() {
     fs::create_dir_all(&home).unwrap();
     write(&home.join("config.json"), r#"{"trace_api":true}"#);
 
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args([
             "launch",
             wd.to_str().unwrap(),
@@ -174,7 +173,7 @@ fn launch_invokes_proton_the_way_steam_does() {
         ])
         .env("RPGMRT_HOME", &home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -223,7 +222,7 @@ fn launch_invokes_proton_the_way_steam_does() {
 #[test]
 #[cfg(target_os = "linux")]
 fn launch_rejects_a_proton_prefix_link() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-launch-prefix-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-launch-prefix-{}", std::process::id()));
     let copy = game_copy(&root);
     let other_prefix = root.join("another Wine prefix");
     write(&other_prefix.join("fixture-save"), "keep this save");
@@ -232,7 +231,7 @@ fn launch_rejects_a_proton_prefix_link() {
     let record = root.join("record.json");
     let proton = harness_proton(&root, &record);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["launch", "--proton"])
         .arg(proton)
         .arg(&copy)
@@ -257,7 +256,7 @@ fn launch_rejects_a_proton_prefix_link() {
 #[test]
 #[cfg(target_os = "linux")]
 fn boot_check_mutes_nwjs_and_wine_without_changing_play_audio() {
-    let temp = std::env::temp_dir().join(format!("rpgmrt-launch-audio-{}", std::process::id()));
+    let temp = std::env::temp_dir().join(format!("rpgt-launch-audio-{}", std::process::id()));
     fs::create_dir(&temp).unwrap();
     let root = temp.as_path();
     let copy = game_copy(root);
@@ -285,7 +284,7 @@ fn boot_check_mutes_nwjs_and_wine_without_changing_play_audio() {
         let run = root.join(if check { "check" } else { "play" });
         let record = run.join("record.json");
         let proton = harness_proton(&run, &record);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rpgmrt"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rpgt"));
         command
             .current_dir(root)
             .arg("launch")
@@ -333,7 +332,7 @@ fn boot_check_mutes_nwjs_and_wine_without_changing_play_audio() {
 /// translation.
 #[test]
 fn launch_refuses_an_untranslated_original() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-noisy-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-noisy-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let game = tmp.join("ExampleGame");
     write(&game.join("js/rmmz_objects.js"), "// core");
@@ -345,12 +344,12 @@ fn launch_refuses_an_untranslated_original() {
     let home = tmp.join("home");
     fs::create_dir_all(&home).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .arg("launch")
         .arg(game.to_str().unwrap())
         .env("RPGMRT_HOME", &home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -373,13 +372,13 @@ fn launch_refuses_an_untranslated_original() {
 #[test]
 #[cfg(target_os = "linux")] // Requires the recording Proton harness or Linux discovery.
 fn launch_rejects_an_unknown_proton_name() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-bad-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-bad-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let wd = game_copy(&tmp);
     let home = tmp.join("home");
     fs::create_dir_all(&home).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args([
             "launch",
             wd.to_str().unwrap(),
@@ -388,7 +387,7 @@ fn launch_rejects_an_unknown_proton_name() {
         ])
         .env("RPGMRT_HOME", &home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -403,7 +402,7 @@ fn launch_rejects_an_unknown_proton_name() {
 #[test]
 #[cfg(target_os = "linux")] // Requires the recording Proton harness or Linux discovery.
 fn legacy_launch_survives_unverified_or_unreadable_observer_entries() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-monitor-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-monitor-{}", std::process::id()));
     let home = tmp.join("home");
     write(&home.join("config.json"), r#"{"trace_api":true}"#);
     let record = tmp.join("record.json");
@@ -441,7 +440,7 @@ fn legacy_launch_survives_unverified_or_unreadable_observer_entries() {
             original.clone()
         };
         write(&copy.join(".rpgmrt-source"), source.to_str().unwrap());
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .env("RPGMRT_HOME", &home)
             .arg("launch")
             .arg(&copy)
@@ -487,7 +486,7 @@ fn legacy_launch_survives_unverified_or_unreadable_observer_entries() {
         &original_with_suffix.join("Game.exe"),
         include_str!("fixtures/windows_program.bin"),
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", &home)
         .arg("launch")
         .arg(&original_with_suffix)
@@ -506,7 +505,7 @@ fn legacy_launch_survives_unverified_or_unreadable_observer_entries() {
 #[test]
 #[cfg(target_os = "linux")] // Requires the recording Proton harness or Linux discovery.
 fn launch_selects_the_configured_or_explicit_target_and_records_its_prefix() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-target-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-target-{}", std::process::id()));
     let home = tmp.join("home");
     let game = tmp.join("Fixture");
     let record = tmp.join("record.json");
@@ -522,7 +521,7 @@ fn launch_selects_the_configured_or_explicit_target_and_records_its_prefix() {
         r#"{"target_language":"Spanish","source_language":"Japanese","trace_api":true}"#,
     );
 
-    let bin = env!("CARGO_BIN_EXE_rpgmrt");
+    let bin = env!("CARGO_BIN_EXE_rpgt");
     for target in ["English", "Spanish"] {
         let out = Command::new(bin)
             .env("RPGMRT_HOME", &home)
@@ -591,7 +590,7 @@ fn launch_selects_the_configured_or_explicit_target_and_records_its_prefix() {
 #[test]
 #[cfg(target_os = "linux")] // Requires the recording Proton harness or Linux discovery.
 fn nwjs_under_proton_passes_the_wine_path_of_its_private_profile() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-nwjs-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-nwjs-{}", std::process::id()));
     let home = tmp.join("home");
     let game = tmp.join("Fixture");
     let record = tmp.join("record.json");
@@ -614,7 +613,7 @@ fn nwjs_under_proton_passes_the_wine_path_of_its_private_profile() {
     let store = original_prefix
         .join("drive_c/users/player/AppData/Local/KADOKAWA/RPGMV/Default/Local Storage/slot");
     write(&store, "nested Wine save");
-    let bin = env!("CARGO_BIN_EXE_rpgmrt");
+    let bin = env!("CARGO_BIN_EXE_rpgt");
     let out = Command::new(bin)
         .env("RPGMRT_HOME", &home)
         .env("WINEPREFIX", &original_prefix)
@@ -674,8 +673,7 @@ fn nwjs_under_proton_passes_the_wine_path_of_its_private_profile() {
 #[test]
 #[cfg(target_os = "linux")]
 fn relative_manifest_profile_is_seeded_and_redirected_in_the_copy() {
-    let tmp =
-        std::env::temp_dir().join(format!("rpgmrt-launch-custom-nwjs-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-custom-nwjs-{}", std::process::id()));
     let home = tmp.join("home");
     write(&home.join("config.json"), r#"{"trace_api":true}"#);
     let game = tmp.join("Fixture");
@@ -691,7 +689,7 @@ fn relative_manifest_profile_is_seeded_and_redirected_in_the_copy() {
     write(&game.join("package.json"), manifest);
     let original_slot = game.join("Profile Folder/Default/IndexedDB/slot");
     write(&original_slot, "original browser save");
-    let bin = env!("CARGO_BIN_EXE_rpgmrt");
+    let bin = env!("CARGO_BIN_EXE_rpgt");
     let injection = Command::new(bin)
         .env("RPGMRT_HOME", &home)
         .args(["inject", "--lang", "Japanese"])
@@ -751,7 +749,7 @@ fn relative_manifest_profile_is_seeded_and_redirected_in_the_copy() {
 #[test]
 #[cfg(target_os = "linux")]
 fn gamescope_close_cleans_only_its_group_and_recorded_helpers() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-gamescope-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-gamescope-{}", std::process::id()));
     let home = tmp.join("home");
     let copy = game_copy(&tmp);
     let prefix = copy.join(".proton/pfx");
@@ -846,7 +844,7 @@ prefix = pathlib.Path(os.environ["WINEPREFIX"])
         write(&config, &launch_config.to_string());
         let stdout = fs::File::create(tmp.join("stdout")).unwrap();
         let stderr = stdout.try_clone().unwrap();
-        let mut cli = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
@@ -964,7 +962,7 @@ fn gamescope_session_survives_handoff_to_another_game_executable() {
 
 #[cfg(target_os = "linux")]
 fn check_gamescope_game_exit(scenario: &str) {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-game-{scenario}-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-game-{scenario}-{}", std::process::id()));
     let home = tmp.join("home");
     let copy = game_copy(&tmp);
     write(
@@ -1056,7 +1054,7 @@ prefix = pathlib.Path(os.environ["WINEPREFIX"])
         .env_remove("RPGMRT_BOOT_RUN")
         .spawn()
         .unwrap();
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["launch", "--proton"])
         .arg(&proton)
         .arg(&copy)
@@ -1159,7 +1157,7 @@ fn is_live(pid: u32) -> bool {
 fn launching_an_existing_copy_gives_asset_names_both_unicode_forms() {
     const NFC: &str = "\u{3058}1.png_";
     const NFD: &str = "\u{3057}\u{3099}1.png_";
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-uni-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-uni-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let original = tmp.join("library/ExampleGame");
     let wd = tmp.join("home/games/ExampleGame");
@@ -1184,12 +1182,12 @@ fn launching_an_existing_copy_gives_asset_names_both_unicode_forms() {
     let proton = harness_proton(&tmp, &record);
     let home = tmp.join("home");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["launch", wd.to_str().unwrap(), "--proton"])
         .arg(&proton)
         .env("RPGMRT_HOME", &home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -1209,7 +1207,7 @@ fn launching_an_existing_copy_gives_asset_names_both_unicode_forms() {
 #[test]
 #[cfg(target_os = "linux")]
 fn native_build_font_configuration_is_written_only_into_a_checked_copy() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-launch-fonts-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-launch-fonts-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     // A system configuration in the newer syntax, through fontconfig's own
     // FONTCONFIG_PATH.
@@ -1238,14 +1236,14 @@ fn native_build_font_configuration_is_written_only_into_a_checked_copy() {
     let home = tmp.join("home");
     fs::create_dir_all(&home).unwrap();
     let launch = |dir: &Path| {
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .arg("launch")
             .arg(dir)
             .env("RPGMRT_HOME", &home)
             .env("FONTCONFIG_PATH", &system)
             .env_remove("FONTCONFIG_FILE")
             .output()
-            .expect("run rpgmrt")
+            .expect("run rpgt")
     };
 
     let original = tmp.join("Original");

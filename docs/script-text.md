@@ -53,7 +53,7 @@ heard of — never reopening a stock command's proven-logic siblings. Popup
 labels the game routes through a variable (`Control Variables` Script operand
 → `\v[id]`) become text by listing the id in `display_variables`, and only
 operands that are exactly one string literal are ever rewritten.
-`rpgmrt literals <game>` is the document you write them from — every sink
+`rpgt literals <game>` is the document you write them from — every sink
 in the game, its tier, its count and an example of what it receives.
 
 ## Text stored in game variables
@@ -76,7 +76,7 @@ prevent automatic proof. The existing explicit `display_variables` policy
 still applies to single-literal Control Variables operands when the scan finds
 no concrete conflicting use.
 
-New policy files can declare `"policy_version": 1` at the top level. RPGMrt
+New policy files can declare `"policy_version": 1` at the top level. RPGT
 reads unstamped policies as v1. A newer version stops scanning or injection
 with an error so the policy's sink rules cannot be bypassed.
 
@@ -89,11 +89,11 @@ Literals inside Script commands: 1434 seen · 1424 a proven display sink takes �
 
 ## Plugin source files
 
-With `translate_plugin_sources: true`, RPGMrt also scans literals in
+With `translate_plugin_sources: true`, RPGT also scans literals in
 `js/plugins/*.js` and registered plugin files in subdirectories. Plugin code
 uses the same display sink classifier and literal escaping as Script commands.
 The entire file must keep its JavaScript skeleton, literal order and expected
-decoded values before RPGMrt atomically publishes the rewritten file in the
+decoded values before RPGT atomically publishes the rewritten file in the
 working copy. A refused file keeps the original bytes.
 
 The setting defaults to false. A plugin can override engine methods or use a

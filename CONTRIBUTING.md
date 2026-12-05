@@ -1,6 +1,6 @@
-# Contributing to RPGMrt
+# Contributing to RPGT
 
-Thank you for helping. RPGMrt translates RPG Maker games with a language model
+Thank you for helping. RPGT translates RPG Maker games with a language model
 and produces a playable translated copy, without ever modifying the original.
 Read the [README](README.md) first: its priorities are what every rule below
 serves.
@@ -10,8 +10,8 @@ Contributions are accepted under the project's [MIT license](LICENSE).
 
 ## Reporting issues
 
-- **Bugs:** open an issue with the **Bug report** template. Give the RPGMrt
-  version (`rpgmrt --version`), your OS, GPU, the game's engine (MV, MZ or VX Ace),
+- **Bugs:** open an issue with the **Bug report** template. Give the RPGT
+  version (`rpgt --version`), your OS, GPU, the game's engine (MV, MZ or VX Ace),
   the steps, and the relevant part of the **Activity** log.
 - **Ideas:** use the **Feature request** template. Check the README's
   *Out of scope, permanently* list first.
@@ -21,7 +21,7 @@ Contributions are accepted under the project's [MIT license](LICENSE).
   issue, a pull request or a test. Describe the problem in your own words, or
   reproduce it with a small synthetic game. Activity exports, coverage reports
   and request logs can contain game text: read them and remove it before you
-  share them. **Run Diagnostics** reports are built to hold no game text.
+  share them.
 
 ## Building
 
@@ -44,7 +44,7 @@ cargo run -- --help        # the CLI
 ```
 
 `cargo run` and `cargo test` keep their data in `target/dev-home`, never in
-your real RPGMrt data folder. Set `RPGMRT_HOME` to use another location.
+your real RPGT data folder. Set `RPGMRT_HOME` to use another location.
 
 ## The test gate
 
@@ -100,7 +100,7 @@ is the final word.
 - Update the document that owns a fact in the same change as the code (see
   [I2](#i-process-and-style)).
 - GUI changes are agreed first: open an issue describing the change, with a
-  sketch or screenshot, before changing `src/gui/`.
+  sketch or screenshot, before changing `crates/gui/src/gui/`.
 - Don't bump the version or edit `CHANGELOG.md` release headings; maintainers
   do that when cutting a release.
 
@@ -112,7 +112,7 @@ These four matter most, and reviews check them first:
    comes before speed, size or convenience. A speed-up is accepted only when it
    is measured to keep accuracy (failures, control codes, language checks)
    within run-to-run noise.
-2. **No telemetry and no phoning home.** RPGMrt's network calls are a closed
+2. **No telemetry and no phoning home.** RPGT's network calls are a closed
    list ([H1](#h-privacy-and-network)). No update checks, analytics, crash
    uploads or new endpoints.
 3. **No game text in the repository.** No commercial game text, names, assets
@@ -141,17 +141,17 @@ folder, and every write goes to a working copy under `<app dir>/games/` passing
 `workdir::guard_copy`. Working copies never hardlink or symlink into an
 original (only reflinks and plain copies are allowed), with two explicit
 exceptions:
-- **Load-time translation file** (`src/game_store.rs`): load-time translation
+- **Load-time translation file** (`crates/core/src/game_store.rs`): load-time translation
   writes one translation file (`rpgmrt-translation.<source>-<target>.json`,
   with its `.bak` backup) atomically beside the launch executable in the
   original game folder, falling back to the working copy's root if the game
   folder is not writable. It is the only write allowed in the original folder.
-- **Thin working copies** (`src/workdir/thin.rs`): a thin copy shares files
-  that neither RPGMrt nor the game writes (reflink where supported, else a hard
-  link on the same volume, else a plain copy). Files RPGMrt or the game writes
-  (saves, dot paths, RPGMrt-owned files, `plugins.js`, copy-mode data and
+- **Thin working copies** (`crates/core/src/workdir/thin.rs`): a thin copy shares files
+  that neither RPGT nor the game writes (reflink where supported, else a hard
+  link on the same volume, else a plain copy). Files RPGT or the game writes
+  (saves, dot paths, RPGT-owned files, `plugins.js`, copy-mode data and
   plugin sources, and any file a previous session wrote) stay real files with
-  their own inode. Every RPGMrt write goes through `platform::verify_write`,
+  their own inode. Every RPGT write goes through `platform::verify_write`,
   breaking a hard link first, and `after_session` checks each link's recorded
   size and modification time after play so any file the game wrote is reported,
   unlinked into its own inode, and kept as a real file on future builds.
@@ -179,7 +179,7 @@ never overwritten.
 where its role is proven (engine data read as content, or a literal handed to a
 proven display sink). When two rules disagree, the one that refuses to write
 wins. Rewritten scripts must still parse. Keys, identifiers, file names and
-plugin-command names are never translated. RPGMrt never installs
+plugin-command names are never translated. RPGT never installs
 user-supplied JavaScript into a game.
 
 **A7. Model output is untrusted input.** An answer is validated as a string to
@@ -242,7 +242,7 @@ not know.
 **E1. Curated catalogue only.** Managed models are pinned (URL with revision,
 size, SHA-256, licence) and verified before first use. A user's own GGUF is
 never downloaded or changed, must pass a load check, and is labelled by how far
-RPGMrt has tested it. See [`docs/local-hosting.md`](docs/local-hosting.md).
+RPGT has tested it. See [`docs/local-hosting.md`](docs/local-hosting.md).
 
 **E1b. Detection, translation and checking are separate jobs.** The source
 language is detected by the local language identifier; answers are checked by
@@ -257,8 +257,8 @@ stopped when the job or app ends.
 **E4. The GPU is used by default; the CPU always works.** A model this PC cannot
 run is never downloaded. Every catalogue model fits in 16 GB of VRAM.
 
-**E5. RPGMrt manages speed itself.** Batch size, parallelism, sampling and
-time-outs are chosen and measured by RPGMrt, not exposed as settings. A
+**E5. RPGT manages speed itself.** Batch size, parallelism, sampling and
+time-outs are chosen and measured by RPGT, not exposed as settings. A
 parallel setting is used only if it keeps accuracy within noise, and the
 computer must stay usable.
 
@@ -340,9 +340,10 @@ that forced a decision.
 
 **I5. Dependencies.** The app is Rust and must build with cargo alone on Linux
 and Windows; nothing may require Python, Node or .NET to build or run it. The
-app may start only the game, Proton/gamescope, Bubblewrap (Linux diagnostics),
-the managed `llama-server`, and the managed `rpgmrt-ct2` sidecar. The `tools/`
-scripts are developer aids, not part of the product.
+app may start only the game, Proton/gamescope, Bubblewrap (the internal
+`rpgt diagnose` tool on Linux), the managed `llama-server`, and the managed
+`rpgt-ct2` sidecar. The `tools/` scripts are developer aids, not part of the
+product.
 
 **I6. Fixed product decisions.** Open an issue before proposing a change to
 these:

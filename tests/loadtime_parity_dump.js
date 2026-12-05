@@ -3,7 +3,7 @@
 // DataManager.loadDataFile, the game's own path, records the parameters
 // PluginManager stores and every CSV or TXT file under the data folder as
 // fs and XMLHttpRequest read them, and writes it all to
-// rpgmrt-parity-dump.json in the working copy's root. With the load-time
+// rpgt-parity-dump.json in the working copy's root. With the load-time
 // plugin active it also measures the draw hooks' cost on a text-heavy
 // window repainted every frame.
 (function () {
@@ -116,8 +116,8 @@
     function finish() {
         var lt = window.RPGMrtLoadTime && window.RPGMrtLoadTime.active;
         if (lt && lt.display) { out.drawTable = lt.display.stats(); }
-        fs.writeFileSync(path.join(root, "rpgmrt-parity-dump.json.tmp"), JSON.stringify(out));
-        fs.renameSync(path.join(root, "rpgmrt-parity-dump.json.tmp"), path.join(root, "rpgmrt-parity-dump.json"));
+        fs.writeFileSync(path.join(root, "rpgt-parity-dump.json.tmp"), JSON.stringify(out));
+        fs.renameSync(path.join(root, "rpgt-parity-dump.json.tmp"), path.join(root, "rpgt-parity-dump.json"));
     }
 
     function loadMaps(ids, index) {
@@ -127,14 +127,14 @@
             return;
         }
         var src = "Map" + pad(ids[index]) + ".json";
-        window.$rpgmrtParityMap = undefined;
-        DataManager.loadDataFile("$rpgmrtParityMap", src);
+        window.$rpgtParityMap = undefined;
+        DataManager.loadDataFile("$rpgtParityMap", src);
         var waited = 0;
         var timer = setInterval(function () {
             waited += 10;
-            if (window.$rpgmrtParityMap) {
+            if (window.$rpgtParityMap) {
                 clearInterval(timer);
-                out.maps[src] = JSON.parse(JSON.stringify(window.$rpgmrtParityMap));
+                out.maps[src] = JSON.parse(JSON.stringify(window.$rpgtParityMap));
                 loadMaps(ids, index + 1);
             } else if (waited > 5000) {
                 clearInterval(timer);

@@ -1,4 +1,4 @@
-use rpgmrt::config;
+use rpgt::config;
 use std::path::PathBuf;
 
 #[test]

@@ -1,5 +1,5 @@
 //! End-to-end inject: a synthetic MZ game is detected, the cache is filled by
-//! hand, and `rpgmrt inject` runs as a real process with RPGMRT_HOME pointed at
+//! hand, and `rpgt inject` runs as a real process with RPGMRT_HOME pointed at
 //! a temp directory — so the user's cache, config and game library are never
 //! touched, and the assertions run on the files the tool actually wrote.
 
@@ -65,13 +65,13 @@ fn synthetic_game(root: &Path) {
     fs::write(root.join("audio/bgm/Title.wav"), "").unwrap();
 }
 
-fn rpgmrt(home: &Path, args: &[&str]) -> String {
+fn rpgt(home: &Path, args: &[&str]) -> String {
     pin::copy_mode(home);
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(args)
         .env("RPGMRT_HOME", home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     text
@@ -120,7 +120,7 @@ impl IsolatedInjectDir {
         let parent = std::env::temp_dir();
         let pid = std::process::id();
         for index in 0.. {
-            let path = parent.join(format!("rpgmrt-inj-{pid}-{index}"));
+            let path = parent.join(format!("rpgt-inj-{pid}-{index}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -144,7 +144,7 @@ fn inject_translates_and_leaves_the_original_alone() {
     let tmp = IsolatedInjectDir::new();
     let (game, home) = setup_with_cache(&tmp.0);
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
     // The copy lives under the translation directory — never beside the game it
     // was made from — and it carries the marker that names its origin.
@@ -241,14 +241,14 @@ fn inject_translates_and_leaves_the_original_alone() {
 /// mistaken for a second game.
 #[test]
 fn an_old_copy_beside_the_game_is_moved_once() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-migrate-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-migrate-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = setup_with_cache(&tmp);
     let old = tmp.join("ExampleGame_EN");
     fixture_copy(&game, &old);
     write(&old.join("sentinel.txt"), "work already done here");
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("moved the existing working copy"), "{out}");
     let wd = home.join("games/ExampleGame.english");
     assert_eq!(
@@ -269,14 +269,14 @@ fn an_old_copy_beside_the_game_is_moved_once() {
 /// writer reads the original rather than its own previous output.
 #[test]
 fn injecting_twice_is_a_no_op() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-twice-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-twice-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = setup_with_cache(&tmp);
     let wd = home.join("games/ExampleGame.english");
 
-    rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    rpgt(&home, &["inject", game.to_str().unwrap()]);
     let before = fs::read(wd.join("data/Map002.json")).unwrap();
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(before, fs::read(wd.join("data/Map002.json")).unwrap());
     // and the title, located by tag on the second run, is not double wrapped
@@ -310,18 +310,18 @@ fn vx_ace_root_saves_survive_injection_and_rebuilds() {
     write(&original_save, "original save");
 
     let game_arg = game.to_str().unwrap();
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     let copy = home.join("games/ExampleAce.english");
     let copy_save = copy.join("Save01.rvdata2");
     assert_eq!(fs::read(&copy_save).unwrap(), b"original save");
 
     write(&copy_save, "working save");
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(fs::read(&copy_save).unwrap(), b"working save");
 
-    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(fs::read(&copy_save).unwrap(), b"original save");
     assert_eq!(fs::read(&original_save).unwrap(), b"original save");
@@ -338,12 +338,12 @@ fn vx_ace_root_saves_survive_injection_and_rebuilds() {
 /// corrupted working copy — while carrying the player's save folder over.
 #[test]
 fn fresh_rebuild_replaces_a_damaged_copy_and_keeps_saves() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-fresh-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-fresh-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let (game, home) = setup_with_cache(&tmp);
     let wd = home.join("games/ExampleGame.english");
 
-    rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    rpgt(&home, &["inject", game.to_str().unwrap()]);
     fs::create_dir_all(wd.join("save")).unwrap();
     write(&wd.join("save/file1.rvdata2"), "savegame");
     // Damage the copy the way a bad injection would: not valid JSON at all.
@@ -352,7 +352,7 @@ fn fresh_rebuild_replaces_a_damaged_copy_and_keeps_saves() {
         "{\"events\": [ {\"broken\": tru",
     );
 
-    let out = rpgmrt(&home, &["inject", "--fresh", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", "--fresh", game.to_str().unwrap()]);
     assert!(
         out.contains("carried over") && out.contains("Applied"),
         "{out}"
@@ -391,7 +391,7 @@ fn audit_refuses_rebuild_while_play_holds_the_copy_lease() {
     let (game, home) = setup_with_cache(&tmp.0);
     let wd = home.join("games/ExampleGame.english");
     let arg = game.to_str().unwrap();
-    assert!(rpgmrt(&home, &["inject", arg]).contains("Applied"));
+    assert!(rpgt(&home, &["inject", arg]).contains("Applied"));
     let lease = fs::File::options()
         .create(true)
         .truncate(false)
@@ -400,7 +400,7 @@ fn audit_refuses_rebuild_while_play_holds_the_copy_lease() {
         .unwrap();
     lease.lock().unwrap();
     write(&wd.join("save/file1.rmmzsave"), "copy save");
-    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", arg]);
+    let out = rpgt(&home, &["inject", "--fresh", "--replace-saves", arg]);
     assert!(out.contains("close the game first"), "{out}");
     assert_eq!(
         fs::read(wd.join("save/file1.rmmzsave")).unwrap(),
@@ -408,7 +408,7 @@ fn audit_refuses_rebuild_while_play_holds_the_copy_lease() {
     );
     let inode = lease.metadata().unwrap().ino();
     drop(lease);
-    assert!(rpgmrt(&home, &["inject", "--fresh", arg]).contains("Applied"));
+    assert!(rpgt(&home, &["inject", "--fresh", arg]).contains("Applied"));
     let lease = fs::File::options()
         .write(true)
         .open(wd.join(".rpgmrt-play.lock"))
@@ -421,7 +421,7 @@ fn audit_refuses_rebuild_while_play_holds_the_copy_lease() {
 /// code vanished) must be refused and reported, never written into a data file.
 #[test]
 fn inject_refuses_unsafe_cache_entries() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-bad-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-bad-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let game = tmp.join("BadGame");
     let home = tmp.join("home");
@@ -435,7 +435,7 @@ fn inject_refuses_unsafe_cache_entries() {
         &format!("{{\"{}\": \"Hello world\"}}", sha256_hex(HI)),
     );
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("refused"), "{out}");
     let map = fs::read_to_string(home.join("games/BadGame.english/data/Map002.json")).unwrap();
     assert!(
@@ -450,13 +450,13 @@ fn inject_refuses_unsafe_cache_entries() {
 
 #[test]
 fn rebuild_preserves_nested_saves_and_keeps_original_saves_out_by_default() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-nested-saves-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-nested-saves-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let wd = home.join("games/ExampleGame.english");
     let game_arg = game.to_str().unwrap();
     write(&game.join("www/save/slot"), "original save");
     write(&game.join("save/removed-slot"), "original only");
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(
         fs::read(wd.join("www/save/slot")).unwrap(),
@@ -470,7 +470,7 @@ fn rebuild_preserves_nested_saves_and_keeps_original_saves_out_by_default() {
     write(&wd.join("www/save/slot"), "copy save");
     write(&wd.join(".proton/pfx/player-data"), "copy prefix");
     fs::remove_dir_all(wd.join("save")).unwrap();
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(fs::read(wd.join("www/save/slot")).unwrap(), b"copy save");
     assert_eq!(
@@ -487,17 +487,17 @@ fn rebuild_preserves_nested_saves_and_keeps_original_saves_out_by_default() {
 
 #[test]
 fn failed_save_preservation_leaves_the_entire_copy_intact() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-preserve-error-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-preserve-error-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let wd = home.join("games/ExampleGame.english");
     let game_arg = game.to_str().unwrap();
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     write(&wd.join("save/slot"), "copy save");
     write(&wd.join(".proton/pfx/player-data"), "copy prefix");
     write(&wd.join("www"), "blocks discovery of nested saves");
     write(&wd.join("untouched"), "other working copy data");
 
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(!out.contains("Applied"), "{out}");
     assert!(out.contains("www"), "{out}");
     assert_eq!(fs::read(wd.join("save/slot")).unwrap(), b"copy save");
@@ -518,20 +518,20 @@ fn failed_save_preservation_leaves_the_entire_copy_intact() {
 
 #[test]
 fn replace_saves_backs_up_copy_saves_and_keeps_prefix_and_prior_backups() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-replace-saves-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-replace-saves-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let wd = home.join("games/ExampleGame.english");
     let game_arg = game.to_str().unwrap();
     write(&game.join("www/save/slot"), "original save");
-    let out = rpgmrt(&home, &["inject", "--replace-saves", game_arg]);
+    let out = rpgt(&home, &["inject", "--replace-saves", game_arg]);
     assert!(out.contains("--fresh"), "{out}");
     assert!(!out.contains("Applied"), "{out}");
 
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     write(&wd.join("www/save/slot"), "copy save");
     write(&wd.join("savedata/extra"), "copy-only save");
     write(&wd.join(".proton/pfx/player-data"), "copy prefix");
-    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(
         fs::read(wd.join("www/save/slot")).unwrap(),
@@ -563,7 +563,7 @@ fn replace_saves_backs_up_copy_saves_and_keeps_prefix_and_prior_backups() {
         b"original save"
     );
 
-    let out = rpgmrt(&home, &["inject", "--fresh", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(
         fs::read(backup.join("www/save/slot")).unwrap(),
@@ -576,13 +576,13 @@ fn failed_backup(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::pa
     let (game, home) = setup_with_cache(tmp);
     let wd = home.join("games/ExampleGame.english");
     let game_arg = game.to_str().unwrap();
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     write(&wd.join("save/slot"), "copy save");
     write(&wd.join(".proton/pfx/player-data"), "copy prefix");
     write(&wd.join(".rpgmrt-backup"), "blocks backup creation");
     write(&wd.join("untouched"), "other working copy data");
 
-    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
     assert!(!out.contains("Applied"), "{out}");
     assert!(out.contains("recover the staged data"), "{out}");
     let stage = fs::read_dir(home.join("games"))
@@ -617,11 +617,11 @@ fn failed_backup(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::pa
 
 #[test]
 fn next_inject_recovers_the_previous_copy_and_player_data() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-restore-stage-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-restore-stage-{}", std::process::id()));
     let (game, home, stage) = failed_backup(&tmp);
     let wd = home.join("games/ExampleGame.english");
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Recovered working copy"), "{out}");
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(fs::read(wd.join("save/slot")).unwrap(), b"copy save");
@@ -643,12 +643,12 @@ fn next_inject_recovers_the_previous_copy_and_player_data() {
 
 #[test]
 fn recovery_restores_saves_already_moved_into_the_candidate_backup() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-restore-replaced-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-restore-replaced-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let wd = home.join("games/ExampleGame.english");
     let game_arg = game.to_str().unwrap();
     write(&game.join("www/save/slot"), "original save");
-    rpgmrt(&home, &["inject", game_arg]);
+    rpgt(&home, &["inject", game_arg]);
     write(&wd.join("www/save/slot"), "copy save");
     write(
         &wd.join(".rpgmrt-backup/saves-earlier/save/slot"),
@@ -656,11 +656,11 @@ fn recovery_restores_saves_already_moved_into_the_candidate_backup() {
     );
     // The candidate cannot publish its source marker after staging has finished.
     fs::create_dir(game.join(".rpgmrt-source")).unwrap();
-    let out = rpgmrt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
+    let out = rpgt(&home, &["inject", "--fresh", "--replace-saves", game_arg]);
     assert!(out.contains("recover the staged data"), "{out}");
     assert!(!wd.exists());
 
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("Recovered working copy"), "{out}");
     assert_eq!(fs::read(wd.join("www/save/slot")).unwrap(), b"copy save");
     assert_eq!(
@@ -676,14 +676,14 @@ fn recovery_restores_saves_already_moved_into_the_candidate_backup() {
 
 #[test]
 fn next_inject_refuses_to_start_over_when_recovery_would_overwrite_player_data() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-conflict-stage-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-conflict-stage-{}", std::process::id()));
     let (game, home, stage) = failed_backup(&tmp);
     let wd = home.join("games/ExampleGame.english");
     write(
         &stage.join("previous/.proton/pfx/player-data"),
         "conflicting prefix",
     );
-    let out = rpgmrt(&home, &["inject", "--fresh", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", "--fresh", game.to_str().unwrap()]);
     assert!(out.contains("Manual recovery"), "{out}");
     assert!(out.contains(stage.to_str().unwrap()), "{out}");
     assert!(out.contains("move the staging folder"), "{out}");
@@ -708,7 +708,7 @@ fn leftover_completed_rebuild(
     tmp: &Path,
 ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
     let (game, home) = setup_with_cache(tmp);
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
 
     let wd = home.join("games/ExampleGame.english");
@@ -739,9 +739,9 @@ fn leftover_completed_rebuild(
 
 #[test]
 fn next_inject_cleans_up_a_completed_rebuild() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-completed-stage-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-completed-stage-{}", std::process::id()));
     let (game, home, stage) = leftover_completed_rebuild(&tmp);
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Cleaned up completed rebuild"), "{out}");
     assert!(out.contains("Applied"), "{out}");
     assert!(!stage.exists());
@@ -759,7 +759,7 @@ fn next_inject_cleans_up_a_completed_rebuild() {
 
 #[test]
 fn rebuild_recovery_accepts_unstamped_v1_and_preserves_future_journals() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-journal-version-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-journal-version-{}", std::process::id()));
     let (game, home, stage) = leftover_completed_rebuild(&tmp);
     let journal = stage.join("rebuild.json");
     let mut old: serde_json::Map<String, serde_json::Value> =
@@ -768,7 +768,7 @@ fn rebuild_recovery_accepts_unstamped_v1_and_preserves_future_journals() {
 
     let future = r#"{"version":42,"different_layout":[]}"#;
     write(&journal, future);
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(
         out.contains("unsupported rebuild journal version 42") && !out.contains("Applied"),
         "{out}"
@@ -777,7 +777,7 @@ fn rebuild_recovery_accepts_unstamped_v1_and_preserves_future_journals() {
     assert!(stage.join("previous/old-game-file").is_file());
 
     write(&journal, &serde_json::to_string(&old).unwrap());
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(
         out.contains("Cleaned up completed rebuild") && out.contains("Applied"),
         "{out}"
@@ -788,18 +788,18 @@ fn rebuild_recovery_accepts_unstamped_v1_and_preserves_future_journals() {
 
 #[test]
 fn future_config_policy_and_cache_are_refused_before_creating_a_copy() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-future-formats-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-future-formats-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let config = home.join("config.json");
     let original_cfg = fs::read(&config).unwrap();
-    let policy = game.join(rpgmrt::sinks::POLICY_FILE);
+    let policy = game.join(rpgt::sinks::POLICY_FILE);
     let cache_version = home.join("cache/japanese_english.version.json");
     let files = [
         (&config, r#"{"config_version":42}"#, "config.json"),
         (
             &policy,
             r#"{"policy_version":42}"#,
-            rpgmrt::sinks::POLICY_FILE,
+            rpgt::sinks::POLICY_FILE,
         ),
         (
             &cache_version,
@@ -809,7 +809,7 @@ fn future_config_policy_and_cache_are_refused_before_creating_a_copy() {
     ];
     for (file, body, name) in files {
         write(file, body);
-        let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+        let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
         assert!(out.contains(name) && out.contains("version 42"), "{out}");
         assert!(!home.join("games/ExampleGame.english").exists());
         assert_eq!(fs::read_to_string(file).unwrap(), body);
@@ -821,11 +821,11 @@ fn future_config_policy_and_cache_are_refused_before_creating_a_copy() {
 
 #[test]
 fn next_inject_refuses_cleanup_when_a_completed_rebuild_is_missing_a_target() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-missing-target-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-missing-target-{}", std::process::id()));
     let (game, home, stage) = leftover_completed_rebuild(&tmp);
     let wd = home.join("games/ExampleGame.english");
     fs::remove_dir_all(wd.join(".rpgmrt-backup/saves-123/www/save")).unwrap();
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Manual recovery"), "{out}");
     assert!(out.contains("missing preserved path"), "{out}");
     let reported = out
@@ -850,11 +850,11 @@ fn next_inject_refuses_cleanup_when_a_completed_rebuild_is_missing_a_target() {
 #[cfg(unix)]
 #[test]
 fn inject_refuses_linked_save_storage_without_touching_the_original() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-linked-saves-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-linked-saves-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     write(&game.join("player-data/slot"), "original save");
     std::os::unix::fs::symlink(game.join("player-data"), game.join("save")).unwrap();
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("is a link to another location"), "{out}");
     assert!(out.contains("write outside the working copy"), "{out}");
     assert!(out.contains("back up the saves"), "{out}");
@@ -862,10 +862,10 @@ fn inject_refuses_linked_save_storage_without_touching_the_original() {
     assert!(!wd.exists());
 
     fs::remove_file(game.join("save")).unwrap();
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
     std::os::unix::fs::symlink(game.join("player-data"), wd.join("save")).unwrap();
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("is a link to another location"), "{out}");
     assert!(out.contains("write outside the working copy"), "{out}");
     assert!(out.contains("back up the saves"), "{out}");
@@ -879,11 +879,11 @@ fn inject_refuses_linked_save_storage_without_touching_the_original() {
 
 #[test]
 fn inject_stops_on_an_unparsable_cache_and_preserves_it() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-corrupt-cache-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-corrupt-cache-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let path = home.join("cache/japanese_english.json");
     write(&path, "{broken");
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("could not parse translation cache"), "{out}");
     assert!(out.contains("japanese_english.json"), "{out}");
     assert!(!home.join("games/ExampleGame.english").exists());
@@ -893,12 +893,12 @@ fn inject_stops_on_an_unparsable_cache_and_preserves_it() {
 
 #[test]
 fn translate_reports_an_unset_endpoint() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-unset-endpoint-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-unset-endpoint-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     // The pinned language reaches preflight and auto detection uses the LLM constructor.
     for config in [r#"{"source_language":"Japanese","api_url":" "}"#, "{}"] {
         write(&home.join("config.json"), config);
-        let out = rpgmrt(&home, &["translate", game.to_str().unwrap()]);
+        let out = rpgt(&home, &["translate", game.to_str().unwrap()]);
         assert!(out.contains("no endpoint configured"), "{out}");
     }
     fs::remove_dir_all(&tmp).unwrap();
@@ -908,25 +908,25 @@ fn translate_reports_an_unset_endpoint() {
 fn shared_translate_path_honors_the_rebuild_option() {
     const GAME_ENV: &str = "RPGMRT_TEST_REBUILD_GAME";
     if let Ok(game) = std::env::var(GAME_ENV) {
-        let game = rpgmrt::detect::Game::detect(&game).unwrap();
-        let mut cfg = rpgmrt::config::load_config();
-        rpgmrt::flow::translate_and_inject(
+        let game = rpgt::detect::Game::detect(&game).unwrap();
+        let mut cfg = rpgt::config::load_config();
+        rpgt::flow::translate_and_inject(
             &game,
             &mut cfg,
             Some(0),
             false,
             true,
             &mut |_| {},
-            &rpgmrt::pipeline::Ctl::silent(),
+            &rpgt::pipeline::Ctl::silent(),
             || {},
         )
         .unwrap();
         return;
     }
 
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-translate-rebuild-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-translate-rebuild-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
     let wd = home.join("games/ExampleGame.english");
     write(&wd.join("old-game-file"), "remove me on rebuild");
@@ -954,7 +954,7 @@ fn shared_translate_path_honors_the_rebuild_option() {
 
 #[test]
 fn target_copies_keep_their_own_translations_saves_and_prefixes() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-target-copies-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-target-copies-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     write(&game.join("save/slot"), "original save");
     write(
@@ -968,7 +968,7 @@ fn target_copies_keep_their_own_translations_saves_and_prefixes() {
     let spanish = home.join("games/ExampleGame.spanish");
     let game_arg = game.to_str().unwrap();
 
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(
         fs::read(english.join("save/slot")).unwrap(),
@@ -977,7 +977,7 @@ fn target_copies_keep_their_own_translations_saves_and_prefixes() {
     write(&english.join("save/slot"), "English save");
     write(&english.join(".proton/pfx/player-data"), "English prefix");
 
-    let out = rpgmrt(&home, &["inject", game_arg, "--target", "es"]);
+    let out = rpgt(&home, &["inject", game_arg, "--target", "es"]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(
         fs::read(spanish.join("save/slot")).unwrap(),
@@ -987,7 +987,7 @@ fn target_copies_keep_their_own_translations_saves_and_prefixes() {
     write(&spanish.join("save/slot"), "Spanish save");
     write(&spanish.join(".proton/pfx/player-data"), "Spanish prefix");
 
-    let out = rpgmrt(
+    let out = rpgt(
         &home,
         &["inject", game_arg, "--target", "Spanish", "--fresh"],
     );
@@ -1027,17 +1027,17 @@ fn install_old_app_copy(game: &Path, home: &Path) -> std::path::PathBuf {
 
 #[test]
 fn the_configured_target_adopts_the_old_app_copy() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-app-migrate-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-app-migrate-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let old = install_old_app_copy(&game, &home);
     let game_arg = game.to_str().unwrap();
 
-    let out = rpgmrt(&home, &["inject", game_arg, "--target", "Spanish"]);
+    let out = rpgt(&home, &["inject", game_arg, "--target", "Spanish"]);
     assert!(out.contains("Applied"), "{out}");
     assert_eq!(fs::read(old.join("save/slot")).unwrap(), b"legacy save");
     assert!(!home.join("games/ExampleGame.spanish/save/slot").exists());
 
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("moved the existing working copy"), "{out}");
     let wd = home.join("games/ExampleGame.english");
     assert!(!old.exists());
@@ -1055,17 +1055,17 @@ fn the_configured_target_adopts_the_old_app_copy() {
 
 #[test]
 fn adoption_refuses_an_existing_destination_and_preserves_both_copies() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-app-conflict-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-app-conflict-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let game_arg = game.to_str().unwrap();
-    let out = rpgmrt(&home, &["inject", game_arg]);
+    let out = rpgt(&home, &["inject", game_arg]);
     assert!(out.contains("Applied"), "{out}");
     let wd = home.join("games/ExampleGame.english");
     write(&wd.join("save/slot"), "new copy's save");
     let old = install_old_app_copy(&game, &home);
     let old_marker = fs::read(old.join(".rpgmrt-source")).unwrap();
 
-    let out = rpgmrt(&home, &["inject", game_arg, "--fresh"]);
+    let out = rpgt(&home, &["inject", game_arg, "--fresh"]);
     assert!(
         out.contains("already exists") && out.contains("both copies"),
         "{out}"
@@ -1079,7 +1079,7 @@ fn adoption_refuses_an_existing_destination_and_preserves_both_copies() {
 
 #[test]
 fn adoption_recovers_a_legacy_rebuild_before_moving_the_copy() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-app-recover-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-app-recover-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let old = install_old_app_copy(&game, &home);
     let stage = home.join("games/.rpgmrt-rebuild-ExampleGame-123-456");
@@ -1093,7 +1093,7 @@ fn adoption_recovers_a_legacy_rebuild_before_moving_the_copy() {
         .to_string(),
     );
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Recovered working copy"), "{out}");
     assert!(out.contains("moved the existing working copy"), "{out}");
     assert!(!stage.exists() && !old.exists());
@@ -1106,14 +1106,14 @@ fn adoption_recovers_a_legacy_rebuild_before_moving_the_copy() {
 
 #[test]
 fn adoption_refuses_an_unverifiable_legacy_rebuild() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-app-refuse-stage-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-app-refuse-stage-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let old = install_old_app_copy(&game, &home);
     let stage = home.join("games/.rpgmrt-rebuild-ExampleGame-123-456");
     fs::create_dir(&stage).unwrap();
     fs::rename(&old, stage.join("previous")).unwrap();
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(
         out.contains("Manual recovery required") && out.contains("missing rebuild journal"),
         "{out}"
@@ -1128,14 +1128,14 @@ fn adoption_refuses_an_unverifiable_legacy_rebuild() {
 
 #[test]
 fn library_status_uses_the_configured_target_copy_or_pair_cache() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-library-target-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-library-target-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let library = tmp.join("library");
     fs::create_dir(&library).unwrap();
     let original = library.join("ExampleGame");
     fs::rename(&game, &original).unwrap();
 
-    let out = rpgmrt(
+    let out = rpgt(
         &home,
         &["inject", original.to_str().unwrap(), "--target", "Spanish"],
     );
@@ -1145,7 +1145,7 @@ fn library_status_uses_the_configured_target_copy_or_pair_cache() {
             write(&home.join("config.json"), &serde_json::json!({
             "source_language": "Japanese", "target_language": target, "library_path": library
         }).to_string());
-            let out = rpgmrt(&home, &["library"]);
+            let out = rpgt(&home, &["library"]);
             let row = out
                 .lines()
                 .find(|line| line.starts_with("ExampleGame"))
@@ -1165,11 +1165,11 @@ fn library_status_uses_the_configured_target_copy_or_pair_cache() {
 #[cfg(unix)]
 #[test]
 fn a_linked_prefix_cannot_be_inherited_by_a_target_copy() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-linked-prefix-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-linked-prefix-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     write(&game.join("player-data/slot"), "original save");
     std::os::unix::fs::symlink(game.join("player-data"), game.join(".proton")).unwrap();
-    let out = rpgmrt(
+    let out = rpgt(
         &home,
         &["inject", game.to_str().unwrap(), "--target", "Spanish"],
     );
@@ -1206,7 +1206,7 @@ fn inject_with_browser_source(
     args: &[&str],
 ) -> String {
     pin::copy_mode(home);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", home)
         .env("WINEPREFIX", profile_root)
         .env("LOCALAPPDATA", profile_root)
@@ -1235,7 +1235,7 @@ fn browser_root(prefix: &Path) -> std::path::PathBuf {
 
 #[test]
 fn nwjs_saves_seed_once_and_replace_only_after_backup() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-browser-saves-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-browser-saves-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let manifest = r#"{"name":"SyntheticNW","main":"index.html"}"#;
     write(&game.join("package.json"), manifest);
@@ -1307,7 +1307,7 @@ fn nwjs_saves_seed_once_and_replace_only_after_backup() {
 
 #[test]
 fn ambiguous_nwjs_storage_reports_paths_and_leaves_saves_in_place() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-browser-ambiguous-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-browser-ambiguous-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     write(
         &game.join("package.json"),
@@ -1343,7 +1343,7 @@ fn ambiguous_nwjs_storage_reports_paths_and_leaves_saves_in_place() {
 
 #[test]
 fn nested_nwjs_profile_seeds_native_browser_saves() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-browser-nested-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-browser-nested-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     let manifest = r#"{"name":"KADOKAWA/RPGMV","main":"index.html"}"#;
     write(&game.join("package.json"), manifest);
@@ -1377,7 +1377,7 @@ fn nested_nwjs_profile_seeds_native_browser_saves() {
 
 #[test]
 fn parent_profile_name_warns_and_injection_still_prepares_a_copy() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-browser-parent-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-browser-parent-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
     write(
         &game.join("package.json"),
@@ -1418,9 +1418,9 @@ fn parent_profile_name_warns_and_injection_still_prepares_a_copy() {
 fn locked_working_copy_is_rejected_before_any_injection_file_is_written() {
     use std::os::windows::fs::OpenOptionsExt;
 
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-locked-inject-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-locked-inject-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
-    rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    rpgt(&home, &["inject", game.to_str().unwrap()]);
     let wd = home.join("games/ExampleGame.english");
     let locked = wd.join("data/System.json");
     let map = wd.join("data/Map002.json");
@@ -1431,7 +1431,7 @@ fn locked_working_copy_is_rejected_before_any_injection_file_is_written() {
         .share_mode(1)
         .open(&locked)
         .unwrap();
-    let output = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let output = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(output.contains("close the game first"), "{output}");
     assert_eq!(fs::read(&locked).unwrap(), original);
     assert_eq!(fs::read(&map).unwrap(), b"keep this byte-for-byte");
@@ -1442,9 +1442,9 @@ fn locked_working_copy_is_rejected_before_any_injection_file_is_written() {
 #[cfg(windows)]
 #[test]
 fn injection_rejects_a_case_alias_of_an_extracted_file() {
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-case-alias-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-case-alias-{}", std::process::id()));
     let (game, home) = setup_with_cache(&tmp);
-    rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    rpgt(&home, &["inject", game.to_str().unwrap()]);
     let data = home.join("games/ExampleGame.english/data");
     let temporary = data.join("rename.tmp");
     fs::rename(data.join("System.json"), &temporary).unwrap();
@@ -1452,7 +1452,7 @@ fn injection_rejects_a_case_alias_of_an_extracted_file() {
     let original = fs::read(data.join("system.json")).unwrap();
     let earlier = data.join("Map002.json");
     write(&earlier, "copy sentinel");
-    let output = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let output = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(
         output.contains("case-insensitive name collision"),
         "{output}"
@@ -1466,7 +1466,7 @@ fn injection_rejects_a_case_alias_of_an_extracted_file() {
 fn injects_versioned_runtime_answers_and_only_the_target_font() {
     use serde_json::{json, Value};
 
-    let tmp = std::env::temp_dir().join(format!("rpgmrt-backstop-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("rpgt-backstop-{}", std::process::id()));
     fs::create_dir(&tmp).unwrap();
     let (game, home) = setup_with_cache(&tmp);
     let config = home.join("config.json");
@@ -1511,7 +1511,7 @@ fn injects_versioned_runtime_answers_and_only_the_target_font() {
     let source_plugins = fs::read(game.join("js/plugins.js")).unwrap();
     let source_map = fs::read(game.join("data/Map002.json")).unwrap();
     let cwd = home.join("games/ExampleGame.english");
-    let apply = || rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let apply = || rpgt(&home, &["inject", game.to_str().unwrap()]);
     let read_params = || {
         let raw = fs::read_to_string(cwd.join("js/plugins.js")).unwrap();
         let body = raw.split_once('=').unwrap().1.trim().trim_end_matches(';');
@@ -1647,7 +1647,7 @@ fn asset_names_get_both_unicode_forms_and_the_original_is_untouched() {
     let original_data = names(&game.join("data"));
     let wd = home.join("games/ExampleGame.english");
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("both Unicode forms"), "{out}");
     let title = wd.join("img/pictures/Title");
     assert_eq!(fs::read(title.join(NFD)).unwrap(), b"encrypted");
@@ -1655,13 +1655,13 @@ fn asset_names_get_both_unicode_forms_and_the_original_is_untouched() {
 
     // An existing copy from before the fix gains the alias on its next prepare.
     fs::remove_file(title.join(NFD)).unwrap();
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("both Unicode forms"), "{out}");
     assert!(title.join(NFD).is_file());
     // Once in place, the next prepare has nothing to say.
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(!out.contains("both Unicode forms"), "{out}");
-    let out = rpgmrt(&home, &["inject", "--fresh", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", "--fresh", game.to_str().unwrap()]);
     assert!(out.contains("both Unicode forms"), "{out}");
     assert!(title.join(NFD).is_file());
 
@@ -1713,7 +1713,7 @@ fn inject_translates_every_window_title_source_of_a_www_deployment() {
         &format!("{{\"{}\": \"[Sample Title]\"}}", sha256_hex(TITLE)),
     );
 
-    let out = rpgmrt(&home, &["inject", game.to_str().unwrap()]);
+    let out = rpgt(&home, &["inject", game.to_str().unwrap()]);
     assert!(out.contains("Applied"), "{out}");
     let wd = home.join("games/WwwGame.english");
     let html = fs::read_to_string(wd.join("www/index.html")).unwrap();

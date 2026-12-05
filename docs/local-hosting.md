@@ -15,7 +15,7 @@ model and starts the download after any required licence confirmation. In
 download the model marked *best for this pair* and click **Use**. A selected
 model that needs a download also gets a download button next to the Translate
 help on the game page. You can cancel a download and resume it from its row.
-Verified models live in `models/` under the RPGMrt data directory.
+Verified models live in `models/` under the RPGT data directory.
 For which model suits which hardware, see
 [Getting started](getting-started.md#3-pick-a-model-for-your-hardware).
 
@@ -40,11 +40,11 @@ status bar show the active translator and the last run’s speed.
 On a terminal:
 
 ```sh
-rpgmrt models --pair ja:en
-rpgmrt models test index-translate-9b --pair ja:en
-rpgmrt models download index-translate-9b
-rpgmrt models use index-translate-9b
-rpgmrt translate "/path/to/game"
+rpgt models --pair ja:en
+rpgt models test index-translate-9b --pair ja:en
+rpgt models download index-translate-9b
+rpgt models use index-translate-9b
+rpgt translate "/path/to/game"
 ```
 
 The CLI stops its managed server at the end of the run. It shares the
@@ -72,7 +72,7 @@ cost about 20 seconds per swap; a leftover `improve_model` key in
   in flight finishes, the old Self Host server stops, and the new model
   carries on with the remaining lines. See
   [Switching models](live-translation.md#switching-models).
-- **Judging:** the editor's Improve (and `rpgmrt improve`) lets the selected
+- **Judging:** the editor's Improve (and `rpgt improve`) lets the selected
   model judge its own candidates when it can return a checked verdict. A
   translation-only model, or a connection without JSON schema support,
   leaves its suggestions **Not checked by a judge**.
@@ -80,27 +80,27 @@ cost about 20 seconds per swap; a leftover `improve_model` key in
 A slow choice is slow: on a PC without a GPU, a 9B model translates only a
 few lines a minute, so check the speed shown before choosing a large model.
 
-On a terminal, `rpgmrt models use <ID>` selects the model; `rpgmrt models
+On a terminal, `rpgt models use <ID>` selects the model; `rpgt models
 improve` only explains that there is no separate Improve model any more.
 
 ## Bring your own model
 
-RPGMrt never downloads anything outside its catalogue, but **Self Host** also
+RPGT never downloads anything outside its catalogue, but **Self Host** also
 runs a GGUF file you already have. Under the catalogue table, **Your models**
 takes the path to a `.gguf` file: type or paste it and press **Add GGUF file**.
 On a terminal:
 
 ```sh
-rpgmrt models inspect ~/Models/my-model.Q4_K_M.gguf   # read it, don't load it
-rpgmrt models add ~/Models/my-model.Q4_K_M.gguf
-rpgmrt models test user-0123456789abcdef --pair ja:en
-rpgmrt models use user-0123456789abcdef
-rpgmrt models remove user-0123456789abcdef            # the file stays on disk
+rpgt models inspect ~/Models/my-model.Q4_K_M.gguf   # read it, don't load it
+rpgt models add ~/Models/my-model.Q4_K_M.gguf
+rpgt models test user-0123456789abcdef --pair ja:en
+rpgt models use user-0123456789abcdef
+rpgt models remove user-0123456789abcdef            # the file stays on disk
 ```
 
 ### What happens when you add a file
 
-1. RPGMrt reads the GGUF header: architecture, name, parameter count, tokenizer,
+1. RPGT reads the GGUF header: architecture, name, parameter count, tokenizer,
    chat template, and the template's thinking switch (`enable_thinking` or
    reasoning tags), if it has one. Files that aren't GGUF, or whose context is
    under 4,096 tokens, are refused.
@@ -109,34 +109,34 @@ rpgmrt models remove user-0123456789abcdef            # the file stays on disk
 3. It checks the file fits this PC (the same memory rules as catalogue models),
    then starts the managed llama.cpp server with it on the selected device.
    The server must answer its health check within 90 seconds, and is then
-   stopped. If the GPU can't load it, RPGMrt tries the CPU once and says so.
+   stopped. If the GPU can't load it, RPGT tries the CPU once and says so.
 4. It remembers the file's path, size, hash and what it read in
    `<app dir>/user-models.json` (version 1). The file is never copied, moved
-   or changed. If it later changes or disappears, RPGMrt refuses to run it and
+   or changed. If it later changes or disappears, RPGT refuses to run it and
    asks you to add it again.
 
 ### What the labels mean
 
 | Label | When | Settings used |
 |---|---|---|
-| **RPGMrt-tested** | The file is byte-identical (same SHA-256) to a catalogue model. | That model's exact tested settings, prompt profile, ratings and speed reference. |
+| **RPGT-tested** | The file is byte-identical (same SHA-256) to a catalogue model. | That model's exact tested settings, prompt profile, ratings and speed reference. |
 | **based on &lt;model&gt;, this file not tested** | The GGUF metadata matches a catalogue model: same architecture, same tokenizer (type, size and a hash of every token), parameter count within 5%, and its name. Usually another quantization or upload of that model. | That model's prompt profile and settings. Memory needs are sized from this file's own size. No ratings or speed estimate: they were measured on a different file. |
-| **not tested by RPGMrt** | Anything else, including fine-tunes and base models of catalogue models. | The generic profile below. |
+| **not tested by RPGT** | Anything else, including fine-tunes and base models of catalogue models. | The generic profile below. |
 
-A "based on" or "not tested" model has not been measured by RPGMrt. It may
+A "based on" or "not tested" model has not been measured by RPGT. It may
 translate well, or it may miss lines, break control codes or answer in the
-wrong language. RPGMrt's checks still apply to every line it saves, so a bad
+wrong language. RPGT's checks still apply to every line it saves, so a bad
 model costs time and leaves lines untranslated rather than breaking a game,
 but you should test it before relying on it.
 
-The **generic profile** uses cautious settings for a model RPGMrt has not
+The **generic profile** uses cautious settings for a model RPGT has not
 measured: answers as a JSON array of strings, which keeps line breaks; no neighbouring
 lines inside the request (the glossary and character names go in their own
 block); the same short English instructions the small catalogue models use;
 numbered `§N§` markers for control codes; thinking switched off through
 whichever switch the chat template has; 8 lines per request with the usual
 output caps and retries; and one request at a time. It is only used to
-translate: source-language detection stays with RPGMrt's own language
+translate: source-language detection stays with RPGT's own language
 identifier.
 
 ### Choosing and testing a model
@@ -150,8 +150,8 @@ identifier.
   memory to run on the GPU; otherwise it runs on the CPU, much more slowly.
   Q4_K_M is usually the best balance; smaller quantizations lose accuracy.
 - **Test it on your language pair** before translating a game: in the row's
-  **⋯** menu, **Test on &lt;pair&gt;**, or `rpgmrt models test <id> --pair
-  SOURCE:TARGET`. It translates RPGMrt's built-in test lines and reports the
+  **⋯** menu, **Test on &lt;pair&gt;**, or `rpgt models test <id> --pair
+  SOURCE:TARGET`. It translates RPGT's built-in test lines and reports the
   same rating, completeness, code integrity and speed the catalogue table
   shows. Treat **Poor** as a reason to choose another model.
 - llama.cpp in this release is pinned (see below); a model architecture newer
@@ -188,7 +188,7 @@ and filters software rasterizers from the hardware list.
 **Automatic (recommended)** is the default. A manual choice saves the GPU's
 PCI and driver identity. The app looks it up again after a restart, so changes
 to device numbering do not change the chosen GPU. If the GPU or its compute
-backend is unavailable, RPGMrt uses Automatic for that run and records the
+backend is unavailable, RPGT uses Automatic for that run and records the
 fallback in Activity. Older CPU-only settings continue to work.
 
 The selected device drives model fit, slot sizing, and speed estimates. Small
@@ -196,8 +196,8 @@ GPUs stay selectable. If no model fits, the selector warns and models that fit
 in system memory run on the CPU. During a managed translation the status bar,
 Self Host, and Activity show the device and backend actually used.
 
-Use `rpgmrt hardware` to find the ID. For a single managed run, pass
-`--gpu <id|auto|cpu>` to `rpgmrt translate` or `rpgmrt models test`.
+Use `rpgt hardware` to find the ID. For a single managed run, pass
+`--gpu <id|auto|cpu>` to `rpgt translate` or `rpgt models test`.
 These overrides leave the saved choice in place. See [Platforms](platforms.md#game-display-gpu)
 for the separate game GPU setting.
 
@@ -242,7 +242,7 @@ build host, run `RUSTFLAGS="-C target-cpu=x86-64" cargo build --locked`.
 ### Pinned llama.cpp release
 
 The managed runtime uses [llama.cpp b12627](https://github.com/ggml-org/llama.cpp/releases/tag/b12627).
-[`src/runtime/release.rs`](../src/runtime/release.rs) records the exact asset
+[`crates/core/src/runtime/release.rs`](../crates/core/src/runtime/release.rs) records the exact asset
 names, compressed byte counts and SHA-256 digests for Linux and Windows x64.
 
 | Platform | CPU | Vulkan | CUDA |
@@ -284,7 +284,7 @@ the user having installed the Visual C++ Redistributable.
   lacks its copy and System32 lacks the DLLs.
 
 Microsoft's terms allow placing the unmodified DLLs beside the server. Windows
-Update can't patch them there, so RPGMrt updates them by moving its pin
+Update can't patch them there, so RPGT updates them by moving its pin
 ([licence check, 2026-11-26](records-2026-11.md#visual-c-runtime-licence)).
 
 ## Server lifecycle
@@ -315,7 +315,7 @@ Update can't patch them there, so RPGMrt updates them by moving its pin
   A lock prevents concurrent jobs from taking ownership of the same runtime.
 - The log is `<app dir>/runtime/llama-server.log`. A model profile can record
   the CUDA slot counts that improved speed with accuracy within the
-  one-slot run-to-run range. After loading one slot, RPGMrt reads free GPU
+  one-slot run-to-run range. After loading one slot, RPGT reads free GPU
   and system memory and picks the largest validated slot count that fits both.
   It keeps 2 GiB of VRAM free (512 MiB when the game is known to render on
   another GPU) and budgets the measured KV cost of each extra slot.

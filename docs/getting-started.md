@@ -3,23 +3,23 @@
 This page takes you from install to a shared translation. Each step links
 to the page with the details.
 
-RPGMrt works best for **Japanese → English**. Other language pairs work, with
+RPGT works best for **Japanese → English**. Other language pairs work, with
 their own recommended models.
 
 ## 1. Install
 
-Extract the release archive for your system and run `rpgmrt` (Linux) or
-`rpgmrt.exe` (Windows). See [Install](../README.md#install) for the menu
+Extract the release archive for your system and run `rpgt` (Linux) or
+`rpgt.exe` (Windows). See [Install](../README.md#install) for the menu
 entry on Linux and the checksums. On Windows, extract the zip first (see
 [Extracting the zip](install-guide.md#extracting-the-zip) and
 [SmartScreen](install-guide.md#smartscreen)); for command-line use, type
-`rpgmrt` in a terminal in that folder, which runs the `rpgmrt.com` console
-launcher. RPGMrt keeps its data in `~/.rpg-translator` on Linux and
+`rpgt` in a terminal in that folder, which runs the `rpgt.com` console
+launcher. RPGT keeps its data in `~/.rpg-translator` on Linux and
 `%LOCALAPPDATA%\RPGMrt` on Windows.
 
-On first start the **System check** looks for the software RPGMrt uses:
-Proton, gamescope and Bubblewrap on Linux; the Visual C++ runtime and GPU
-drivers on Windows; free disk space on both. If something is missing, a popup
+On first start the **System check** looks for the software RPGT uses:
+Proton and gamescope on Linux; the Visual C++ runtime and GPU drivers on
+Windows; free disk space on both. If something is missing, a popup
 lists it with a link to the built-in [install guide](install-guide.md),
 which works offline. The same check is in **Settings → System check**.
 
@@ -33,8 +33,8 @@ The first launch has three steps:
    acceptance, the app asks before downloading. If an AI service is already
    running on this PC, it is listed under **Detected on this PC**. You can
    change the translator later on the **Translator** page.
-3. **Add game folders.** Add the folders that hold your RPG Maker MV, MZ
-   and VX Ace games. They appear in the **Library**.
+3. **Add game folders.** Add the folders that hold your RPG Maker (MV, MZ
+   and VX Ace) and Unity games. They appear in the **Library**.
 
 **Skip for now** leaves everything at its default. Change any of it later in
 **Settings** and **Translator**.
@@ -64,12 +64,12 @@ Other ways to translate:
 - **Local** uses an AI service already running on this PC, such as Ollama or
   LM Studio. **External** saves any OpenAI-compatible service. See
   [Translator connections](connections.md).
-- **Your models** in Self Host runs a GGUF file you already have. RPGMrt
+- **Your models** in Self Host runs a GGUF file you already have. RPGT
   hasn't measured most such files, so test one before you rely on it. See
   [Bring your own model](local-hosting.md#bring-your-own-model).
 
 To test a model on your pair before you translate a game, run
-`rpgmrt models test <id> --pair ja:en`. Services under **Local** and
+`rpgt models test <id> --pair ja:en`. Services under **Local** and
 **External** have a **Test** button, and **Your models** have it in their
 **⋯** menu.
 
@@ -79,27 +79,39 @@ Select a game in the **Library**. The game page shows its source language and
 translation progress. **Auto** detects the source language. If it can't,
 choose it yourself.
 
-Press **Translate**. RPGMrt translates every missing line, checks each answer
-and saves it in its cache, then writes the game's **translation file**
-(`rpgmrt-translation.<source>-<target>.json`) beside the game's `Game.exe`.
-That file is the only thing RPGMrt writes in the game's folder; everything
-else there is only read. You can stop at any time: **Translate** carries on
-from where it stopped.
+Press **Translate**. RPGT translates every missing line, checks each answer
+and saves it in its cache. For MV and MZ games it then writes the
+**translation file** (`rpgmrt-translation.<source>-<target>.json`) beside the
+game's `Game.exe`. RPGT writes nothing else in a game's folder. You can stop
+at any time: **Translate** carries on from where it stopped.
 
-The game runs from a **working copy** that RPGMrt keeps in its own data
+The game runs from a **working copy** that RPGT keeps in its own data
 folder. For MV and MZ games the copy is *thin*: it shares the original's files
 instead of duplicating them, and a small plugin applies the translation file
 as the game loads its text. This is **load-time translation**, the default.
 
+### Unity games
+
+**Translate** starts with on-screen labels and localization tables, then works
+through story scripts and the other text it finds. You can stop and keep the
+finished lines. RPGT tells you if reading the files hits a safety limit.
+With **Auto fix** on, more text is translated as you see it. If the game page
+says **Play first**, RPGT found no text to prepare. The first time, RPGT
+[downloads two small tools](../README.md#privacy) that go into the working copy.
+You can play while **Translate** runs.
+
+If the game or its translation stops working, the game page says so. **Details**
+shows the error.
+
 ### Write translations into a game copy
 
 Some games load their text in ways load-time translation misses, and
-sometimes you want a copy that runs on its own, without RPGMrt's plugin.
+sometimes you want a copy that runs on its own, without RPGT's plugin.
 For those, tick **Write translations into a game copy** in the game page's
 **⋯** menu. The game then gets a full working copy with the translations
 written into its files. Untick it to go back. Switching keeps your
 translations and your saves; the **Play** button shows **Copying… N%** while
-it works. If you changed data files in the copy yourself, RPGMrt asks once
+it works. If you changed data files in the copy yourself, RPGT asks once
 before going back to load-time translation and keeps your files in the copy's
 `.rpgmrt-backup/` folder.
 
@@ -108,7 +120,7 @@ before going back to load-time translation and keeps your files in the copy's
 A few games check their own text in code, and misbehave when it changes as
 they load. For those, tick **Translate on screen only** in the same **⋯**
 menu, just above the game copy choice. The game then keeps all of its
-original text in memory, and RPGMrt translates text only as it appears on
+original text in memory, and RPGT translates text only as it appears on
 screen. It uses the same translation file and thin working copy, and Auto fix
 works as usual. Switching to or from it is instant: nothing is copied or
 rebuilt, and your saves stay as they are. It can't be on together with
@@ -118,7 +130,7 @@ With neither ticked, the game is translated as it loads.
 
 To start every new game in a game copy, turn on **Write new games into a game
 copy** under **Settings → Playing games**. Each game remembers its own choice.
-Games translated before RPGMrt 1.1 keep their full copy until you change them.
+Games translated before RPGT 1.1 keep their full copy until you change them.
 Engines other than MV and MZ always use a game copy.
 
 ## 5. Play
@@ -136,8 +148,7 @@ order (menus and the database first, then the maps near the start), and new
 lines appear as the game redraws its text. See
 [Play while translating](live-translation.md).
 
-Your existing saves are copied into the working copy when it is created. See
-[Saves](saves.md).
+The working copy starts with your existing saves. See [Saves](saves.md).
 
 ### Lines Translate couldn't do
 
@@ -157,8 +168,8 @@ runs; see [Switching models](live-translation.md#switching-models).
 ## 6. Fix a line
 
 - **While playing:** leave **Auto fix** on (beside **Translate** on the game
-  page; it uses **Active Translation Monitoring**, Settings → Playing games). Untranslated text you see is translated, together with the rest of
-  that map or menu, and switches on screen within a few seconds. Lines that
+  page; it uses **Active Translation Monitoring**, Settings → Playing games). Untranslated text you see is translated (in MV and MZ games, together with
+  the rest of that map or menu) and switches on screen within a few seconds. Lines that
   failed before are retried with the selected model. The **Auto fixed** and
   **Queued** tiles count its work (hover **Auto fixed** for this session),
   and Activity lists anything it couldn't translate. See
@@ -172,15 +183,15 @@ A reviewed or hand-edited line is never replaced by a later Translate.
 
 ## 7. Share your translation
 
-To share your translation, copy the translation file
+To share the translation of an MV or MZ game, copy the translation file
 (`rpgmrt-translation.<source>-<target>.json`) from beside your `Game.exe`
 into the other copy of the game, next to its `Game.exe`. That file is the
-whole translation, in both modes; it holds no game files. When RPGMrt next
+whole translation, in both modes; it holds no game files. When RPGT next
 scans or opens that game, it takes the file in: its lines go into the cache
 (Activity says *"Translation file found beside the game: N lines taken in"*),
 and any line you edited or reviewed yourself is kept.
 
-Older `.rpgmrt` packs can still be read with `rpgmrt pack import` for one
+Older `.rpgmrt` packs can still be read with `rpgt pack import` for one
 more release. See [The translation file](translation-file.md).
 
 ## If something goes wrong
@@ -189,12 +200,5 @@ more release. See [The translation file](translation-file.md).
   errors and app events.
 - [Game boot diagnostics](boot-check.md) covers game errors at start-up.
 - [Platforms](platforms.md) covers Proton, gamescope and GPU choice.
-- **Run Diagnostics** in the game page's ▾ menu lets the game play itself
-  for up to 20 minutes and saves a report of how text escaped translation.
-  The report holds no game text, and you choose whether to share it; a
-  detailed issue log with the text stays on this PC. From the command line,
-  `rpgmrt diagnose <game>` does the same: it plays from New Game like a player,
-  then sweeps the maps it never reached. See
-  [Coverage diagnostic reports](diagnostic-reports.md).
 - [System check](platforms.md#system-check) and the
   [install guide](install-guide.md) cover missing software.

@@ -40,6 +40,8 @@ var RPGMrtLoadTime = (function () {
     var PLUGIN_NAME = "RPGMrtLoadTime";
     var EARLY_NAME = "RPGMrtLoadTimeEarly";
     var FORMAT_VERSION = 1;
+    // Also enforced by the Rust translation file reader and writer.
+    var TRANSLATION_LIMIT = 256 * 1024 * 1024;
     var LOG_FILE = "rpgmrt-loadtime.jsonl";
     var scope = typeof window !== "undefined" ? window : globalThis;
 
@@ -338,10 +340,49 @@ var RPGMrtLoadTime = (function () {
         return parsed;
     }
 
+    function readTranslationText(fs, file) {
+        var fd = fs.openSync(file, "r");
+        function tooLarge() {
+            var error = new Error("The translation file is larger than the 256 MiB limit.");
+            error.code = "RPGT_TRANSLATION_SIZE";
+            return error;
+        }
+        try {
+            var size = fs.fstatSync(fd).size;
+            if (size > TRANSLATION_LIMIT) { throw tooLarge(); }
+            var BufferType = require("buffer").Buffer;
+            // Old MV builds ship an NW.js version without Buffer.alloc.
+            function buffer(length) {
+                return BufferType.alloc ? BufferType.alloc(length) : new BufferType(length);
+            }
+            var bytes = buffer(size);
+            var used = 0;
+            while (used < size) {
+                var count = fs.readSync(fd, bytes, used, size - used, null);
+                if (!count) { break; }
+                used += count;
+            }
+            if (used !== size || fs.readSync(fd, buffer(1), 0, 1, null)) {
+                if (size === TRANSLATION_LIMIT && used === size) { throw tooLarge(); }
+                var changed = new Error("The translation file changed while it was being read.");
+                changed.code = "RPGT_TRANSLATION_SIZE";
+                throw changed;
+            }
+            return bytes.toString("utf8");
+        } finally {
+            fs.closeSync(fd);
+        }
+    }
+
     function readTranslation(fs, list, log) {
         for (var i = 0; i < list.length; i++) {
             var raw;
-            try { raw = fs.readFileSync(list[i], "utf8"); } catch (e) { continue; }
+            try { raw = readTranslationText(fs, list[i]); }
+            catch (e) {
+                if (e.code !== "RPGT_TRANSLATION_SIZE") { continue; }
+                log({ kind: "error", message: String(e.message) });
+                return null;
+            }
             try {
                 var parsed = parseTranslation(raw);
                 parsed.__path = list[i];
@@ -400,7 +441,7 @@ var RPGMrtLoadTime = (function () {
             if (now === stamp) { return false; }
             stamp = now;
             var next;
-            try { next = parseTranslation(fs.readFileSync(file, "utf8")); }
+            try { next = parseTranslation(readTranslationText(fs, file)); }
             catch (e) {
                 if (!failed) { log({ kind: "error", message: "live: " + String(e && e.message) }); }
                 failed = true;

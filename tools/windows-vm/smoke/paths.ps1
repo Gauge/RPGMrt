@@ -1,8 +1,8 @@
 ﻿# Smoke checklist item 9: long paths, NTFS name rules and Unicode name
 # aliases. Builds three copies of an MV sample under C:\games-paths
-# and runs `rpgmrt translate` and `rpgmrt launch --check` on each.
-# Usage: paths.ps1 -Rpgmrt <rpgmrt.exe> -Game <MV game folder>
-param([Parameter(Mandatory)] [string] $Rpgmrt, [Parameter(Mandatory)] [string] $Game,
+# and runs `rpgt translate` and `rpgt launch --check` on each.
+# Usage: paths.ps1 -Rpgt <rpgt.exe> -Game <MV game folder>
+param([Parameter(Mandatory)] [string] $Rpgt, [Parameter(Mandatory)] [string] $Game,
       [string] $Only = '')   # 'long' runs only the long-path case; '' runs all
 $ErrorActionPreference = 'Continue'
 $env:RUST_BACKTRACE = '0'
@@ -14,10 +14,10 @@ New-Item -ItemType Directory -Force $root | Out-Null
 
 function Run([string] $label, [string] $dir) {
     "=== $label ($($dir.Length) chars)"
-    $out = & $Rpgmrt translate $dir *>&1 | Out-String -Width 220
+    $out = & $Rpgt translate $dir *>&1 | Out-String -Width 220
     ($out -split "`n" | Select-String -Pattern 'trailing|case|differ|name|alias|Unicode|Working copy|exit|Error' | Select-Object -First 12) -join "`n"
     "translate exit=$LASTEXITCODE"
-    & $Rpgmrt launch --check --seconds 5 $dir *>&1 | Select-Object -Last 4 | Out-String -Width 220
+    & $Rpgt launch --check --seconds 5 $dir *>&1 | Select-Object -Last 4 | Out-String -Width 220
     "launch --check exit=$LASTEXITCODE"
 }
 

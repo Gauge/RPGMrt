@@ -1,7 +1,7 @@
 mod pin;
-use rpgmrt::cache::{location_key, TranslationCache};
-use rpgmrt::extract::Seg;
-use rpgmrt::rpgmaker::text_key;
+use rpgt::cache::{location_key, TranslationCache};
+use rpgt::extract::Seg;
+use rpgt::rpgmaker::text_key;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -22,7 +22,7 @@ impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "rpgmrt-pack-{}-{}",
+            "rpgt-pack-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -109,7 +109,7 @@ fn audit_refuses_vx_ace_pack_export() {
 
 fn cli(home: &Path, action: &[&str], game: &Path, file: Option<&Path>, input: &str) -> Output {
     pin::copy_mode(home);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rpgmrt"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rpgt"));
     command
         .env("RPGMRT_HOME", home)
         .args(action)

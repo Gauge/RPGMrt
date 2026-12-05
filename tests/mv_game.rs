@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn rpgmrt(dir: &Path, command: &str, game: &Path) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+fn rpgt(dir: &Path, command: &str, game: &Path) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .env("RPGMRT_HOME", dir.join("home"))
         .arg(command)
         .arg(game)
@@ -20,7 +20,7 @@ fn rpgmrt(dir: &Path, command: &str, game: &Path) -> String {
 }
 
 fn make_mv(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("rpgmrt-mv-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpgt-mv-{tag}-{}", std::process::id()));
     let game = dir.join("Fixture");
     fs::create_dir_all(game.join("www/js")).unwrap();
     fs::create_dir_all(game.join("www/data")).unwrap();
@@ -50,7 +50,7 @@ fn mv_www_game_end_to_end_scan() {
     )
     .unwrap();
 
-    let stdout = rpgmrt(&dir, "scan", &game);
+    let stdout = rpgt(&dir, "scan", &game);
     assert!(stdout.contains("Engine:  MV"), "{stdout}");
     let has = |file: &str, n: &str| {
         stdout
@@ -78,23 +78,23 @@ fn mv_wrapped_data_injection_keeps_one_assignment() {
         r#"{"source_language":"Japanese","target_language":"English"}"#,
     )
     .unwrap();
-    let key = rpgmrt::rpgmaker::text_key("テストマップ");
+    let key = rpgt::rpgmaker::text_key("テストマップ");
     fs::write(
         dir.join("home/cache/japanese_english.json"),
         serde_json::json!({key: "Test map"}).to_string(),
     )
     .unwrap();
 
-    let stdout = rpgmrt(&dir, "inject", &game);
+    let stdout = rpgt(&dir, "inject", &game);
     assert!(stdout.contains("Applied 1 string(s)"), "{stdout}");
     let copy = dir.join("home/games/Fixture.english").join(rel);
     let rewritten = fs::read_to_string(&copy).unwrap();
     assert!(rewritten.starts_with("var Map001 = {"), "{rewritten}");
-    let (data, var_name) = rpgmrt::engine::mvmz::data::load_data_file(&copy).unwrap();
+    let (data, var_name) = rpgt::engine::mvmz::data::load_data_file(&copy).unwrap();
     assert_eq!(var_name.as_deref(), Some("Map001"));
     assert_eq!(data["displayName"], "Test map");
     assert_eq!(fs::read_to_string(game.join(rel)).unwrap(), raw);
-    rpgmrt(&dir, "inject", &game);
+    rpgt(&dir, "inject", &game);
     assert_eq!(fs::read_to_string(copy).unwrap(), rewritten);
 
     fs::remove_dir_all(&dir).unwrap();
@@ -102,7 +102,7 @@ fn mv_wrapped_data_injection_keeps_one_assignment() {
 
 #[test]
 fn retired_scan_settings_are_absent_from_defaults_and_legacy_configs_load() {
-    let defaults = rpgmrt::config::defaults();
+    let defaults = rpgt::config::defaults();
     assert!(!defaults.contains_key("translate_comments"));
     assert!(!defaults.contains_key("translate_inert_params"));
 
@@ -116,13 +116,13 @@ fn retired_scan_settings_are_absent_from_defaults_and_legacy_configs_load() {
                          {"code":401,"parameters":["A line of dialogue."]}]}"#;
     fs::write(game.join("www/data/Map001.json"), map).unwrap();
 
-    let stdout = rpgmrt(&dir, "scan", &game);
+    let stdout = rpgt(&dir, "scan", &game);
     assert!(
         stdout.contains("Translatable strings: 1 total, 1 unique"),
         "{stdout}"
     );
     assert!(
-        !stdout.contains(rpgmrt::flow::SOURCE_NOT_DETECTED),
+        !stdout.contains(rpgt::flow::SOURCE_NOT_DETECTED),
         "{stdout}"
     );
     assert_eq!(

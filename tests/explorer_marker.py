@@ -25,7 +25,7 @@ class ExplorerMarkerTest(unittest.TestCase):
         environment = dict(line.split("=", 1) for line in result.stdout.splitlines())
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
             self.assertNotIn(name, environment)
-        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/tmp/rpgmrt-runtime")
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/tmp/rpgt-runtime")
         self.assertEqual(environment["PULSE_SERVER"], "unix:/dev/null")
         self.assertEqual(environment["PIPEWIRE_REMOTE"], "/dev/null")
         self.assertEqual(environment["ALSA_CONFIG_PATH"], "/dev/null")

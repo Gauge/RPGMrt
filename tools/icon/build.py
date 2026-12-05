@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build the RPGMrt app icon from the approved concept
+"""Build the RPGT app icon from the approved concept
 (the concept drawing, at its 120% tome option).
 
 Writes:
-  assets/rpgmrt.svg              master, no font dependency, no filters
-  assets/icons/rpgmrt-N.png      N = 16 24 32 48 64 128 256
-  assets/rpgmrt.ico              16 24 32 48 64 256
+  assets/rpgt.svg              master, no font dependency, no filters
+  assets/icons/rpgt-N.png      N = 16 24 32 48 64 128 256
+  assets/rpgt.ico              16 24 32 48 64 256
 
 256-48 px are rendered from the master. 32, 24 and 16 px are drawn on
 their own pixel grids by tools/icon/small.py, over the master's background.
@@ -64,7 +64,7 @@ def master(hira, latin):
         for t in ("translate(37 22)", "translate(91 22) scale(-1 1)",
                   "translate(37 104) scale(1 -1)", "translate(91 104) scale(-1 -1)"))
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <!-- RPGMrt app icon, the "tome of tongues".
+  <!-- RPGT app icon, the "tome of tongues".
        Built by tools/icon/build.py. The あ and A are outlines from Noto Sans CJK JP
        Black (Noto Sans JP), SIL Open Font License 1.1; see THIRD-PARTY-LICENSES. -->
   <defs>
@@ -111,7 +111,7 @@ def svg_viewbox(path):
 
 def main():
     font = sys.argv[1] if len(sys.argv) > 1 else FONT
-    svg = ROOT / "assets/rpgmrt.svg"
+    svg = ROOT / "assets/rpgt.svg"
     svg.write_text(master(*outlines(font)), encoding="utf-8")
     out = ROOT / "assets/icons"
     out.mkdir(exist_ok=True)
@@ -127,11 +127,11 @@ def main():
         for size in TUNED:
             images[size] = small.draw(size, render(tmp.name, size))
     for size, image in images.items():
-        image.save(out / f"rpgmrt-{size}.png", optimize=True)
+        image.save(out / f"rpgt-{size}.png", optimize=True)
     # Pillow writes every size given in `sizes` from the largest image unless
     # each size has its own frame; append_images supplies the tuned ones.
     big = images[256]
-    big.save(ROOT / "assets/rpgmrt.ico", format="ICO", sizes=[(s, s) for s in ICO],
+    big.save(ROOT / "assets/rpgt.ico", format="ICO", sizes=[(s, s) for s in ICO],
              append_images=[images[s] for s in ICO if s != 256])
 
 

@@ -1,7 +1,7 @@
 # Translator connections
 
 The Translator page selects a single service and model for the whole app.
-Self Host uses the models managed by RPGMrt. Local checks for AI services
+Self Host uses the models managed by RPGT. Local checks for AI services
 already running on this computer. External lets you save OpenAI-compatible
 services on your network or on the internet.
 
@@ -19,9 +19,9 @@ stops scheduling new probes. Each result can prefill a new connection. Local
 and network discovery bypass proxies and ignore redirects.
 
 **Add connection** takes a name, address, API key if required, and optional
-model and price. **Test and save** sends a short synthetic completion. RPGMrt
+model and price. **Test and save** sends a short synthetic completion. RPGT
 stores the key through Secret Service on Linux or Credential Manager on
-Windows. If the keychain is unavailable, RPGMrt shows a message and keeps
+Windows. If the keychain is unavailable, RPGT shows a message and keeps
 the key in memory for that process. Re-enter the key to use the connection
 again after the app exits. Choose **Use** to switch to a saved connection.
 
@@ -34,7 +34,7 @@ alias. Pick that exact alias, then choose **Test and save**. The active
 translator is shown as **Local** because its address is loopback. The Local
 discovery table checks only standard ports, so a forwarded service on a custom
 port will not appear there. Saved credentials use the OS keychain described
-above. For a headless test, `rpgmrt models --pair Japanese:English test connection`
+above. For a headless test, `rpgt models --pair Japanese:English test connection`
 uses the active saved connection and reads its key from the keychain.
 
 A model list can include aliases for models that are not currently running.
@@ -54,7 +54,7 @@ summary reports the observed concurrency, token usage, and failed or partial
 lines. When you share a service, set the parallel request limit for your share
 of its available slots.
 
-A loopback forward can carry game text to another computer. RPGMrt classifies
+A loopback forward can carry game text to another computer. RPGT classifies
 the connection by its configured address and cannot identify the far end of
 a tunnel, so the off-computer indicator does not warn about this route.
 
@@ -69,10 +69,10 @@ tokens for lines without usable cached translations. The estimate counts
 roughly four UTF-8 bytes per token, with allowances for the system prompt
 and JSON framing. If the connection has a price, the estimate also shows
 USD. Context, model tokenization, reasoning tokens and retries can change the
-bill. RPGMrt has no price database.
+bill. RPGT has no price database.
 
 A 429 response pauses the job with **Waiting for rate limit** in progress
-and Activity. RPGMrt uses the service's `Retry-After` when present and
+and Activity. RPGT uses the service's `Retry-After` when present and
 backs off otherwise. It stops retrying if the requested wait exceeds 60
 seconds or the request timeout. A service refusal shows **the service
 refused this line** and leaves the line eligible for a later Translate.

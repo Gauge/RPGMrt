@@ -1,13 +1,13 @@
 # Code of Conduct
 
-RPGMrt is a shared project. Everyone who takes part in its issues, pull
+RPGT is a shared project. Everyone who takes part in its issues, pull
 requests, discussions and reviews is expected to follow this code.
 
 ## Expected behaviour
 
 - Be respectful and constructive. Critique ideas and code, never people.
 - Assume good faith, and help newcomers find their way.
-- Keep discussions on topic: RPGMrt, its use and its development.
+- Keep discussions on topic: RPGT, its use and its development.
 - Do not post game text, game files or other copyrighted content. Describe
   problems in your own words, or reproduce them with a synthetic example.
 
@@ -25,7 +25,7 @@ Report a problem through GitHub: use **Report content** on the comment, issue
 or pull request concerned, or GitHub's abuse form
 (<https://github.com/contact/report-abuse>). To reach the maintainers
 privately, open a private report through the repository's security advisory
-form (<https://github.com/Gauge/RPGMrt/security/advisories/new>) and say that
+form (<https://github.com/Gauge/RPGT/security/advisories/new>) and say that
 it is a conduct report. Reports are handled confidentially.
 
 ## Enforcement

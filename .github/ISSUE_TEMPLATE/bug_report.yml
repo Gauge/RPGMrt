@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in RPGMrt doesn't work as documented.
+description: Something in RPGT doesn't work as documented.
 labels: [bug]
 body:
   - type: markdown
@@ -12,8 +12,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: RPGMrt version
-      description: The output of `rpgmrt --version`, or the version in the status bar.
+      label: RPGT version
+      description: The output of `rpgt --version`, or the version in the status bar.
       placeholder: "1.0.0+abc1234"
     validations:
       required: true
@@ -38,7 +38,7 @@ body:
     id: gpu
     attributes:
       label: GPU
-      description: The output of `rpgmrt hardware` is enough, or "none / CPU only".
+      description: The output of `rpgt hardware` is enough, or "none / CPU only".
   - type: dropdown
     id: engine
     attributes:
@@ -77,7 +77,7 @@ body:
       label: Activity log
       description: |
         Open **Activity**, filter to the relevant events and use **Copy**, or run
-        `rpgmrt activity --show last`. **Remove any game text before pasting.**
+        `rpgt activity --show last`. **Remove any game text before pasting.**
       render: text
   - type: checkboxes
     id: checks

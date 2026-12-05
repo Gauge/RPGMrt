@@ -29,7 +29,7 @@ sys.path.insert(0, "tools")
 from boot_check_support import Marker, describe_env, headless_env, isolated, model
 
 parser = argparse.ArgumentParser(description="Compare working-copy boots and confirm failures against the original release")
-parser.add_argument("--bin", default="target/debug/rpgmrt")
+parser.add_argument("--bin", default="target/debug/rpgt")
 parser.add_argument("--proton")
 parser.add_argument("--existing-home", type=Path,
                     help="Boot existing working copies from this RPGMRT_HOME without translating them")
@@ -171,7 +171,7 @@ def instrument_original(game):
             raise ValueError("Original plugin list could not be instrumented")
         plugins = json.loads(match[2])
         plugins.insert(0, {"name": "RPGMrtBootGuard", "status": True,
-                           "description": "RPGMrt game boot diagnostics", "parameters": {}})
+                           "description": "RPGT game boot diagnostics", "parameters": {}})
         (js / "plugins").mkdir(exist_ok=True)
         shutil.copyfile("assets/RPGMrtBootGuard.js", js / "plugins/RPGMrtBootGuard.js")
         source.write_text(match[1] + json.dumps(plugins, ensure_ascii=True) + match[3], encoding="utf-8")

@@ -11,9 +11,9 @@ __pycache__/
 
 # Release artifacts (tools/release.sh writes them under target/, but a copied
 # or downloaded archive must never be committed).
-rpgmrt-*.tar.gz
-rpgmrt-*.zip
-rpgmrt-*-SHA256SUMS
+rpgt-*.tar.gz
+rpgt-*.zip
+rpgt-*-SHA256SUMS
 
 # Scratch output from developer tools. cargo run and cargo test keep their
 # dev home in target/dev-home, and the Windows gate its Wine prefix in

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- RPGT app icon, the "tome of tongues".
+       Built by tools/icon/build.py. The あ and A are outlines from Noto Sans CJK JP
+       Black (Noto Sans JP), SIL Open Font License 1.1; see THIRD-PARTY-LICENSES. -->
+  <defs>
+    <radialGradient id="wine" cx=".5" cy=".42" r=".75"><stop offset="0" stop-color="#8a2f3c"/><stop offset="1" stop-color="#3c0f1a"/></radialGradient>
+    <linearGradient id="leather" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f4a7a"/><stop offset="1" stop-color="#172645"/></linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6ead0"/><stop offset="1" stop-color="#e3cfa0"/></linearGradient>
+    <clipPath id="r"><rect width="128" height="128" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="128" height="128" fill="url(#wine)"/>
+    <g transform="translate(64 64) scale(1.2) translate(-64 -64)">
+      <!-- The concept's hard drop shadow (dx 2, dy 3, no blur, 60%) as a plain shape:
+           the page and cover outlines moved by (2, 3), painted once. -->
+      <path d="M38 21h60a5 5 0 0 1 5 5v84a5 5 0 0 1-5 5H38a5 5 0 0 1-5-5V26a5 5 0 0 1 5-5zM34 19h60a5 5 0 0 1 5 5v84a5 5 0 0 1-5 5H34a5 5 0 0 1-5-5V24a5 5 0 0 1 5-5z" fill="#120a10" fill-opacity=".6"/>
+      <rect x="31" y="18" width="70" height="94" rx="5" fill="url(#page)"/>
+      <rect x="27" y="16" width="70" height="94" rx="5" fill="url(#leather)"/>
+      <rect x="27" y="16" width="8" height="94" fill="#0e1830" fill-opacity=".6"/>
+      <g transform="translate(37 22)"><path d="M0 0h14l-3 3H3v8l-3 3z" fill="#d9b65a"/><circle cx="5" cy="5" r="2" fill="#f2d68a"/></g>
+      <g transform="translate(91 22) scale(-1 1)"><path d="M0 0h14l-3 3H3v8l-3 3z" fill="#d9b65a"/><circle cx="5" cy="5" r="2" fill="#f2d68a"/></g>
+      <g transform="translate(37 104) scale(1 -1)"><path d="M0 0h14l-3 3H3v8l-3 3z" fill="#d9b65a"/><circle cx="5" cy="5" r="2" fill="#f2d68a"/></g>
+      <g transform="translate(91 104) scale(-1 -1)"><path d="M0 0h14l-3 3H3v8l-3 3z" fill="#d9b65a"/><circle cx="5" cy="5" r="2" fill="#f2d68a"/></g>
+      <circle cx="64" cy="63" r="24" fill="none" stroke="#d9b65a" stroke-width="3"/>
+      <path d="M56.22 44.14 52.79 44.05C52.81 44.49 52.77 45.08 52.72 45.52C52.46 47.88 52.08 50.93 52.08 53.73C52.08 57.2 52.74 60.55 53.43 62.53L56.48 61.63C55.71 59.34 55.08 56.96 55.08 53.13C55.08 50.56 55.43 47.57 55.89 45.41C55.98 45.04 56.07 44.64 56.22 44.14ZM52.08 46.4C50.52 46.4 48.59 46.2 47.79 46.09L47.88 49.13C48.98 49.17 50.7 49.28 51.97 49.28C55.32 49.28 60.09 48.98 63.04 48.43L63.02 45.37C59.45 46.25 56.44 46.4 52.08 46.4ZM61.76 49.99 58.53 49.22C58.49 49.77 58.31 50.91 58.13 51.44C57.32 54.19 56 55.91 54.59 57.25C53.29 58.5 51.8 59.29 50.79 59.29C50.13 59.29 49.91 58.96 49.91 58.35C49.91 57.16 51.25 55.25 53.29 54.23C54.33 53.75 55.89 53.18 57.98 53.18C60.8 53.18 62.27 54.59 62.27 56.32C62.27 58.11 60.95 60.31 56.55 60.79L58.31 63.58C63.88 62.75 65.57 59.58 65.57 56.48C65.57 52.85 62.29 50.47 58.22 50.47C56.44 50.47 54.61 50.82 53.18 51.33C49.55 52.61 46.78 55.93 46.78 59.07C46.78 61.52 48.26 62.53 49.95 62.53C52.04 62.53 54.04 61.49 55.49 60.44C57.45 59.05 59.76 56.13 60.99 52.21C61.15 51.68 61.57 50.45 61.76 49.99Z" fill="#f2d68a" fill-opacity=".6"/>
+      <path d="M59.21 76H63.94L66.36 66.33C66.86 64.4 67.38 62.14 67.84 60.11H67.95C68.47 62.09 68.96 64.4 69.48 66.33L71.9 76H76.79L70.78 56.63H65.22ZM63.29 71.55H72.65V67.97H63.29Z" fill="#f2d68a"/>
+    </g>
+  </g>
+</svg>

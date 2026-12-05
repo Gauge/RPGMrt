@@ -16,7 +16,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("rpgmrt-boot-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rpgt-boot-{name}-{}", std::process::id()));
         let game = root.join("Synthetic");
         let fixture = Self { root, game };
         fixture.write(
@@ -74,7 +74,7 @@ impl Fixture {
         let mut path = vec![self.root.join("bin")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         pin::copy_mode(&self.root.join("home"));
-        Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(args)
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("RPGMRT_HOME", self.root.join("home"))
@@ -187,7 +187,7 @@ fn boot_guard_reports_corrupted_encryption_and_both_entry_points_repair_the_copy
         .output()
         .unwrap();
     assert_success(run);
-    let error_log = copy.join(rpgmrt::runner::GAME_ERRORS);
+    let error_log = copy.join(rpgt::runner::GAME_ERRORS);
     let broken = fs::read_to_string(&error_log).unwrap();
     assert_eq!(
         broken
@@ -346,7 +346,7 @@ fn boot_guard_reports_corrupted_encryption_and_both_entry_points_repair_the_copy
         stdout.contains("did not reach its first playable scene"),
         "{stdout}"
     );
-    let log = fs::read_to_string(copy.join(rpgmrt::runner::GAME_ERRORS)).unwrap();
+    let log = fs::read_to_string(copy.join(rpgt::runner::GAME_ERRORS)).unwrap();
     assert!(log.contains("\"code\":42"));
     assert!(!log.contains("fake runtime stderr"));
     let launch_log = fs::read_to_string(copy.join("translator_launch.log")).unwrap();
@@ -367,7 +367,7 @@ fn popup_guard_preserves_dialogs_and_limits_repeated_console_errors() {
     let copy = fixture.copy();
     fs::write(
         copy.join("js/plugins/TranslatorTextFit.js"),
-        r#"module.exports = () => console.warn("RPGMrt internal warning");"#,
+        r#"module.exports = () => console.warn("RPGT internal warning");"#,
     )
     .unwrap();
     assert_success(
@@ -379,7 +379,7 @@ fn popup_guard_preserves_dialogs_and_limits_repeated_console_errors() {
             .output()
             .unwrap(),
     );
-    let error_log = copy.join(rpgmrt::runner::GAME_ERRORS);
+    let error_log = copy.join(rpgt::runner::GAME_ERRORS);
     let log = fs::read_to_string(&error_log).unwrap();
     let rows: Vec<Value> = log
         .lines()
@@ -435,7 +435,7 @@ fn popup_guard_preserves_dialogs_and_limits_repeated_console_errors() {
         assert_eq!(row["path"], "js/plugins/Next.js");
     }
     assert!(log.contains("Leave the game?"));
-    assert!(!log.contains("RPGMrt internal warning"));
+    assert!(!log.contains("RPGT internal warning"));
 
     let fatal = Command::new("node")
         .arg("boot_guard.js")
@@ -476,7 +476,7 @@ fn injected_diagnostics_localize_stock_dom_and_preserve_resource_paths() {
         ("Error", "Fallo compartido"),
     ] {
         cache.insert(
-            rpgmrt::rpgmaker::text_key(source),
+            rpgt::rpgmaker::text_key(source),
             json!({"t":answer,"meta":{"pass":"manual","reviewed":true}}),
         );
     }
@@ -569,7 +569,7 @@ fn boot_check_reports_an_alert_without_printing_its_text_or_failing() {
         "{stdout}"
     );
     assert!(!stdout.contains("Boot message #1?"), "{stdout}");
-    let log = fs::read_to_string(fixture.copy().join(rpgmrt::runner::GAME_ERRORS)).unwrap();
+    let log = fs::read_to_string(fixture.copy().join(rpgt::runner::GAME_ERRORS)).unwrap();
     assert!(log.contains("Boot message #1?"));
     assert!(!log.contains(r#""kind":"crash""#));
     let saved = fixture.saved_activity("gameplay");
@@ -607,7 +607,7 @@ exit 0
     );
     assert_success(output);
     let copy = fixture.copy();
-    let log_path = copy.join(rpgmrt::runner::GAME_ERRORS);
+    let log_path = copy.join(rpgt::runner::GAME_ERRORS);
     let launch_log = fs::read_to_string(copy.join("translator_launch.log")).unwrap();
     let game_log = fs::read_to_string(&log_path).unwrap();
     assert!(
@@ -671,7 +671,7 @@ fn gamescope_fill_flag_enters_and_restores_nwjs_fullscreen() {
                 .output()
                 .unwrap(),
         );
-        let log = fs::read_to_string(fixture.root.join(rpgmrt::runner::GAME_ERRORS)).unwrap();
+        let log = fs::read_to_string(fixture.root.join(rpgt::runner::GAME_ERRORS)).unwrap();
         assert!(log.contains("Boot diagnostics ready"), "{log}");
         assert!(!log.contains("console_error"), "{log}");
     }

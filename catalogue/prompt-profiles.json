@@ -331,7 +331,7 @@
       "batch_output_multiplier": 4,
       "translation_only": true,
       "endpoint_model_markers": ["hy-mt3"],
-      "system_prompt": "Translate {src} to {tgt}. Not sent: the request block below replaces RPGMrt's instructions.",
+      "system_prompt": "Translate {src} to {tgt}. Not sent: the request block below replaces RPGT's instructions.",
       "sampling": {
         "temperature": 0.7,
         "top_p": 0.6,
@@ -570,7 +570,7 @@
         "improve": "native"
       },
       "translation_only": true,
-      "system_prompt": "Translate {src} to {tgt}. Not sent: the request block below replaces RPGMrt's instructions.",
+      "system_prompt": "Translate {src} to {tgt}. Not sent: the request block below replaces RPGT's instructions.",
       "sampling": {
         "temperature": 0.0,
         "top_p": 1.0,
@@ -620,7 +620,7 @@
         "improve": "native"
       },
       "translation_only": true,
-      "system_prompt": "Translate {src} to {tgt}. Not sent: the request block below replaces RPGMrt's instructions.",
+      "system_prompt": "Translate {src} to {tgt}. Not sent: the request block below replaces RPGT's instructions.",
       "sampling": {
         "temperature": 0.0,
         "top_p": 1.0,

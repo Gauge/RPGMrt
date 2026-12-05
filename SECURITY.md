@@ -6,10 +6,10 @@ Please report security problems **privately**, not in a public issue.
 
 Use GitHub's private vulnerability reporting: open the repository's
 **Security** tab and choose **Report a vulnerability**
-(<https://github.com/Gauge/RPGMrt/security/advisories/new>). Only the
+(<https://github.com/Gauge/RPGT/security/advisories/new>). Only the
 maintainers can see the report. Include:
 
-- the RPGMrt version (`rpgmrt --version`) and your operating system;
+- the RPGT version (`rpgt --version`) and your operating system;
 - what an attacker can do, and what they need first (a crafted game folder,
   a malicious model server, a crafted translation pack, local access, …);
 - steps or a minimal synthetic reproduction. **Do not attach commercial game
@@ -23,15 +23,15 @@ before disclosing publicly.
 
 Only the latest release receives security fixes.
 
-## What RPGMrt touches
+## What RPGT touches
 
-These are the parts of the system RPGMrt can reach, and the best places to
+These are the parts of the system RPGT can reach, and the best places to
 look for problems:
 
 - **API keys.** Keys for translation services are stored in the operating
   system's keychain (Secret Service on Linux, Credential Manager on Windows)
   and are never written to `config.json` or to logs.
-- **Network.** RPGMrt only connects to the translator you chose, the standard
+- **Network.** RPGT only connects to the translator you chose, the standard
   local AI ports on this computer, a private-network scan when you press
   **Scan network**, and pinned download addresses for catalogue models,
   the llama.cpp server and, on Windows, Microsoft's Visual C++ runtime files. There are no update checks and no telemetry uploads.
@@ -41,16 +41,16 @@ look for problems:
   model answer that could change game code or data structure is a bug.
 - **Translation files** and **translation packs** (`.rpgmrt` files) from other
   people are untrusted input, parsed and validated before use.
-- **Running games.** RPGMrt runs game executables you chose (natively, or
+- **Running games.** RPGT runs game executables you chose (natively, or
   through Proton on Linux), from a working copy in its data folder. Games run
-  with your user's permissions; RPGMrt does not sandbox normal play. In the
+  with your user's permissions; RPGT does not sandbox normal play. In the
   original game's folder it writes only its
   [translation file](docs/translation-file.md).
-- **Diagnostics.** **Run Diagnostics** plays a disposable copy of the game. On
-  Linux it runs inside Bubblewrap with private network, mount, PID and IPC
-  namespaces and a read-only view of the host. A way for a game to escape that
-  sandbox, or to reach the network from it, is a security bug. On Windows the
-  disposable copy runs in a normal window without that isolation.
+- **Diagnostics.** The internal `rpgt diagnose` command plays a disposable copy
+  of the game. On Linux it runs inside Bubblewrap with private network, mount,
+  PID and IPC namespaces and a read-only view of the host. A way for a game to
+  escape that sandbox, or to reach the network from it, is a security bug. On
+  Windows the disposable copy runs in a normal window without that isolation.
 
 Out of scope: problems in the games themselves, in Proton, Wine, NW.js or
 llama.cpp (please report those upstream), and behaviour that needs an

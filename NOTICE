@@ -1,4 +1,4 @@
-RPGMrt
+RPGT
 Copyright (c) the RPGMrt contributors.
 Licensed under the MIT License; see LICENSE.
 
@@ -17,7 +17,7 @@ Fonts (SIL Open Font License 1.1)
   The full notices and the licence text are in assets/fonts/OFL.txt.
 
 App icon glyphs (SIL Open Font License 1.1)
-  The あ and A in the RPGMrt icon (assets/rpgmrt.svg, assets/rpgmrt.ico,
+  The あ and A in the RPGT icon (assets/rpgt.svg, assets/rpgt.ico,
   assets/icons/ and the window icon) are outlines converted from
   Noto Sans CJK JP Black, (c) 2014-2021 Adobe, with Reserved Font Name
   'Source'. The rest of the icon artwork is covered by LICENSE.
@@ -43,7 +43,7 @@ THIRD-PARTY-LICENSES
   would drift from Cargo.lock.
 
 CTranslate2 and SentencePiece
-  rpgmrt-ct2, the CPU translation engine in each release archive, is built
+  rpgt-ct2, the CPU translation engine in each release archive, is built
   from CTranslate2 4.9.1 (MIT) and SentencePiece 0.2.1 (Apache-2.0) with the
   third-party code they vendor. THIRD-PARTY-LICENSES has the licence texts.
 

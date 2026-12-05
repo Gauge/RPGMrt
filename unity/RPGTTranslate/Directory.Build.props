@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <!-- Keep every build product out of the source tree. -->
+    <BuildRoot>$(MSBuildThisFileDirectory)../../target/unity/</BuildRoot>
+    <BaseIntermediateOutputPath>$(BuildRoot)obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(BuildRoot)bin/$(MSBuildProjectName)/</BaseOutputPath>
+    <XUnityDir Condition="'$(XUnityDir)' == ''">$(BuildRoot)deps/xunity/BepInEx/</XUnityDir>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <LangVersion>13</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

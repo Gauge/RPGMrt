@@ -1,4 +1,4 @@
-// The game's own code reads original text in both runtime modes. RPGMrt
+// The game's own code reads original text in both runtime modes. RPGT
 // changes text only while it is prepared or drawn for the screen; a plugin
 // that resolves escape codes at boot (directly through
 // Window_Base.prototype.convertEscapeCharacters, or through a helper that
@@ -138,7 +138,7 @@ function makeEngine(kind) {
     return { g, drawn };
 }
 
-// A plugin loaded before RPGMrt's later entry: at Scene_Boot.start it
+// A plugin loaded before RPGT's later entry: at Scene_Boot.start it
 // resolves escape codes, directly and through a helper
 // with a window of its own, and compares the results with fixed values.
 function installBootPlugin(g) {

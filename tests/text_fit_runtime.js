@@ -249,7 +249,7 @@ const messageEngine = String.raw`
 // draw again. Prints both draws and skips the fixtures below.
 if (process.env.RPGMRT_AUTOFIX_DRAW) {
     const { rows, text } = JSON.parse(process.env.RPGMRT_AUTOFIX_DRAW);
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-autofix-draw-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-autofix-draw-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         const table = join(root, "rpgmrt-live.jsonl");
@@ -938,7 +938,7 @@ optionalFallbackFont().catch(error => {
 // A real append-only file with an MZ stub whose source objects persist across
 // polls. The engine is only asked to draw again when the test chooses to.
 {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-"));
     try {
         const table = join(root, "rpgmrt-live.jsonl");
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
@@ -1049,7 +1049,7 @@ optionalFallbackFont().catch(error => {
 // Show Text uses one raw key per 401 parameter, even when the engine renders
 // several parameters in one text state. Choice command names also stay raw.
 for (const mz of [false, true]) {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-rich-live-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-rich-live-"));
     try {
         const table = join(root, "rpgmrt-live.jsonl");
         const one = ["\\C[2]\\N[1]はここにいる。", "\\C[2]\\N[1] is here."];
@@ -1224,7 +1224,7 @@ for (const mz of [false, true]) {
 
 // An unknown version at boot must never start the reload timer.
 {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-version-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-version-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         fs.writeFileSync(join(root, "rpgmrt-live.jsonl"), '{"v":2}\n');
@@ -1242,7 +1242,7 @@ for (const mz of [false, true]) {
 
 // Older MV releases expose the Buffer constructor without the newer methods.
 {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-legacy-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-legacy-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         let poll;
@@ -1274,11 +1274,11 @@ for (const mz of [false, true]) {
     }
 }
 
-// Play events: written only while RPGMrt's session file exists; the map on
+// Play events: written only while RPGT's session file exists; the map on
 // each load (and the current one when a session starts), and each authored
 // line once while it has no live answer.
 {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-play-events-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-play-events-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         fs.mkdirSync(join(root, "www"));
@@ -1372,7 +1372,7 @@ for (const mz of [false, true]) {
 // answer without the player advancing, and what cannot be redrawn is
 // reported as a play event.
 for (const mz of [false, true]) {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-redraw-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-redraw-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         const table = join(root, "rpgmrt-live.jsonl");
@@ -1525,7 +1525,7 @@ for (const mz of [false, true]) {
 // in memory changed) refreshes every window on screen, also one whose
 // drawn text has no row of its own.
 for (const mz of [false, true]) {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-file-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-file-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         const setup = messageEngine + String.raw`
@@ -1583,7 +1583,7 @@ for (const mz of [false, true]) {
 // and nothing else: no backlog entry, no voice, no effect again. A page
 // with the custom code is not redrawn and is reported instead.
 for (const mz of [false, true]) {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-plugins-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-plugins-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         const table = join(root, "rpgmrt-live.jsonl");
@@ -1789,7 +1789,7 @@ console.log("TextFit fits an MZ message page with its own font size and x positi
 // English answers through the live table: each fits what the player sees,
 // at or above the 8 px floor, with no word dropped.
 for (const mz of [false, true]) {
-    const root = fs.mkdtempSync(join(tmpdir(), "rpgmrt-live-fit-"));
+    const root = fs.mkdtempSync(join(tmpdir(), "rpgt-live-fit-"));
     try {
         fs.writeFileSync(join(root, ".rpgmrt-source"), "");
         const table = join(root, "rpgmrt-live.jsonl");

@@ -5,25 +5,29 @@ the locked Cargo dependencies. Cargo runs offline, but the first run fetches the
 pinned CTranslate2 and SentencePiece sources with git. Install the Rust targets
 `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-gnu`, and populate the
 Cargo cache for both targets first. The packaging tools are
-Bash, awk, jq, diff, flock, tar, gzip, zip and the standard GNU core utilities. Install
-git, CMake, Ninja, a native C and C++ toolchain, and the MinGW-w64 x86-64 C and
-C++ compilers and binutils for the
-GNU Windows target. The Windows build uses MinGW's `windres` to embed the
+Bash, awk, jq, diff, flock, tar, gzip, zip, unzip, curl and the standard GNU core utilities. Install
+git, CMake, Ninja, a native C and C++ toolchain, the MinGW-w64 x86-64 C and
+C++ compilers and binutils for the GNU Windows target, and the pinned .NET SDK
+10.0.404 (`dotnet` on `PATH`; see [`tools/release/Containerfile`](../tools/release/Containerfile)).
+Run `unity/RPGTTranslate/build.sh fetch` once with network access to populate
+`target/unity/deps` before running `tools/release.sh`; `tools/release.sh` then
+runs `unity/RPGTTranslate/build.sh` offline to test and build `RPGTTranslate.dll`
+and stops if a plugin test fails. The Windows build uses MinGW's `windres` to embed the
 icon. Set `RPGMRT_WINDRES` to override the executable name.
 
 Use a Linux build host or target linker and sysroot with the oldest glibc
 version you plan to support. Inspect the archive's binary with
-`objdump -T rpgmrt` to determine its required glibc symbol versions.
+`objdump -T rpgt` to determine its required glibc symbol versions.
 
 The script writes these files under `target/release-artifacts/`:
 
 | File | Contents |
 | --- | --- |
-| `rpgmrt-<version>-linux-x86_64.tar.gz` | Release-profile binary, the `rpgmrt-ct2` CPU engine, README, install guide, MIT license, third-party notices, desktop entry and icons |
-| `rpgmrt-<version>-windows-x86_64.zip` | Release-profile Windows executable `rpgmrt.exe` with embedded icon, the `rpgmrt.com` console launcher, the `rpgmrt-ct2.exe` CPU engine, README, install guide, MIT license and third-party notices |
-| `rpgmrt-<version>-SHA256SUMS` | SHA-256 digest of each archive |
+| `rpgt-<version>-linux-x86_64.tar.gz` | Release-profile binary, the `rpgt-ct2` CPU engine, the `RPGTTranslate.dll` Unity plugin, README, install guide, MIT license, third-party notices, desktop entry and icons |
+| `rpgt-<version>-windows-x86_64.zip` | Release-profile Windows executable `rpgt.exe` with embedded icon, the `rpgt.com` console launcher, the `rpgt-ct2.exe` CPU engine, the `RPGTTranslate.dll` Unity plugin, README, install guide, MIT license and third-party notices |
+| `rpgt-<version>-SHA256SUMS` | SHA-256 digest of each archive |
 
-The archives use the version from `Cargo.toml`. The command `rpgmrt --version`
+The archives use the version from `Cargo.toml`. The command `rpgt --version`
 and the GUI status bar add the short Git commit hash when building in a Git
 checkout. Build from the commit you intend to ship.
 
@@ -42,23 +46,23 @@ commands. Run from the checkout with Wine available.
 version='<version>'
 repo="$PWD"
 artifacts="$repo/target/release-artifacts"
-(cd "$artifacts" && sha256sum -c "rpgmrt-$version-SHA256SUMS")
+(cd "$artifacts" && sha256sum -c "rpgt-$version-SHA256SUMS")
 
 scratch=$(mktemp -d "$repo/target/release-smoke.XXXXXXXX")
 mkdir "$scratch/home"
-tar -xzf "$artifacts/rpgmrt-$version-linux-x86_64.tar.gz" -C "$scratch"
-linux="$scratch/rpgmrt-$version-linux-x86_64/rpgmrt"
+tar -xzf "$artifacts/rpgt-$version-linux-x86_64.tar.gz" -C "$scratch"
+linux="$scratch/rpgt-$version-linux-x86_64/rpgt"
 RPGMRT_HOME="$scratch/home" "$linux" --version
 RPGMRT_HOME="$scratch/home" "$linux" hardware
 RPGMRT_HOME="$scratch/home" "$linux" models
 
-unzip -q "$artifacts/rpgmrt-$version-windows-x86_64.zip" -d "$scratch"
+unzip -q "$artifacts/rpgt-$version-windows-x86_64.zip" -d "$scratch"
 WINEPREFIX="$repo/target/wine-prefix" WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe=' \
-    WINEDEBUG=-all wine "$scratch/rpgmrt-$version-windows-x86_64/rpgmrt.com" --version
+    WINEDEBUG=-all wine "$scratch/rpgt-$version-windows-x86_64/rpgt.com" --version
 rm -rf -- "$scratch"
 ```
 
-`rpgmrt.com` is the console launcher; it runs `rpgmrt.exe` beside it, so the
+`rpgt.com` is the console launcher; it runs `rpgt.exe` beside it, so the
 Windows command checks both. Check that both version commands name the intended commit and that the Linux
 commands can enumerate hardware and the embedded model catalogue. Use
 [`tools/windows-gate.sh`](../tools/windows-gate.sh) for the broader Windows test
@@ -66,14 +70,14 @@ suite and Wine prefix setup.
 
 ## Publishing to the public repo
 
-The public repository, `https://github.com/Gauge/RPGMrt`, is published from
+The public repository, `https://github.com/Gauge/RPGT`, is published from
 release tags of this repository. It has its own history: each release is one
 commit of the exported tree, never a push of this repository's history.
 
 1. **Export the tag.** From a checkout of this repository:
 
    ```sh
-   tools/export-public.sh vX.Y.Z ../rpgmrt-public-vX.Y.Z
+   tools/export-public.sh vX.Y.Z ../rpgt-public-vX.Y.Z
    ```
 
    The script runs `git archive` on the tag, removes every path listed in the
@@ -92,18 +96,18 @@ commit of the exported tree, never a push of this repository's history.
    the clone's contents with the exported tree, keeping only its `.git`:
 
    ```sh
-   git clone https://github.com/Gauge/RPGMrt.git ../rpgmrt-public
-   cd ../rpgmrt-public
+   git clone https://github.com/Gauge/RPGT.git ../rpgt-public
+   cd ../rpgt-public
    git rm -rq --ignore-unmatch .
-   cp -a ../rpgmrt-public-vX.Y.Z/. .
+   cp -a ../rpgt-public-vX.Y.Z/. .
    git add -A
    git status --short   # review: only the expected changes
-   git commit -m "RPGMrt X.Y.Z"
+   git commit -m "RPGT X.Y.Z"
    git tag vX.Y.Z
    ```
 
-   The first publish is a single commit on an empty repository. Check that the
-   clone builds and passes the gate before pushing; the exported tree has no
+   Keep the clone's existing public history and tags. Check that the
+   clone builds and passes the gate before pushing. The exported tree has no
    Git metadata, so set `RPGMRT_BUILD_COMMIT` to the short commit the export
    printed when building from it outside the clone.
 
@@ -114,17 +118,17 @@ commit of the exported tree, never a push of this repository's history.
 
    ```sh
    artifacts=<private checkout>/target/release-artifacts
-   gh release create vX.Y.Z --repo Gauge/RPGMrt --title "RPGMrt X.Y.Z" \
+   gh release create vX.Y.Z --repo Gauge/RPGT --title "RPGT X.Y.Z" \
        --notes-file <release notes from CHANGELOG.md> \
-       "$artifacts/rpgmrt-X.Y.Z-linux-x86_64.tar.gz" \
-       "$artifacts/rpgmrt-X.Y.Z-windows-x86_64.zip" \
-       "$artifacts/rpgmrt-X.Y.Z-SHA256SUMS"
+       "$artifacts/rpgt-X.Y.Z-linux-x86_64.tar.gz" \
+       "$artifacts/rpgt-X.Y.Z-windows-x86_64.zip" \
+       "$artifacts/rpgt-X.Y.Z-SHA256SUMS"
    ```
 
    Verify the uploaded files against `SHA256SUMS` after the release is up.
 
-5. **Check the download page**, <https://gauge.github.io/RPGMrt/>. The
+5. **Check the download page**, <https://gauge.github.io/RPGT/>. The
    `Download page` workflow publishes `site/` again for each release and links
-   the new packages. It finds them by the end of their names
-   (`tools/site_release.py`), so keep the `-windows-x86_64.zip` and
-   `-linux-x86_64.tar.gz` endings.
+   the new packages. It requires both current-version `rpgt-` archives
+   (`tools/site_release.py`). Check that the release is marked Latest, then
+   verify that both links download the expected archives.

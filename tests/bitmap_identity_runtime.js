@@ -1,9 +1,9 @@
 // A game plugin that keeps Bitmap.prototype.drawText when it loads and
 // compares it later (an integrity check) still finds the function it kept:
 // the boot guard, first in the plugin list, replaces it once before the
-// game's plugins load, and RPGMrt's later hooks join that replacement. In
+// game's plugins load, and RPGT's later hooks join that replacement. In
 // both runtime modes a label drawn on a bitmap is still swapped. When a game
-// plugin wraps drawText after load, RPGMrt's hook goes on top of it, as
+// plugin wraps drawText after load, RPGT's hook goes on top of it, as
 // before. Synthetic text only.
 "use strict";
 const assert = require("node:assert/strict");
@@ -61,7 +61,7 @@ for (const mode of ["load_time", "draw_time"]) {
     }
 }
 
-// The shared replacement is the same function in every RPGMrt script.
+// The shared replacement is the same function in every RPGT script.
 const hubOf = (file) => {
     const text = fs.readFileSync(path.join(__dirname, "../assets", file), "utf8");
     const start = text.indexOf("function rpgmrtDrawTextHooks(Bitmap) {");

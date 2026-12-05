@@ -3,8 +3,8 @@ use std::process::Command;
 
 #[test]
 fn quickmt_download_checks_for_its_sidecar_before_the_licence() {
-    let original = std::path::Path::new(env!("CARGO_BIN_EXE_rpgmrt"));
-    let root = original.with_file_name(format!("rpgmrt-no-sidecar-{}", std::process::id()));
+    let original = std::path::Path::new(env!("CARGO_BIN_EXE_rpgt"));
+    let root = original.with_file_name(format!("rpgt-no-sidecar-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let app = root.join(original.file_name().unwrap());
     let result = std::panic::catch_unwind(|| {
@@ -23,7 +23,7 @@ fn quickmt_download_checks_for_its_sidecar_before_the_licence() {
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success());
         assert!(
-            error.contains("rpgmrt-ct2") && error.contains("beside"),
+            error.contains("rpgt-ct2") && error.contains("beside"),
             "{error}"
         );
         assert!(!String::from_utf8_lossy(&out.stdout).contains("Licence"));
@@ -37,7 +37,7 @@ fn quickmt_download_checks_for_its_sidecar_before_the_licence() {
 
 #[test]
 fn models_test_help_names_how_to_test_the_active_connection() {
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(["models", "test", "--help"])
         .output()
         .unwrap();
@@ -52,11 +52,11 @@ fn models_test_help_names_how_to_test_the_active_connection() {
 
 #[test]
 fn models_cli_lists_and_selects_catalogue_models_and_checks_downloads() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-models-cli-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-models-cli-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let result = std::panic::catch_unwind(|| {
         let run = |args: &[&str]| {
-            let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+            let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
                 .args(args)
                 .env("RPGMRT_HOME", &root)
                 .output()
@@ -69,7 +69,7 @@ fn models_cli_lists_and_selects_catalogue_models_and_checks_downloads() {
             (out.status.success(), report)
         };
         let id = "hunyuan-hy-mt3-1-8b";
-        let model = rpgmrt::runtime::catalogue_model(id).unwrap();
+        let model = rpgt::runtime::catalogue_model(id).unwrap();
         let (ok, list) = run(&["models"]);
         assert!(ok, "{list}");
         assert!(
@@ -166,11 +166,11 @@ fn models_cli_lists_and_selects_catalogue_models_and_checks_downloads() {
 
 #[test]
 fn models_cli_uses_a_tilde_only_for_estimated_pc_speeds() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-model-speeds-cli-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-model-speeds-cli-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let result = std::panic::catch_unwind(|| {
-        let hardware = rpgmrt::runtime::Hardware::detect();
-        let model = rpgmrt::runtime::catalogue_model("index-translate-2b").unwrap();
+        let hardware = rpgt::runtime::Hardware::detect();
+        let model = rpgt::runtime::catalogue_model("index-translate-2b").unwrap();
         fs::write(root.join("config.json"), r#"{"cpu_only":true}"#).unwrap();
         let history = serde_json::json!({
             "version": 1,
@@ -183,7 +183,7 @@ fn models_cli_uses_a_tilde_only_for_estimated_pc_speeds() {
             }],
         });
         fs::write(root.join("model-speeds.json"), history.to_string()).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(["models", "--pair", "ja:en"])
             .env("RPGMRT_HOME", &root)
             .output()
@@ -206,7 +206,7 @@ fn models_cli_uses_a_tilde_only_for_estimated_pc_speeds() {
 
 #[test]
 fn models_improve_explains_that_one_model_does_everything() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-models-improve-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-models-improve-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("config.json"),
@@ -223,7 +223,7 @@ fn models_improve_explains_that_one_model_does_everything() {
     )
     .unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(args)
             .env("RPGMRT_HOME", &root)
             .output()
@@ -249,7 +249,7 @@ fn models_improve_explains_that_one_model_does_everything() {
         let (ok, out) = run(&["models", "improve", "Living-room PC"]);
         assert!(
             !ok && out.contains("There is no separate Improve model any more")
-                && out.contains("rpgmrt models use"),
+                && out.contains("rpgt models use"),
             "{out}"
         );
         // Nothing is written: the leftover key stays as it was, ignored.
@@ -265,10 +265,10 @@ fn models_improve_explains_that_one_model_does_everything() {
 
 #[test]
 fn models_cli_refuses_a_conditional_licence_and_an_unsupported_pair_without_fetching() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-models-licence-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-models-licence-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .args(args)
             .env("RPGMRT_HOME", &root)
             .stdin(std::process::Stdio::null())

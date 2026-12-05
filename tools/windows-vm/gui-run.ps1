@@ -1,12 +1,12 @@
 # Start a program on tester's interactive desktop (session 1) from an SSH
 # session (session 0 has no visible desktop). Usage:
-#   gui-run.ps1 -Exe C:\path\rpgmrt.exe [-Arguments '...'] [-WorkDir C:\path]
+#   gui-run.ps1 -Exe C:\path\rpgt.exe [-Arguments '...'] [-WorkDir C:\path]
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [string] $Arguments = '',
     [string] $WorkDir = ''
 )
-$name = 'rpgmrt-gui-run'
+$name = 'rpgt-gui-run'
 $ErrorActionPreference = 'Stop'
 if (-not $WorkDir) { $WorkDir = Split-Path -Parent $Exe }
 if (-not $WorkDir) { $WorkDir = 'C:\rpgmrt-tools' }

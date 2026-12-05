@@ -1,19 +1,19 @@
 # Plugin data files
 
-MV and MZ games can keep dialogue in files loaded by plugins. RPGMrt scans
+MV and MZ games can keep dialogue in files loaded by plugins. RPGT scans
 enabled plugin sources for literal data paths, filename templates with a
 fixed directory and one substitution, simple URL bindings used by a loader,
 and configured file parameters declared with
 `@type file` or `file[]` and `@dir data`. It also reads the path parameters
 of the supported ExternMessage and UskCsvLoader versions. The scan reports
 each CSV or TXT file and the plugins with evidence for it. JSON files in
-the data directory need a known engine schema before RPGMrt can write them.
+the data directory need a known engine schema before RPGT can write them.
 A plugin's JSON can store dispatch keys or JavaScript expressions beside
 display strings.
 
 ## ExternMessage
 
-RPGMrt uses the column the plugin will read. The first cell is the message
+RPGT uses the column the plugin will read. The first cell is the message
 ID. `Default Reference Column Index` is one-based among the message columns.
 A missing or empty configured column falls back to the first message column,
 as in ExternMessage's `getValue`. Other language columns keep their original

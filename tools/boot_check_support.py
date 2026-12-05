@@ -154,8 +154,8 @@ def isolated(command):
     # Use the private /tmp for runtime sockets instead of the desktop's.
     return ["unshare", "-rnm", "--pid", "--fork", "--mount-proc", "--kill-child", "sh", "-c",
             'ulimit -c 0; mount -t tmpfs -o mode=1777 tmpfs /tmp && '
-            'mkdir -m 1777 /tmp/.X11-unix && mkdir -m 700 /tmp/rpgmrt-runtime || exit; '
+            'mkdir -m 1777 /tmp/.X11-unix && mkdir -m 700 /tmp/rpgt-runtime || exit; '
             'if [ -d /dev/snd ]; then mount -t tmpfs -o mode=0555 tmpfs /dev/snd || exit; fi; '
             'unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET; '
-            'export XDG_RUNTIME_DIR=/tmp/rpgmrt-runtime PULSE_SERVER=unix:/dev/null '
+            'export XDG_RUNTIME_DIR=/tmp/rpgt-runtime PULSE_SERVER=unix:/dev/null '
             'PIPEWIRE_REMOTE=/dev/null ALSA_CONFIG_PATH=/dev/null; exec "$@"', "sh", *command]

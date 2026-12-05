@@ -1,4 +1,4 @@
-//! Local patches installed by an earlier RPGMrt leave the working copy the
+//! Local patches installed by an earlier RPGT leave the working copy the
 //! next time it is prepared; nothing else in the plugin list moves.
 mod pin;
 use serde_json::{json, Value};
@@ -19,8 +19,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("rpgmrt-retired-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rpgt-retired-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let game = root.join("Synthetic");
         let home = root.join("home");
@@ -38,7 +37,7 @@ impl Fixture {
 
     fn inject(&self, extra: &[&str]) {
         pin::copy_mode(&self.home);
-        let output = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+        let output = Command::new(env!("CARGO_BIN_EXE_rpgt"))
             .env("RPGMRT_HOME", &self.home)
             .args(["inject", "--lang", "Japanese"])
             .args(extra)

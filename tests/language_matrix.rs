@@ -1,7 +1,7 @@
 //! Run the real scanner and injector with synthetic games and offline caches.
 
 mod pin;
-use rpgmrt::{codes, flow, lang, rpgmaker, scriptcheck};
+use rpgt::{codes, flow, lang, rpgmaker, scriptcheck};
 use serde_json::{json, Map, Value};
 use std::{
     fs,
@@ -13,8 +13,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("rpgmrt-matrix-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rpgt-matrix-{}-{name}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -33,7 +32,7 @@ fn write(path: &Path, text: &str) {
 
 fn command(home: &Path, subcommand: &str, original: &Path) -> String {
     pin::copy_mode(home);
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .arg(subcommand)
         .arg(original)
         .env("RPGMRT_HOME", home)
@@ -502,7 +501,7 @@ fn language_evidence_handles_mixed_text_names_numbers_and_han_variants() {
 #[test]
 fn unset_source_language_requests_auto_detection() {
     assert_eq!(
-        flow::source_language(&rpgmrt::config::Settings::default(), None),
+        flow::source_language(&rpgt::config::Settings::default(), None),
         ""
     );
     let cfg = serde_json::from_value(json!({"source_language": "  auto  "})).unwrap();

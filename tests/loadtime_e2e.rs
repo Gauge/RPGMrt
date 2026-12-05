@@ -1,4 +1,4 @@
-//! Load-time mode end to end: `rpgmrt inject --mode load_time` on a synthetic
+//! Load-time mode end to end: `rpgt inject --mode load_time` on a synthetic
 //! MZ game writes the translation file beside the game's executable and
 //! nothing else in the game folder, keeps the copy's data files original, and
 //! installs the plugin after text fit. A game folder that can't be written
@@ -29,7 +29,7 @@ impl Scratch {
     fn new(tag: &str) -> Self {
         let parent = std::env::temp_dir();
         for index in 0.. {
-            let path = parent.join(format!("rpgmrt-lt-{tag}-{}-{index}", std::process::id()));
+            let path = parent.join(format!("rpgt-lt-{tag}-{}-{index}", std::process::id()));
             if fs::create_dir(&path).is_ok() {
                 return Self(path);
             }
@@ -153,12 +153,12 @@ fn home(root: &Path, mode: &str, help: &str) {
     );
 }
 
-fn rpgmrt(home: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+fn rpgt(home: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(args)
         .env("RPGMRT_HOME", home)
         .output()
-        .expect("run rpgmrt");
+        .expect("run rpgt");
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{args:?} failed:\n{text}");
@@ -183,7 +183,7 @@ fn extern_message_peer(peer: Option<&str>) -> (String, Value) {
     if let Some(contents) = peer {
         write(&game_dir.join("data/peer.csv"), contents);
     }
-    let out = rpgmrt(&home_dir, &["inject", game_dir.to_str().unwrap()]);
+    let out = rpgt(&home_dir, &["inject", game_dir.to_str().unwrap()]);
     let table = game_dir.join(&translation_files(&game_dir)[0]);
     let data = serde_json::from_slice(&fs::read(table).unwrap()).unwrap();
     (out, data)
@@ -259,7 +259,7 @@ fn load_time_mode_writes_only_the_translation_file_into_the_game() {
     home(&app, "load_time", "Restores health.");
     let before = snapshot(&game_dir);
 
-    let out = rpgmrt(&app, &["inject", game_dir.to_str().unwrap()]);
+    let out = rpgt(&app, &["inject", game_dir.to_str().unwrap()]);
     assert!(out.contains("load-time:"), "{out}");
     let copy = app.join("games/Game.english");
 
@@ -392,7 +392,7 @@ fn load_time_mode_writes_only_the_translation_file_into_the_game() {
 
     // A second Translate keeps one backup of the previous version.
     home(&app, "load_time", "Restores some health.");
-    rpgmrt(&app, &["inject", game_dir.to_str().unwrap()]);
+    rpgt(&app, &["inject", game_dir.to_str().unwrap()]);
     let names = translation_files(&game_dir);
     assert_eq!(names, [name.clone(), format!("{name}.bak")]);
     let backup: Value =
@@ -405,7 +405,7 @@ fn load_time_mode_writes_only_the_translation_file_into_the_game() {
 
     // Copy mode again: the copy's files carry the translation and the
     // plugin is gone.
-    let out = rpgmrt(
+    let out = rpgt(
         &app,
         &["inject", "--mode", "copy", game_dir.to_str().unwrap()],
     );
@@ -428,7 +428,7 @@ fn an_unwritable_game_folder_keeps_the_file_in_the_copy() {
     game(&game_dir);
     home(&app, "copy", "Restores health.");
     // Make the copy first, then lock the game folder.
-    rpgmrt(&app, &["inject", game_dir.to_str().unwrap()]);
+    rpgt(&app, &["inject", game_dir.to_str().unwrap()]);
     // Copy mode wrote the translation file beside the executable; this test
     // is about a folder that never had one.
     for file in translation_files(&game_dir) {
@@ -441,7 +441,7 @@ fn an_unwritable_game_folder_keeps_the_file_in_the_copy() {
         let _ = fs::remove_file(game_dir.join("probe"));
         return;
     }
-    let out = rpgmrt(
+    let out = rpgt(
         &app,
         &["inject", "--mode", "load_time", game_dir.to_str().unwrap()],
     );

@@ -5,7 +5,7 @@ default for Play, and
 [Auto fix](live-translation.md#auto-fix) turns it on for a play session when
 it needs it. The monitor installs a capture
 plugin in the working copy. **Stop watching** ends capture while the game
-continues. At the command line, `rpgmrt observe <game> [--target <language>]`
+continues. At the command line, `rpgt observe <game> [--target <language>]`
 prints the measurement when the game exits or when Ctrl-C ends capture.
 Ctrl-C leaves the game running. Both stop paths disable the plugin in the copy.
 A plain Play disables an observer left enabled by an interrupted session.
@@ -63,8 +63,7 @@ samples at most 24 stacks per second and caches up to 2,048 route and text
 lookups. These raw stacks are discarded after resolving the file. The
 disposable diagnostic copy keeps bitmap stacks in its local monitor file.
 DOM mutations delivered asynchronously have a file only when the monitor
-also saw a synchronous text setter. Shared reports use the classifications in
-[Diagnostic reports](diagnostic-reports.md).
+also saw a synchronous text setter.
 
 Capture covers these string and rendering APIs in the game document at the
 time of a snapshot. Arbitrary pixels are outside its scope, including
@@ -123,7 +122,7 @@ recorded by the monitor. Translate also checks earlier captured sessions.
 couldn't match to extracted text, including those queued for the draw-time
 backstop. The report includes the event, command and JSON location when
 available, or the window or bitmap that drew the text.
-The CLI command is `rpgmrt coverage <game> [--target <language>]`. Use
+The CLI command is `rpgt coverage <game> [--target <language>]`. Use
 **Save to file** in the report window or `--save <file>` in the CLI to write
 a copy. Choose a new file outside the original game. The app assembles this
 report on demand from the local capture data.
@@ -133,7 +132,7 @@ go into the queue or the report.
 
 ## Game popups and errors
 
-The working copy's boot guard runs on Play and `rpgmrt observe`, including
+The working copy's boot guard runs on Play and `rpgt observe`, including
 when **Active Translation Monitoring** is off. Its popups and warnings appear under **Gameplay** in
 Activity. Game errors and crash reports appear under **Problems**. Open
 **Details** on the game page to see the messages for the latest launch.
@@ -156,7 +155,7 @@ plugin when it appears in the draw attribution.
 
 ## Learning display-only Script literals
 
-`rpgmrt observe <game> --learn` compares Script commands executed during the
+`rpgt observe <game> --learn` compares Script commands executed during the
 session with text rendered in the same snapshot. It uses the original
 JavaScript and requires the working-copy command to match it. Learning needs
 two distinct rendered literal values for a sink and no contrary sightings.
@@ -167,7 +166,7 @@ demotes the learned entries for that sink and reports the change.
 
 Learning writes the versioned `rpgmrt-text-policy.json` under
 `observe/coverage/<game-key>/` for the next scan. It records the sink, decision,
-observations, location, and script digest. RPGMrt also reads the original
+observations, location, and script digest. RPGT also reads the original
 game's hand-written policy when present. See
 [Text inside the game's own code](script-text.md).
 

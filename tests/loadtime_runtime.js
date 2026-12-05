@@ -299,7 +299,7 @@ function pluginList() {
 
 // ---- The real start-up, twice in the plugin list, in MV and MZ ----
 function bootPlugins(kind, withEarly) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rpgmrt-lt-boot-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rpgt-lt-boot-"));
     fs.writeFileSync(path.join(dir, ".rpgmrt-source"), "{}");
     const file = path.join(dir, "rpgmrt-translation.japanese-english.json");
     fs.writeFileSync(file, JSON.stringify({

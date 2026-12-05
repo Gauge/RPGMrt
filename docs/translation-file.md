@@ -1,5 +1,9 @@
 # The translation file
 
+Translation files and `.rpgmrt` packs may be up to 256 MiB. RPGT refuses
+a larger file with an error and keeps the existing file and backup. A game
+already using a translation keeps the last valid version if a reload fails.
+
 For MV and MZ games, Translate and Inject keep the game's translation in one
 file instead of writing it into the working copy's data files. This is
 **load-time translation**, the default for new games from 1.1. A plugin in the working copy, `RPGMrtLoadTime`, applies the file
@@ -14,9 +18,9 @@ translated before 1.1 keeps its full copy until it is switched. On the
 command line, `--mode` sets the game's choice and switches an existing copy:
 
 ```sh
-rpgmrt translate --mode load_time /path/to/game
-rpgmrt inject --mode copy /path/to/game
-rpgmrt launch --mode draw_time /path/to/game
+rpgt translate --mode load_time /path/to/game
+rpgt inject --mode copy /path/to/game
+rpgt launch --mode draw_time /path/to/game
 ```
 
 A third mode, `draw_time`, translates **on screen only**: see
@@ -29,7 +33,7 @@ the copy a full one and writes the data files, plugin parameters and plugin
 text files from the cache; the translation file stays where it is. Going back
 puts the original data files in the copy again (cloned where the file system
 can), shares the read-only assets with the original again, and writes the
-translation file. A data file in the copy that was changed outside RPGMrt
+translation file. A data file in the copy that was changed outside RPGT
 (it no longer matches what Inject last wrote, recorded in the copy's
 `.rpgmrt-written.json`) is backed up to
 `<copy>/.rpgmrt-backup/data-<timestamp>/` first; the game page asks once
@@ -47,7 +51,7 @@ are the language keys (for example `rpgmrt-translation.japanese-english.json`).
 
 - It sits **in the original game folder, beside the executable that launches
   the game** (`Game.exe`, or `nw`/`Game` on Linux builds). This is the only
-  file RPGMrt writes into the original folder.
+  file RPGT writes into the original folder.
 - It's written atomically: a temporary file is written and synced, then
   renamed over the old one. The previous version is kept beside it as
   `<name>.bak`, one version deep. Rewriting identical content changes
@@ -216,7 +220,7 @@ reload:
   `numeric`, as in its live table), so text already on screen changes too.
 
 Each write reads the file, adds only what differs, and rewrites it whole,
-atomically, with the backup, under a lock in RPGMrt's state folder. The
+atomically, with the backup, under a lock in RPGT's state folder. The
 seen list and a rebuild take the same lock. Nothing in the working copy is
 written. The next Inject rebuilds the file from the cache, which holds every
 live answer, so the `live` section is folded into `files` and `labels`.
@@ -233,7 +237,7 @@ try) and `mapping` (`extracted`, `pattern` or `runtime-only`). An entry
 leaves when its answer is on screen or it needs no translation. A rebuild
 keeps these entries and `stretch`.
 
-In copy mode the list is `seen.json` beside the coverage queue in RPGMrt's
+In copy mode the list is `seen.json` beside the coverage queue in RPGT's
 data folder. Switching modes carries the list over: the first time Auto fix
 or the game page opens it in the other mode, the entries move to that
 mode's store.
@@ -244,8 +248,8 @@ The file is written in both modes: a game in a game copy gets it beside its
 executable too. To share a translation, copy the file next to the other copy
 of the game's executable. There is no export or import step.
 
-RPGMrt remembers what it last wrote to each translation file (a hash in its
-state folder). When it scans or opens a game (the game page, `rpgmrt scan`,
+RPGT remembers what it last wrote to each translation file (a hash in its
+state folder). When it scans or opens a game (the game page, `rpgt scan`,
 Translate), a translation file beside the executable that it didn't write is
 **taken in**: it's checked (version, languages; the game's fingerprint is
 reported if it differs), its labels and its `set`s of whole extracted lines
@@ -255,7 +259,7 @@ records one entry: *"Translation file found beside the game: N lines taken
 in"*. Operations that match no line stay in the file until the next
 Translate rebuilds it.
 
-`rpgmrt pack export` and `rpgmrt pack import` still read and write the old
+`rpgt pack export` and `rpgt pack import` still read and write the old
 `.rpgmrt` packs for one more release.
 
 ## The plugin
@@ -310,7 +314,7 @@ patched in place: a byte-order mark is kept.
   text the hooks above already handled;
 - in the document title.
 
-**The display context.** RPGMrt changes text only while it is preparing
+**The display context.** RPGT changes text only while it is preparing
 text for the screen. Its wrappers around the engine's display paths mark
 that time: `drawTextEx`, `createTextState`, `processAllText`, `textSizeEx`,
 `textWidthEx` and `drawText` of `Window_Base` and of any window class that
@@ -363,7 +367,7 @@ no game text. Each row carries `"v": 1` and a `kind`:
 - `error`: the file could not be read or parsed.
 
 Mismatches also go to the local issue log
-(`diagnostics/play/<game>/issues.jsonl` in RPGMrt's data folder) as
+(`diagnostics/play/<game>/issues.jsonl` in RPGT's data folder) as
 `load-time-mismatch` issues, while Auto fix watches the game and at the next
 Translate. `rpgmrt-loadtime.reported` in the working copy remembers how far
 the log has been read, so each is recorded once. The next Translate carries

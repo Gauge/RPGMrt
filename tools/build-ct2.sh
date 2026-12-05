@@ -50,8 +50,8 @@ exec 8>"$build.lock"
 flock 8
 cmake -Wno-dev -G Ninja -S tools/ct2 -B "$build" "-DCT2_SOURCE=$work/ctranslate2" \
     "-DSPM_SOURCE=$work/sentencepiece" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "${flags[@]}"
-cmake --build "$build" --target rpgmrt-ct2 --parallel "${CARGO_BUILD_JOBS:-4}"
-install -m755 "$build/rpgmrt-ct2$suffix" "$out/rpgmrt-ct2$suffix"
+cmake --build "$build" --target rpgt-ct2 --parallel "${CARGO_BUILD_JOBS:-4}"
+install -m755 "$build/rpgt-ct2$suffix" "$out/rpgt-ct2$suffix"
 
 if [[ -n "${3:-}" ]]; then
     # Include the vendored dependencies compiled into this executable.
@@ -69,7 +69,7 @@ if [[ -n "${3:-}" ]]; then
         sentencepiece/third_party/protobuf-lite/LICENSE
     )
     {
-        printf '\nCTranslate2 4.9.1 and SentencePiece 0.2.1, bundled in rpgmrt-ct2%s\n' "$suffix"
+        printf '\nCTranslate2 4.9.1 and SentencePiece 0.2.1, bundled in rpgt-ct2%s\n' "$suffix"
         for path in "${kept[@]}"; do
             printf '\n--- %s ---\n' "$path"
             cat -- "$work/$path"

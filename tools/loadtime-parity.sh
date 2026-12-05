@@ -32,7 +32,7 @@ sys.path.insert(0, "tools")
 from boot_check_support import Marker, headless_env, isolated, model
 
 parser = argparse.ArgumentParser(description="Compare in-game data between copy and load_time modes")
-parser.add_argument("--bin", default="target/debug/rpgmrt")
+parser.add_argument("--bin", default="target/debug/rpgt")
 parser.add_argument("--proton")
 parser.add_argument("--source", action="append", default=[],
                     help="Source language per game, in order (default Japanese)")
@@ -51,7 +51,7 @@ DATABASE_NAMES = {"Actors.json", "Classes.json", "Skills.json", "Items.json", "W
 
 
 def is_label(file, at):
-    # Mirrors src/engine/mvmz/loadtime.rs is_label_field.
+    # Mirrors crates/core/src/engine/mvmz/loadtime.rs is_label_field.
     if file == "System.json":
         return (at in (["gameTitle"], ["currencyUnit"])
                 or (len(at) == 2 and at[0] in ("elements", "skillTypes", "weaponTypes", "armorTypes", "equipTypes"))
@@ -97,11 +97,11 @@ def plugin_list(path):
     return json.loads(match.group(1)) if match else []
 
 
-PROBE_NAME = "RPGMrtParityProbe"
+PROBE_NAME = "RPGTParityProbe"
 
 
 def add_probe(copy):
-    # Last in the list, after every plugin the game and RPGMrt install.
+    # Last in the list, after every plugin the game and RPGT install.
     js = copy / ("www/js" if (copy / "www/js").is_dir() else "js")
     shutil.copyfile(probe, js / "plugins" / f"{PROBE_NAME}.js")
     path = js / "plugins.js"
@@ -141,14 +141,14 @@ def launch(game, env):
 
 
 def dump_for(copy, game, env, label):
-    dump = copy / "rpgmrt-parity-dump.json"
+    dump = copy / "rpgt-parity-dump.json"
     dump.unlink(missing_ok=True)
     result = launch(game, env)
     if not dump.is_file():
         raise RuntimeError(f"{label}: the game wrote no dump (launch exit {result.returncode}):\n"
                            f"{result.stdout[-3000:]}\n{result.stderr[-2000:]}")
     data = json.loads(dump.read_text(encoding="utf-8"))
-    dump.rename(copy / f"rpgmrt-parity-dump.{label}.json")
+    dump.rename(copy / f"rpgt-parity-dump.{label}.json")
     return data, result
 
 

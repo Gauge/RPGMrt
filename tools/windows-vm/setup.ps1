@@ -1,8 +1,8 @@
-# First-logon setup for the RPGMrt Windows 11 test VM. Runs once from the
+# First-logon setup for the RPGT Windows 11 test VM. Runs once from the
 # RPGMRTCFG disc (autounattend.xml FirstLogonCommands), logs to
 # C:\rpgmrt-setup.log and powers the VM off; `create` then takes the
 # 'clean' snapshot. Defender and SmartScreen stay at their defaults: the
-# smoke checklist records how they treat a fresh RPGMrt download.
+# smoke checklist records how they treat a fresh RPGT download.
 $ErrorActionPreference = 'Continue'
 Start-Transcript -Path C:\rpgmrt-setup.log -Append
 $cfg = (Get-Volume | Where-Object FileSystemLabel -eq 'RPGMRTCFG').DriveLetter + ':'

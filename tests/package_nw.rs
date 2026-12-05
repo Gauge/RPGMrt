@@ -37,7 +37,7 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                 .is_some_and(|name| name.to_string_lossy().starts_with("rpgmrt-translation."))
             {
                 // The translation file beside Game.exe is the one file
-                // RPGMrt writes in the game's folder.
+                // RPGT writes in the game's folder.
                 out.insert(path.clone(), fs::read(&path).unwrap());
             }
         }
@@ -74,7 +74,7 @@ fn package_nw_game(library: &Path) -> PathBuf {
 
 fn cli(home: &Path, args: &[&std::ffi::OsStr]) -> (bool, String) {
     pin::copy_mode(home);
-    let out = Command::new(env!("CARGO_BIN_EXE_rpgmrt"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgt"))
         .args(args)
         .env("RPGMRT_HOME", home)
         .env_remove("RPGMRT_DEBUG")
@@ -94,7 +94,7 @@ fn cli(home: &Path, args: &[&std::ffi::OsStr]) -> (bool, String) {
 
 #[test]
 fn a_package_nw_game_is_listed_translated_injected_and_launched() {
-    let root = std::env::temp_dir().join(format!("rpgmrt-package-nw-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpgt-package-nw-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let library = root.join("library");
     let game = package_nw_game(&library);

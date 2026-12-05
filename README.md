@@ -1,33 +1,34 @@
-<p align="center"><img src="assets/icons/rpgmrt-128.png" width="128" height="128" alt="RPGMrt icon: a blue tome with a gold ring holding あ and A"></p>
+<p align="center"><img src="assets/icons/rpgt-128.png" width="128" height="128" alt="RPGT icon: a blue tome with a gold ring holding あ and A"></p>
 
-# RPGMrt
+# RPGT (Role Playing Game Translator)
 
-RPGMrt translates RPG Maker games **from any language to any language** with
-a large language model, and gives you a playable translated copy. The original
+RPGT translates RPG Maker and Unity games **from any language to any language**
+with a large language model, and gives you a playable translated copy. The original
 game is never modified.
 
-**[Download RPGMrt](https://gauge.github.io/RPGMrt/)** for Windows or Linux, with short setup steps.
+**[Download RPGT](https://gauge.github.io/RPGT/)** for Windows or Linux, with short setup steps.
 
 > **What to expect**
 > - **Best results:** Japanese → English. Other pairs work, with their own
 >   recommended models.
 > - **Windows:** tested in a Windows 11 virtual machine. **Known limit:** there
 >   is no testing on real Windows hardware with a GPU. Self Host on CUDA or
->   Vulkan and RPG Maker MZ games (which need WebGL) have not been run on
->   Windows.
+>   Vulkan, RPG Maker MZ games (which need WebGL) and Unity games have not been
+>   run on Windows.
 >
 > Features below are marked **today** or **planned**.
 >
 > **New here?** Start with [Getting started](docs/getting-started.md).
 
-## What RPGMrt is
+## What RPGT is
 
-RPGMrt is a translation tool for RPG Maker games. Its core is written in Rust
+RPGT is a translation tool for RPG Maker and Unity games. Its core is written in Rust
 and it ships as one program for Linux and Windows. It translates every piece of
 text a player can read, from any language to any language, and produces a
 playable translated copy for each target language. It never modifies the
-original game files. The only file it writes in the game's folder is its
-[translation file](docs/translation-file.md), beside `Game.exe`.
+original game files. The only file it adds to a game's folder is the
+[translation file](docs/translation-file.md) of an MV or MZ game, beside
+`Game.exe`.
 
 It works out of the box:
 - it finds AI model servers running on this machine;
@@ -37,7 +38,7 @@ It works out of the box:
 
 **Translate** fills in missing and failed lines in a single batched pass.
 **Play** is its own button, because playing while translating is the normal
-way to use RPGMrt. While you play, **Auto fix** translates the untranslated
+way to use RPGT. While you play, **Auto fix** translates the untranslated
 text you see, and the rest of that map or menu, and swaps the answers in live
 within a few seconds. Lines that failed before are retried with the selected
 model. The game page's **Auto fixed** and **Queued** tiles count
@@ -84,8 +85,14 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - RPG Maker **VX Ace**, packed (`Game.rgss3a`) or with a loose `Data/`
   folder, always translated in a game copy, with message text wrapped as
   it is written: **today**. Script sections are not translated.
-- Folders RPGMrt cannot translate are listed under **Not supported** with
-  their engine when the file names show it (Unity, Unreal, Godot, Ren'Py,
+- **Unity**, Windows builds: **today**. Not native Linux builds, games with
+  anti-cheat, or games that already have a mod loader.
+  See [how Unity games are translated](docs/getting-started.md#unity-games).
+  - Games built with IL2CPP are translated only while you play. First turn on
+    **Unity IL2CPP games** in **Settings → Playing games**.
+  - **Not yet:** text in pictures.
+- Folders RPGT cannot translate are listed under **Not supported** with the
+  reason or their engine, when the file names show it (Unreal, Godot, Ren'Py,
   TyranoBuilder, Kirikiri, Wolf RPG, GameMaker, RPG Maker XP/VX and
   2000/2003, HTML5), or as **Not a game** when there is nothing to start.
 - Each engine is its own module, so XP, VX and 2000/2003 can be evaluated
@@ -109,15 +116,15 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   - A hand-picked catalogue of CPU-capable models and options for dedicated GPUs.
   - The app downloads them, checks them, runs them on llama.cpp and stops them
     again.
-  - RPGMrt chooses a GPU automatically. Choose a specific GPU or CPU only in Settings.
+  - RPGT chooses a GPU automatically. Choose a specific GPU or CPU only in Settings.
   - Each model has its own tuned prompting.
   - Compare model ratings by language pair, and test Local or External models
     with synthetic lines before choosing one for a game.
   - Which model suits which hardware: [Getting started](docs/getting-started.md#3-pick-a-model-for-your-hardware).
   - Bring your own GGUF: **Your models** in Self Host checks that it loads and
-    labels it **RPGMrt-tested** (the same file as a catalogue model),
+    labels it **RPGT-tested** (the same file as a catalogue model),
     **based on &lt;model&gt;** (another file of a catalogue model) or
-    **not tested by RPGMrt**.
+    **not tested by RPGT**.
   - Details: [`docs/local-hosting.md`](docs/local-hosting.md).
 - **Saved connection profiles**, OS keychain storage, and token estimates and
   rate-limit handling for hosted APIs: **today**. See [Connections](docs/connections.md).
@@ -150,7 +157,7 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   but are unsupported for now, and the app says so. Japanese → English gets
   the best results.
 
-### Coverage
+### Coverage in RPG Maker games
 - **Translated today:**
   - data files, dialogue, choices, names, menus and system terms;
   - plugin settings that hold text;
@@ -189,7 +196,8 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Saves
 - When the translated copy is created, the original's existing saves are
-  copied into it. From then on they are separate.
+  copied into it. From then on they are separate, except for
+  [Unity games on Windows](docs/saves.md#unity-games).
 - A rebuild offers to replace the copy's saves with the original's again, and
   backs up the copy's saves first.
 - Saves never move from the copy to the original.
@@ -198,12 +206,12 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
   See [`docs/saves.md`](docs/saves.md).
 
 ### Sharing
-- **Share the translation file**: **today**. The translation file beside
+- **Share the translation file** (MV and MZ): **today**. The translation file beside
   `Game.exe` is the whole translation, in both modes: copy it next to the
-  other copy's `Game.exe`, and RPGMrt takes it in when it scans that game,
+  other copy's `Game.exe`, and RPGT takes it in when it scans that game,
   keeping any line edited there. See
   [The translation file](docs/translation-file.md).
-- `.rpgmrt` packs: `rpgmrt pack export` / `pack import` on the command line
+- `.rpgmrt` packs: `rpgt pack export` / `pack import` on the command line
   only, deprecated, for one more release. See
   [Translation cache and packs](docs/cache-format.md).
 - An **advanced editor** for reviewing translations.
@@ -212,16 +220,13 @@ How these are enforced is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Out of scope, permanently
 
-- Playing the game for you. The only automatic play is **Run Diagnostics**,
-  which plays a disposable copy to check the translation; there is no
-  cheating, botting or auto-play of your own game.
-- Engines other than RPG Maker (Unity and others).
-- Screen overlays and OCR. RPGMrt changes the text inside the game's own
+- Playing the game for you. There is no cheating, botting or auto-play of
+  your game.
+- Engines other than RPG Maker and Unity.
+- Screen overlays and OCR. RPGT changes the text inside the game's own
   working copy (in its files, and at draw time for text no file holds); it
   never reads the screen or draws over it.
-- Modifying original game files. The only file RPGMrt writes in a game's
-  folder is its [translation file](docs/translation-file.md), beside
-  `Game.exe`.
+- Modifying original game files.
 - Moving saves from a translated copy back to the original.
 - Distributing whole translated games.
 
@@ -241,7 +246,7 @@ detect → scan → translate (LLM, cached, resumable) → inject → launch
   code survived and the answer is really in the target language. The result
   goes into the cache.
 - **inject**: build the working copy `<app dir>/games/<game>.<target>/` (one
-  per target language) and write the [translation file](docs/translation-file.md)
+  per target language). For MV and MZ, write the [translation file](docs/translation-file.md)
   that the copy applies as the game loads. With **Write translations into a
   game copy**, the translations are written into the copy's files instead, at
   their exact locations. Both start from the untouched original every time.
@@ -250,52 +255,54 @@ detect → scan → translate (LLM, cached, resumable) → inject → launch
 ## Install
 
 Download the latest release from
-[GitHub Releases](https://github.com/Gauge/RPGMrt/releases): the Linux
-tarball (`rpgmrt-<version>-linux-x86_64.tar.gz`) or the Windows zip
-(`rpgmrt-<version>-windows-x86_64.zip`), and `rpgmrt-<version>-SHA256SUMS`.
+[GitHub Releases](https://github.com/Gauge/RPGT/releases): the Linux
+tarball (`rpgt-<version>-linux-x86_64.tar.gz`) or the Windows zip
+(`rpgt-<version>-windows-x86_64.zip`), and `rpgt-<version>-SHA256SUMS`.
 Check the download before you extract it:
 
 ```sh
-sha256sum -c --ignore-missing rpgmrt-<version>-SHA256SUMS
+sha256sum -c --ignore-missing rpgt-<version>-SHA256SUMS
 ```
 
 On Windows, compare the output of
-`Get-FileHash rpgmrt-<version>-windows-x86_64.zip` in PowerShell with the
+`Get-FileHash rpgt-<version>-windows-x86_64.zip` in PowerShell with the
 line in `SHA256SUMS`.
 
-**Linux x86-64.** Extract the release tarball and run `./rpgmrt` from the
+**Linux x86-64.** Extract the release tarball and run `./rpgt` from the
 extracted folder. To add an application menu entry, install the binary on
 your `PATH` and copy the included desktop entry and icons into your user data
 directories.
 
 ```sh
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -Dm755 rpgmrt "$HOME/.local/bin/rpgmrt"
-install -Dm755 rpgmrt-ct2 "$HOME/.local/bin/rpgmrt-ct2"
-install -Dm644 rpgmrt.desktop "$data/applications/rpgmrt.desktop"
+install -Dm755 rpgt "$HOME/.local/bin/rpgt"
+install -Dm755 rpgt-ct2 "$HOME/.local/bin/rpgt-ct2"
+install -Dm644 RPGTTranslate.dll "$HOME/.local/bin/RPGTTranslate.dll"
+install -Dm644 rpgt.desktop "$data/applications/rpgt.desktop"
 cp -r icons "$data/"
 ```
 
 **Windows x86-64.** Extract the release zip to a folder and open
-`rpgmrt.exe`. For command-line use, run `.\rpgmrt` in PowerShell or
-`rpgmrt` in a Command Prompt in that folder: that runs `rpgmrt.com`, the
+`rpgt.exe`. For command-line use, run `.\rpgt` in PowerShell or
+`rpgt` in a Command Prompt in that folder: that runs `rpgt.com`, the
 console launcher, which waits for the command and returns its exit code.
 
 To build from source instead, see [`CONTRIBUTING.md`](CONTRIBUTING.md#building).
 
-RPGMrt checks for the software it uses when it starts (Proton, gamescope and
-Bubblewrap on Linux; the Visual C++ runtime and GPU drivers on Windows; free
-disk space on both) and links each missing item to the
-[install guide](docs/install-guide.md), which also ships in both archives.
+RPGT checks for the software it uses when it starts (Proton and gamescope on
+Linux; the Visual C++ runtime and GPU drivers on Windows; free disk space on
+both) and links each missing item to the [install guide](docs/install-guide.md),
+which also ships in both archives.
 
 ## Usage (today)
 
-**GUI.** Run `rpgmrt` with no subcommand. First launch offers setup for
-your target language, translator and game folders. Use **Settings** to add more
-folders or change how games launch. **Translator** selects one translator for
-the app. In **Self Host**, choose a language pair to compare ratings and pick
+**GUI.** Run `rpgt` with no subcommand. First launch offers setup for
+your target language, translator and game folders. In **Settings**, add an
+individual game folder or a parent folder with several games, and change how
+games launch. **Translator** selects one translator for the app. In **Self
+Host**, choose a language pair to compare ratings and pick
 the best measured model that fits your PC. Download it and click **Use**.
-RPGMrt starts its server when you translate and stops it when you quit or
+RPGT starts its server when you translate and stops it when you quit or
 change translator. **Local** finds AI services on this PC. In **External**,
 enter a name, the endpoint address and any required key, then click **Test
 and save**. Use the saved profiles to switch translators. In either tab,
@@ -308,10 +315,10 @@ press Translate on it, with its progress shown until it is complete, and
 leaves only when you clear its translations. The game's title is the first
 thing Translate asks for, and the translated title replaces the original in
 the list (hover for the original). **Auto** identifies the source on your PC first. If it needs
-help, RPGMrt can ask a general chat model. Choose the source yourself if
+help, RPGT can ask a general chat model. Choose the source yourself if
 neither can decide. Games already in the target language can go straight to
-**Play**. **Translate** fills in missing and failed lines, then writes the
-game's translation file, which a thin working copy applies as the game loads
+**Play**. **Translate** fills in missing and failed lines. For MV and MZ it then
+writes the game's translation file, which a thin working copy applies as the game loads
 (or, with **Write translations into a game copy** in the ⋯ menu, writes the
 translations into a full working copy's files). **Play** launches that copy and creates it if
 needed, including for games you have yet to translate. You can play during
@@ -320,7 +327,7 @@ translation and see new answers as the game redraws its text. See
 Translation Monitoring** on (Settings → Playing games), **Auto fix** fixes
 untranslated text as you see it, and the game page's **Auto fixed** and
 **Queued** tiles count its work. The coverage measurement itself is in
-`rpgmrt coverage` and the ⋯ menu's coverage report.
+`rpgt coverage` and the ⋯ menu's coverage report.
 Open **Activity** in the top bar to see translations, AI requests, gameplay
 sightings, problems and app events. Choose **This session** or an earlier
 session, filter by type or game, and search messages. Copy the filtered view
@@ -330,64 +337,59 @@ Control local Activity history under [Settings → Activity](docs/configuration.
 **CLI.** The same operations, for scripts and for terminals without a display.
 
 ```
-rpgmrt                        # open the window
-rpgmrt hardware               # list GPUs and their IDs, and the selected backend
-rpgmrt models                 # list managed models, fit, and download state
-rpgmrt models --pair ja:en    # compare ratings for Japanese → English
-rpgmrt models test <id|connection> --pair ja:en [--gpu <id|auto|cpu>]
+rpgt                        # open the window
+rpgt hardware               # list GPUs and their IDs, and the selected backend
+rpgt models                 # list managed models, fit, and download state
+rpgt models --pair ja:en    # compare ratings for Japanese → English
+rpgt models test <id|connection> --pair ja:en [--gpu <id|auto|cpu>]
                               # test a downloaded or added model, or a saved endpoint
-rpgmrt models download <id>   # download or resume, then verify the model
+rpgt models download <id>   # download or resume, then verify the model
        [--accept-licence]     # accept its licence conditions without asking
-rpgmrt models use <id>        # select a downloaded or added model for the app
-rpgmrt models inspect <file.gguf>  # show what RPGMrt reads from a GGUF, without loading it
-rpgmrt models add <file.gguf> # check a GGUF of your own and add it to Self Host
-rpgmrt models remove <id>     # forget an added GGUF (the file stays on disk)
-rpgmrt scan <game>            # list translatable strings
-rpgmrt literals <game>        # text typed inside Script commands, by sink
+rpgt models use <id>        # select a downloaded or added model for the app
+rpgt models inspect <file.gguf>  # show what RPGT reads from a GGUF, without loading it
+rpgt models add <file.gguf> # check a GGUF of your own and add it to Self Host
+rpgt models remove <id>     # forget an added GGUF (the file stays on disk)
+rpgt scan <game>            # list translatable strings
+rpgt literals <game>        # text typed inside Script commands, by sink
        [--grep <text>]        # every display-sink literal containing <text>
-rpgmrt translate <game>       # use the selected translator and inject into the working copy
+rpgt translate <game>       # use the selected translator and inject into the working copy
        [--lang <language>]    # pin the source language (default: local-first auto-detect)
        [--gpu <id|auto|cpu>]  # managed translation device for this run
        [--limit 24]           # translate at most N pending strings (trial run)
        [--again]              # translate everything again and keep reviewed lines
        [--mode load_time|draw_time|copy]  # how this game gets its translation (also inject, launch)
-rpgmrt improve <game> --line <location-or-hash> …
+rpgt improve <game> --line <location-or-hash> …
        [--apply]              # apply judge-preferred changes unattended
-rpgmrt edit <game> --list | --set <location-or-hash> <text>
+rpgt edit <game> --list | --set <location-or-hash> <text>
                               # list or edit translations (see docs/editor.md)
-rpgmrt characters <game> --list | --set <name> <pronouns>
-rpgmrt pack export <game> <file.rpgmrt>
-rpgmrt pack import <game> <file.rpgmrt> [--yes]
-rpgmrt inject <game>          # apply the cache to the working copy (no API)
+rpgt characters <game> --list | --set <name> <pronouns>
+rpgt pack export <game> <file.rpgmrt>
+rpgt pack import <game> <file.rpgmrt> [--yes]
+rpgt inject <game>          # apply the cache to the working copy (no API)
        [--lang <source>]      # source language of the cache
        [--target <language>]  # target language (default is target_language in config)
        [--fresh]              # rebuild the selected copy from the original first
        [--replace-saves]      # with --fresh: back up the copy's saves, use the original's
-rpgmrt launch <game>          # run the selected translated copy
+rpgt launch <game>          # run the selected translated copy
        [--target <language>]  # override the configured target when passing the original path
        [--proton "Proton 10.0"|/path/to/Proton-GE] [--gamescope]
        [--gpu <id|auto>]      # game display GPU for this launch (Linux)
        [--check [--seconds N]]  # check start-up and the main menu, fail on a game error
-rpgmrt copy-info <game>       # how the working copy was built, and its size on disk
-rpgmrt protons                # list installed Proton versions
-rpgmrt system-check           # what's missing on this PC, and the install-guide section
-rpgmrt activity --list        # list saved Activity sessions and their IDs
-rpgmrt activity --show <session|last> [--type <type>] [--game <title-or-path>] [--search <text>]
-rpgmrt library [--path <dir>] # list the game library and each folder's state
-rpgmrt observe <game> [--learn]  # run the game with Active Translation Monitoring; --learn also learns display literals
-rpgmrt coverage <game> [--save <file>]  # view or save the latest coverage report
-rpgmrt autofix-explain <game> # what Auto fix did with a session's untranslated text (counts only)
-rpgmrt diagnose <game>        # run headless diagnostics: a shareable report and a local issue log
-       [--mode marker|real] [--minutes 20] [--seed 1]
-       [--driver play-then-sweep|play|sweep]  # play from New Game, visit every map, or both (default)
-rpgmrt diagnose --batch <folder> [--jobs N]   # every MV/MZ game; text-free batch tables
-rpgmrt diagnose --repro <issue-id> | --compare <run-a> <run-b>
+rpgt copy-info <game>       # how the working copy was built, and its size on disk
+rpgt protons                # list installed Proton versions
+rpgt system-check           # what's missing on this PC, and the install-guide section
+rpgt activity --list        # list saved Activity sessions and their IDs
+rpgt activity --show <session|last> [--type <type>] [--game <title-or-path>] [--search <text>]
+rpgt library [--path <dir>] # list the game library and each folder's state
+rpgt observe <game> [--learn]  # run the game with Active Translation Monitoring; --learn also learns display literals
+rpgt coverage <game> [--save <file>]  # view or save the latest coverage report
+rpgt autofix-explain <game> # what Auto fix did with a session's untranslated text (counts only)
 ```
 
 For `launch`, `observe` and `coverage`, `--lang` is an alias for `--target`.
 An explicit versioned copy path selects the target recorded in its marker.
 
-## Where RPGMrt keeps things
+## Where RPGT keeps things
 
 The data directory is `~/.rpg-translator` on Linux and
 `%LOCALAPPDATA%\RPGMrt` on Windows. Set `RPGMRT_HOME` to use
@@ -402,21 +404,21 @@ another location.
   The folder uses the canonical language key, so `en` and `English` select
   the same copy. Each copy holds its injected data, Proton prefix, saves,
   and a versioned `.rpgmrt-source` marker with its original path and target.
-  On first use with the configured target, RPGMrt moves an older
+  On first use with the configured target, RPGT moves an older
   `games/<game>/` or `<original>_EN/` copy to the target folder. If the target
-  folder already exists, RPGMrt stops and keeps both copies.
+  folder already exists, RPGT stops and keeps both copies.
 - `models/`, `runtime/`: downloaded catalogue models and the pinned
   llama.cpp server. `user-models.json` remembers GGUF files you added; the
   files themselves stay where they are.
+- `unity/`: the downloaded tools for Unity games.
 - `activity/`: saved Activity history. See
   [Settings → Activity](docs/configuration.md#saved-activity).
-- `diagnostics/`: reports saved by **Run Diagnostics** and `rpgmrt diagnose`, each with a local issue-log folder (`<run>/issues.md`, `issues.jsonl`; these contain game text and stay on this computer), and `batch-*/` tables from `rpgmrt diagnose --batch` (no game text).
 - `providers.json`, `state/`, `telemetry/`, `observe/`: written automatically.
   Telemetry stays on this machine.
 
 ## Privacy
 
-RPGMrt never sends anything anywhere by itself. It makes network calls only
+RPGT never sends anything anywhere by itself. It makes network calls only
 for these:
 
 - the translator you chose: game text goes to that service, and the app
@@ -425,6 +427,10 @@ for these:
 - **Scan network**, only when you press it;
 - downloading a catalogue model and the llama.cpp server from their pinned
   addresses, when you download or first use a managed model;
+- downloading BepInEx and XUnity.AutoTranslator from GitHub (about 1.4 MB), when
+  you first play or translate a Unity game;
+- a download that a [setting](docs/configuration.md) names, once you turn that
+  setting on;
 - on Windows, downloading Microsoft's Visual C++ runtime files from
   Microsoft's pinned address, when Self Host is first set up;
 - opening a link in your web browser when you press it (for example
@@ -435,15 +441,12 @@ looks at files and settings on this PC. Activity history,
 telemetry and logs are files on this computer. API keys are kept in the
 system keychain and never written to logs.
 
-Diagnostic and coverage reports are files you save and choose whether to
-share. **Run Diagnostics** reports are built to hold no game text; see
-[Coverage diagnostic reports](docs/diagnostic-reports.md). Coverage reports,
-Activity exports and request logs (`trace_api`) can contain game text, so
-read them before you share them.
+Coverage reports, Activity exports and request logs (`trace_api`) can contain
+game text, so read them before you share them.
 
 ## Documentation
 
-**Using RPGMrt**
+**Using RPGT**
 
 | Document | What it covers |
 |---|---|
@@ -454,7 +457,7 @@ read them before you share them.
 | [`docs/live-translation.md`](docs/live-translation.md) | the Play button, playing while a translation runs, and Auto fix |
 | [`docs/install-guide.md`](docs/install-guide.md) | installing what the System check reports missing |
 | [`docs/improve.md`](docs/improve.md) | Improve in the editor and the CLI, and lines Translate couldn't do |
-| [`docs/editor.md`](docs/editor.md) | the advanced editor and `rpgmrt edit` |
+| [`docs/editor.md`](docs/editor.md) | the advanced editor and `rpgt edit` |
 | [`docs/characters.md`](docs/characters.md) | character names and pronouns |
 | [`docs/translation-file.md`](docs/translation-file.md) | the translation file beside `Game.exe`, sharing it, and the three translation modes |
 | [`docs/cache-format.md`](docs/cache-format.md) | cache, migration and translation packs |
@@ -463,13 +466,12 @@ read them before you share them.
 | [`docs/platforms.md`](docs/platforms.md) | platform behavior, GPU choice and verification |
 | [`docs/boot-check.md`](docs/boot-check.md) | game popups, errors and the launch check |
 | [`docs/observe.md`](docs/observe.md) | the screen monitor and coverage measurement |
-| [`docs/diagnostic-reports.md`](docs/diagnostic-reports.md) | what a diagnostic report contains |
 | [`docs/text-fit.md`](docs/text-fit.md) | the overflow plugin and the runtime backstop |
 | [`docs/translation-checks.md`](docs/translation-checks.md) | how answers are checked before they are saved |
 | [`docs/script-text.md`](docs/script-text.md) | text inside Script commands |
 | [`docs/plugin-data-files.md`](docs/plugin-data-files.md) | plugin data-file discovery and dialogue formats |
 
-**Developing RPGMrt**
+**Developing RPGT**
 
 | Document | What it owns |
 |---|---|
@@ -491,7 +493,7 @@ request. Report security problems privately, as described in
 
 ## License
 
-RPGMrt is free software under the [MIT License](LICENSE). It bundles fonts
+RPGT is free software under the [MIT License](LICENSE). It bundles fonts
 under the SIL Open Font License and other third-party material; see
 [`NOTICE`](NOTICE). Each release archive includes the full
 `THIRD-PARTY-LICENSES`.
